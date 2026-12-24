@@ -10,7 +10,7 @@
 //! | `_state/<Product>.fastsig` | the signed list of the highest version that was installed, also after removal |
 //!
 //! FastSetup itself is running while it is replaced. Windows does not move the folder of a running program, but it
-//! does move the file, so for FastSetup the one file is moved and the folder stays. The version before is kept as
+//! does move the file, so for FastSetup the one file is moved and the folder stays. Until that is done the version before is
 //! `FastSetup/FastSetup.old.exe`, so there is always one that can be started to put things right.
 use std::{
     cmp::Ordering,

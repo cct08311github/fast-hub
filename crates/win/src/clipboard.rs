@@ -3,10 +3,7 @@
 use std::{
     io,
     ptr::{null, null_mut},
-    sync::{
-        atomic::{AtomicU32, Ordering},
-        mpsc, Arc, Mutex,
-    },
+    sync::{mpsc, Arc, Mutex},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -43,12 +40,12 @@ const EXCLUDE: &str = "ExcludeClipboardContentFromMonitorProcessing";
 const EXCLUDE_BEFORE: &str = "Clipboard Viewer Ignore";
 const HISTORY: &str = "CanIncludeInClipboardHistory";
 const CLOUD: &str = "CanUploadToCloudClipboard";
+/// On everything that FastHub puts there itself, so that it does not record its own pasting. The number Windows
+/// gives each state of the clipboard does not tell, because it still changes while the clipboard is closed.
+const OWN: &str = "FastHubOwnCopy";
 
 const WM_READ: u32 = WM_APP;
 const WM_STOP: u32 = WM_APP + 1;
-
-/// The state of the clipboard that FastHub made itself, so that it does not record its own pasting.
-static OWN: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
@@ -155,10 +152,13 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
     // Open from the first look at the marks to the last byte, so both belong to the same copy.
     let open = Open::new(window)?;
     let state = open.state();
-    if state == *last || state == OWN.load(Ordering::SeqCst) {
+    if state == *last {
         return None;
     }
     *last = state;
+    if open.has(open.named(OWN)) {
+        return None;
+    }
     let offer = Offer {
         is_excluded: open.has(open.named(EXCLUDE)) || open.has(open.named(EXCLUDE_BEFORE)),
         history_mark: open
@@ -195,6 +195,7 @@ pub fn put(owner: HWND, content: &Content, is_secret: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     // The marks come first: whoever looks early sees them before the content.
+    open.set(open.named(OWN), &[0; 4])?;
     if is_secret {
         for name in [EXCLUDE, HISTORY, CLOUD] {
             open.set(open.named(name), &[0; 4])?;
@@ -205,9 +206,7 @@ pub fn put(owner: HWND, content: &Content, is_secret: bool) -> io::Result<()> {
         Content::Files(_) => CF_HDROP,
         Content::Image(_) => CF_DIB,
     };
-    open.set(format, &content.to_memory())?;
-    OWN.store(open.state(), Ordering::SeqCst);
-    Ok(())
+    open.set(format, &content.to_memory())
 }
 
 /// The open clipboard. It is closed when this is dropped.

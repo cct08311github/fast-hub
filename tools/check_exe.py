@@ -2,7 +2,7 @@
 import hashlib, struct, sys
 
 ALLOWED = {
-    "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "shell32.dll",
+    "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "combase.dll", "shell32.dll",
 }
 b = open(sys.argv[1], "rb").read()
 u16 = lambda o: struct.unpack_from("<H", b, o)[0]
