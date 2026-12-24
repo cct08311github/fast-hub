@@ -138,7 +138,7 @@ fn a_running_program_is_left_alone() {
     bench.run(PDF, "1.0.0", &[("FastPdf.exe", "one"), ("parts/tool.exe", "")], None).unwrap();
     let tool = bench.place.root().join("FastPdf/parts/tool.exe");
     // Both wait for input.
-    fs::copy(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/cat" }, &tool).unwrap();
+    fs::copy(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/bash" }, &tool).unwrap();
     let mut running = Command::new(&tool).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     let update = || bench.run(PDF, "2.0.0", &[("FastPdf.exe", "two")], None);
     let (updated, removed) = (update(), bench.place.remove(PDF));
