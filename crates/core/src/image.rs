@@ -2,7 +2,7 @@
 use zeroize::Zeroizing;
 
 /// 100 million pixels: twelve screens of 3840 × 2160.
-const MOST_PIXELS: usize = 100_000_000;
+pub const MOST_PIXELS: usize = 100_000_000;
 const LONGEST_SIDE: usize = 1 << 20;
 
 /// Pixels from top to bottom without gaps, three bytes each: blue, green, red.
@@ -91,11 +91,12 @@ impl Image {
         let palette = (u32_at(32)? as usize).checked_mul(4)?;
         let rows = dib.get((header + masks).checked_add(palette)?..)?;
 
-        let mut image = Self::black(width, height.unsigned_abs() as usize)?;
-        let stride = (width * bits).div_ceil(32) * 4;
-        if rows.len() < stride.checked_mul(image.height)? {
+        // Before the picture is made: a few bytes that announce a huge one must cost nothing.
+        let stride = width.checked_mul(bits)?.div_ceil(32) * 4;
+        if rows.len() < stride.checked_mul(height.unsigned_abs() as usize)? {
             return None;
         }
+        let mut image = Self::black(width, height.unsigned_abs() as usize)?;
         for (y, row) in rows.chunks_exact(stride).take(image.height).enumerate() {
             let y = if height < 0 { y } else { image.height - 1 - y };
             for (to, from) in image.row_mut(y, 0, width).chunks_exact_mut(3).zip(row.chunks_exact(bits / 8)) {

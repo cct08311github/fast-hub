@@ -33,6 +33,7 @@ pub type Key = [u8; 65];
 
 /// The programs FastSetup knows. A name from outside only ever selects one of them and never becomes a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub enum Product {
     FastSetup,
     FastHub,
@@ -71,6 +72,13 @@ impl Product {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|product| product.name() == name)
+    }
+}
+
+impl TryFrom<String> for Product {
+    type Error = &'static str;
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::from_name(&name).ok_or("not a known program")
     }
 }
 
@@ -200,7 +208,7 @@ impl Release {
             let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
             // One byte more than announced is read, to notice when there is more.
             let copied = copy(&mut Read::by_ref(&mut unpacked).take(entry.size + 1), &mut file)?;
-            if copied != (entry.size, entry.sha256.0.clone()) {
+            if copied != (entry.size, entry.sha256.0.clone()) || unpacked.total_in() != entry.packed {
                 return Err(Refusal::Content);
             }
             file.sync_all()?;
@@ -225,14 +233,18 @@ impl List {
     fn is_sound(&self) -> bool {
         let mut names = HashSet::new();
         let total = self.files.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.size));
-        let is_inside =
-            |entry: &Entry| entry.offset.checked_add(entry.packed).is_some_and(|end| end <= self.archive.size);
+        // One behind the other, so no byte of the archive belongs to two files.
+        let end = self
+            .files
+            .iter()
+            .try_fold(0u64, |end, entry| entry.offset.checked_add(entry.packed).filter(|_| entry.offset >= end));
         // FastSetup replaces its single file while it is running, see `place`.
         let is_single = self.files.len() == 1 && self.files[0].path == "FastSetup.exe";
         (1..=MOST_FILES).contains(&self.files.len())
             && self.archive.size <= MOST_ARCHIVE_BYTES
             && total.is_some_and(|total| total <= MOST_BYTES_UNPACKED)
-            && self.files.iter().all(|entry| is_path(&entry.path) && is_inside(entry))
+            && end.is_some_and(|end| end <= self.archive.size)
+            && self.files.iter().all(|entry| is_path(&entry.path))
             // Windows does not tell upper from lower case.
             && self.files.iter().all(|entry| names.insert(entry.path.to_ascii_lowercase()))
             && (self.product != Product::FastSetup || is_single)

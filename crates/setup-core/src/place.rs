@@ -9,9 +9,11 @@
 //! | `_trash` | what is to be deleted. Nothing is ever taken back from here |
 //! | `_state/<Product>.fastsig` | the signed list of the highest version that was installed, also after removal |
 //!
-//! FastSetup itself is running while it is replaced. Windows does not move the folder of a running program, but it
-//! does move the file, so for FastSetup the one file is moved and the folder stays. Until that is done the version before is
-//! `FastSetup/FastSetup.old.exe`, so there is always one that can be started to put things right.
+//! | `_lock` | held while something is changed; only administrators may look in |
+//!
+//! The folder of a running program must not be moved. FastSetup itself is running while it is replaced, and Windows
+//! does allow moving its file, so there the one file is moved and the folder stays. Until that is done the version
+//! before is `FastSetup/FastSetup.old.exe`, so there is always one that can be started to put things right.
 use std::{
     cmp::Ordering,
     fs::{self, File, OpenOptions},
@@ -99,12 +101,14 @@ impl Place {
             return Err(Refusal::OtherProduct);
         }
         self.check_version(&release)?;
+        // Before the long work, and once more right before the change.
+        check_not_running(product, &self.current(product))?;
         let unpacked = self.root.join("_new").join(product.name());
         release.unpack(&mut File::open(self.incoming_archive())?, &unpacked)?;
         if !goes_on(Step::Unpacked) {
             return Ok(());
         }
-        check_not_running(&self.current(product)).map_err(|error| in_use(product, error))?;
+        check_not_running(product, &self.current(product))?;
         // Noted before the change: after a cut the same version may be installed again, but no older one.
         self.write_state(&release)?;
         if !goes_on(Step::StateWritten) {
@@ -134,7 +138,9 @@ impl Place {
         if !goes_on(Step::NewInPlace) {
             return Ok(());
         }
-        self.recover()
+        // The new version is in place, so what cannot be tidied up now waits for the next run.
+        let _ = self.recover();
+        Ok(())
     }
 
     /// Removes the program only. The note about its version stays, so that an older one is still refused later.
@@ -146,7 +152,7 @@ impl Place {
         if !exists(&current)? {
             return Err(Refusal::NotInstalled(product));
         }
-        check_not_running(&current).map_err(|error| in_use(product, error))?;
+        check_not_running(product, &current)?;
         self.trash(&current).map_err(|error| in_use(product, error))?;
         self.empty_trash();
         Ok(())
@@ -227,26 +233,38 @@ impl Place {
 /// Fails when a program or library in the folder is running. Windows may move the folder of a running program, which
 /// would then miss the files it loads later. A file that is running cannot be opened for writing, so that is tried.
 /// FastSetup itself is a file and not a folder; it loads nothing later and may be moved.
-fn check_not_running(folder: &Path) -> io::Result<()> {
+fn check_not_running(product: Product, folder: &Path) -> Result<(), Refusal> {
     if !folder.is_dir() {
         return Ok(());
     }
     for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            check_not_running(&path)?;
-        } else {
-            OpenOptions::new().write(true).open(&path)?;
+        let entry = entry?;
+        // Neither follows links.
+        let (path, about) = (entry.path(), entry.metadata()?);
+        if about.is_dir() {
+            check_not_running(product, &path)?;
+        // One that is write-protected cannot be asked this way.
+        } else if about.is_file() && !about.permissions().readonly() {
+            patiently(|| OpenOptions::new().write(true).open(&path)).map_err(|error| {
+                if is_shared(&error) {
+                    Refusal::InUse(product)
+                } else {
+                    error.into()
+                }
+            })?;
         }
     }
     Ok(())
 }
 
+/// "Sharing violation" of Windows, and what other systems say about a program that is running.
+fn is_shared(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::ExecutableFileBusy || (cfg!(windows) && error.raw_os_error() == Some(32))
+}
+
+/// For moving a folder: Windows says "access denied" when a file in it is open.
 fn in_use(product: Product, error: io::Error) -> Refusal {
-    // Windows says "access denied" (5) or "sharing violation" (32).
-    if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ExecutableFileBusy)
-        || error.raw_os_error() == Some(32)
-    {
+    if error.kind() == io::ErrorKind::PermissionDenied || is_shared(&error) {
         Refusal::InUse(product)
     } else {
         error.into()
@@ -265,26 +283,35 @@ fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
-/// Windows: a scanner that looks at new files holds them for a moment, so a refused move is tried again for two
-/// seconds.
 fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(from, to))
+}
+
+/// Windows: a scanner that looks at new files holds them for a moment, so what is refused is tried again for two
+/// seconds.
+fn patiently<T>(work: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..10 {
-        match fs::rename(from, to) {
+        match work() {
             Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) => {
                 thread::sleep(Duration::from_millis(200));
             }
             result => return result,
         }
     }
-    fs::rename(from, to)
+    work()
 }
 
 /// Reads a signed list, but never more than one may have.
-fn read_small(path: &Path) -> io::Result<Vec<u8>> {
+pub fn read_small(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(MOST_RELEASE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MOST_RELEASE_BYTES {
+    copy_small(File::open(path)?, &mut bytes, MOST_RELEASE_BYTES)?;
+    Ok(bytes)
+}
+
+/// Copies a file, but fails when it is longer than allowed.
+pub fn copy_small(from: File, to: &mut impl Write, most: u64) -> io::Result<()> {
+    if io::copy(&mut from.take(most + 1), to)? > most {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    Ok(bytes)
+    Ok(())
 }

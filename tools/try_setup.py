@@ -126,11 +126,26 @@ subprocess.run(["cmd", "/c", "mklink", "/J", work / "junction", real], check=Tru
 hand_over(work / "junction")
 for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "C:", "relative", str(real) + r"\..\real", str(real).replace("\\", "/")):
     hand_over(folder)
-code, _ = run("raised-install", real, "..\\FastPdf")
-assert code == 1
+expect(2, "raised-install", real, "..\\FastPdf")
+expect(2, "raised-install", real)
 # The same folder without any trick is taken, so it was the tricks that were refused.
 code, _ = run("raised-install", real, "FastPdf")
 assert code == 0 and (PDF / "FastPdf.exe").read_text() == "thirteen"
+
+# While another run is at work, nothing is done, and its report is not taken for this one.
+lock = programs / "_lock"
+assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
+with open(lock / "lock", "rb"):
+    expect(1, "remove", "FastPdf", says="沒有回報結果")
+assert PDF.exists()
+
+# What would be refused is not signed in the first place.
+for version, name in (("1.08.0", "FastPdf.exe"), ("1.14.0", "read me.txt"), ("1.14.0", ".keep"), ("1.14.0", "nul.txt.x")):
+    try:
+        release("FastPdf", version, {name: "x"})
+    except (subprocess.CalledProcessError, OSError):
+        continue
+    raise AssertionError(f"signed {version} {name}")
 
 # The private folder is private from the start: stop a run in the middle by a missing archive and look.
 (real / "FastPdf.zip").unlink()

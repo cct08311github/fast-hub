@@ -90,7 +90,7 @@ fn history_stays_small() {
     assert_eq!(history.items().count(), 5);
     assert_eq!(history.add(text(&"x".repeat(MOST_TEXT_BYTES + 1)), None, 0), Err(Skipped::TooLarge));
     assert_eq!(history.add(text(""), None, 0), Err(Skipped::Empty));
-    assert_eq!(history.add(Content::Files(vec![]), None, 0), Err(Skipped::Empty));
+    assert_eq!(history.add(Content::Files(vec![].into()), None, 0), Err(Skipped::Empty));
     history.clear();
     assert_eq!(history.items().count(), 0);
 }
@@ -100,7 +100,7 @@ fn covered_entries_are_not_found_by_their_text() {
     let mut history = History::default();
     history.add(text("P@ssw0rd"), None, 0).unwrap();
     history.add(text("Monthly report"), None, 0).unwrap();
-    history.add(Content::Files(vec![r"C:\Work\Plan.docx".into(), r"C:\Work\b".into()]), None, 0).unwrap();
+    history.add(Content::Files(vec![r"C:\Work\Plan.docx".into(), r"C:\Work\b".into()].into()), None, 0).unwrap();
     assert_eq!(history.find("p@ss").count(), 0);
     assert_eq!(history.find("MONTH").count(), 1);
     assert_eq!(history.find("plan").next().unwrap().preview(), "Plan.docx 等 2 個項目");
@@ -120,7 +120,8 @@ fn a_text_made_to_be_slow_is_not() {
 
 #[test]
 fn clipboard_memory_is_not_believed() {
-    for content in [text("月結 \u{1F4C4}"), text(""), Content::Files(vec![r"C:\a".into(), r"\\s\t\中".into()])] {
+    for content in [text("月結 \u{1F4C4}"), text(""), Content::Files(vec![r"C:\a".into(), r"\\s\t\中".into()].into())]
+    {
         let memory = content.to_memory();
         let read = |memory: &[u8]| match &content {
             Content::Text(_) => Some(Content::from_text(memory)),
@@ -132,7 +133,7 @@ fn clipboard_memory_is_not_believed() {
             let _ = read(&memory[..end]);
         }
     }
-    let mut far = Content::Files(vec!["a".into()]).to_memory();
+    let mut far = Content::Files(vec!["a".into()].into()).to_memory();
     far[3] = 0xFF;
     assert_eq!(Content::from_drop(&far), None);
 }
@@ -147,7 +148,7 @@ fn pins() {
     };
     assert_eq!(pin(text("P@ssw0rd")), Err(NotPinned::Secret));
     assert_eq!(pin(text(&"x".repeat(70_000))), Err(NotPinned::TooLarge));
-    assert_eq!(pin(Content::Files(vec!["a".into()])), Err(NotPinned::NotText));
+    assert_eq!(pin(Content::Files(vec!["a".into()].into())), Err(NotPinned::NotText));
     let pins = pin(text("您好，附件請查收。")).unwrap();
     let bytes = pins.to_bytes();
     assert_eq!(Pins::from_bytes(&bytes), Some(pins));
@@ -272,7 +273,8 @@ fn answers_are_not_believed() {
         json!([item("7", "a", "host")]),
         json!([item("7", "a", "password")]),
         json!([{"id": "7", "name": "a", "kind": "file", "folder": 1}]),
-        json!(vec![good.clone(); 21]),
+        json!([good, item("7", "b", "file")]),
+        json!((0..21).map(|id| item(&id.to_string(), "a", "file")).collect::<Vec<_>>()),
     ] {
         assert_eq!(read(Source::Files, bad.clone()), Reply::Failed, "{bad}");
     }

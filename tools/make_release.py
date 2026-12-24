@@ -7,11 +7,22 @@ nothing is ever signed that was not seen. The format is described in crates/setu
 import hashlib
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import zipfile
 
 FIRST_LINE = b"fast-release-1\n"
+# The same rules as in crates/setup-core/src/release.rs, so that nothing is signed that would be refused.
+VERSION = re.compile(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}")
+PART = re.compile(r"(?!(CON|PRN|AUX|NUL|COM.|LPT.)(\.|$))[A-Za-z0-9_-]([A-Za-z0-9._-]*[A-Za-z0-9_-])?", re.IGNORECASE)
+
+
+def check(version, files):
+    names = [file["path"] for file in files]
+    wrong = [n for n in names if len(n) > 200 or not all(PART.fullmatch(part) for part in n.split("/"))]
+    if not VERSION.fullmatch(version) or wrong or not names or len({n.lower() for n in names}) != len(names):
+        sys.exit(f"not signed: version {version}, {len(names)} files, names that are not allowed: {wrong}")
 
 
 def pack(folder, path):
@@ -58,6 +69,7 @@ def main():
     archive = to / f"{product}-{version}.zip"
     pack(pathlib.Path(folder), archive)
     about, files = describe(archive)
+    check(version, files)
     text = json.dumps({"product": product, "version": version, "archive": about, "files": files}, separators=(",", ":")).encode()
     signature = subprocess.run(sys.argv[split + 1:], input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
     (to / f"{product}-{version}.fastsig").write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)

@@ -74,7 +74,15 @@ impl Reply {
         if items.len() as u64 > LIMIT {
             return Self::Failed;
         }
-        items.iter().map(|item| read_item(source, item)).collect::<Option<_>>().map_or(Self::Failed, Self::Items)
+        let Some(items) = items.iter().map(|item| read_item(source, item)).collect::<Option<Vec<_>>>() else {
+            return Self::Failed;
+        };
+        // The choice follows the id, so with the same one twice another entry than the marked one could be opened.
+        let is_twice = |(at, item): (usize, &Item)| items[..at].iter().any(|before| before.id == item.id);
+        if items.iter().enumerate().any(is_twice) {
+            return Self::Failed;
+        }
+        Self::Items(items)
     }
 }
 

@@ -2,11 +2,13 @@
 //! What it finds out is only for showing. The raised part checks everything again.
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 
-use fastsetup_core::{Place, Product, Release, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
+use fastsetup_core::{
+    copy_small, read_small, Place, Product, Refusal, Release, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES,
+};
 
 use crate::{keys, raised, win};
 
@@ -46,9 +48,7 @@ fn find(folder: &Path) -> io::Result<Vec<Found>> {
         if path.extension().is_none_or(|end| end != "fastsig") {
             continue;
         }
-        let mut bytes = Vec::new();
-        File::open(&path)?.take(MOST_RELEASE_BYTES).read_to_end(&mut bytes)?;
-        match Release::read(bytes, &keys) {
+        match read_small(&path).map_err(Refusal::from).and_then(|bytes| Release::read(bytes, &keys)) {
             Ok(release) => all.push(Found { release, signed_list: path }),
             Err(refusal) => println!("{}　{refusal}", path.display()),
         }
@@ -64,7 +64,8 @@ pub fn install(folder: &Path, products: &[&str]) -> io::Result<bool> {
     // Raised, network drives may be missing and the user may be another one. So the files are copied here first.
     let handed = win::user_folder()?.join(format!("Fast\\Setup-{}", std::process::id()));
     fs::create_dir_all(&handed)?;
-    let result = hand_over(&found, &products, &handed);
+    // Without junctions, which the raised part refuses.
+    let result = win::real_path(&handed).and_then(|handed| hand_over(&found, &products, &handed));
     let _ = fs::remove_dir_all(&handed);
     result
 }
@@ -83,12 +84,7 @@ fn hand_over(found: &[Found], products: &[Product], handed: &Path) -> io::Result
 }
 
 fn copy(from: &Path, to: &Path, most: u64) -> io::Result<()> {
-    let from = File::open(from)?;
-    if from.metadata()?.len() > most {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    io::copy(&mut from.take(most), &mut File::create_new(to)?)?;
-    Ok(())
+    copy_small(File::open(from)?, &mut File::create_new(to)?, most)
 }
 
 pub fn remove(products: &[&str]) -> io::Result<bool> {
@@ -117,7 +113,7 @@ fn raise(order: &str, products: &[Product]) -> io::Result<bool> {
     let code = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
     match fs::read_to_string(raised::report(&place)) {
         Ok(report) if code <= 1 => print!("{report}"),
-        _ => println!("安裝程式沒有完成（代碼 {code}）。"),
+        _ => println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。"),
     }
     Ok(code == 0)
 }

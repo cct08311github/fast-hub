@@ -26,20 +26,27 @@ pub fn save(path: &Path, pins: &Pins) -> io::Result<()> {
     fs::rename(&new, path)
 }
 
-/// The pinned texts, and whether the file was damaged. A damaged file is set aside and not overwritten.
-pub fn load(path: &Path) -> io::Result<(Pins, bool)> {
+/// The pinned texts. After an error nothing may be saved over the file: Windows may only be unable to decrypt it for
+/// the moment. When the user decides to begin anew, `set_aside` comes first.
+pub fn load(path: &Path) -> io::Result<Pins> {
     let bytes = match fs::metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Pins::default(), false)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Pins::default()),
         Err(error) => return Err(error),
-        Ok(about) if about.len() > MOST_BYTES => None,
-        Ok(_) => Some(fs::read(path)?),
+        Ok(about) if about.len() > MOST_BYTES => return Err(io::ErrorKind::FileTooLarge.into()),
+        Ok(_) => fs::read(path)?,
     };
-    let pins = bytes.and_then(|bytes| run(&bytes, false).ok()).and_then(|bytes| Pins::from_bytes(&bytes));
-    if let Some(pins) = pins {
-        return Ok((pins, false));
+    Pins::from_bytes(&run(&bytes, false)?).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// Renames a file that cannot be read to one that is not there yet.
+pub fn set_aside(path: &Path) -> io::Result<()> {
+    for number in 1.. {
+        let to = path.with_extension(format!("damaged-{number}"));
+        if !to.try_exists()? {
+            return fs::rename(path, to);
+        }
     }
-    fs::rename(path, path.with_extension("damaged"))?;
-    Ok((Pins::default(), true))
+    unreachable!("there is always another number")
 }
 
 fn run(bytes: &[u8], is_protecting: bool) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -53,7 +60,7 @@ fn run(bytes: &[u8], is_protecting: bool) -> io::Result<Zeroizing<Vec<u8>>> {
         } else {
             CryptUnprotectData(&from, null_mut(), null(), null(), null(), flags, &mut to)
         };
-        if is_done == 0 {
+        if is_done == 0 || to.pbData.is_null() {
             return Err(io::Error::last_os_error());
         }
         let result = std::slice::from_raw_parts_mut(to.pbData, to.cbData as usize);

@@ -9,6 +9,7 @@
     {"text": " \n ", "shown": ""},
     {"repeat": {"before": "報表.pdf", "part": " ", "count": 500, "after": ".exe"}, "shown": "報表.pdf .exe"},
     {"repeat": {"before": "", "part": "x", "count": 120, "after": ""}, "is_whole": true},
+    {"repeat": {"before": "  ", "part": "x", "count": 120, "after": " \n"}, "is_trimmed": true},
     {"repeat": {"before": "報表.pdf", "part": "_", "count": 500, "after": ".exe"}, "starts": "報表.pdf__", "ends": "__.exe"}
   ]
 }

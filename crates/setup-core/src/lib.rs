@@ -7,7 +7,7 @@
 mod place;
 mod release;
 
-pub use place::{Place, Step};
+pub use place::{copy_small, read_small, Place, Step};
 pub use release::{Key, Product, Release, Version, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
 
 /// Why nothing was installed. The texts are shown to the user.

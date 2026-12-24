@@ -99,8 +99,9 @@ pub fn guard_raised_process() -> io::Result<()> {
         let mut no_children: PROCESS_MITIGATION_CHILD_PROCESS_POLICY = std::mem::zeroed();
         no_children.Anonymous.Flags = 1;
         set_policy(ProcessChildProcessPolicy, &no_children)?;
-        // Junctions that were not made by an administrator are not followed. Older versions of Windows 10 do not
-        // know this; there `open_from_user` still refuses a file that lies elsewhere, but only after opening it.
+        // Junctions that were not made by an administrator are not followed. This stands behind the look at every
+        // folder in `open_from_user`, for a link that is made right after it. Older versions of Windows 10 do not
+        // know it.
         let mut trusted_links: PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY = std::mem::zeroed();
         trusted_links.Anonymous.Flags = 1;
         let _ = set_policy(ProcessRedirectionTrustPolicy, &trusted_links);
@@ -178,6 +179,14 @@ pub fn open_from_user(path: &str) -> io::Result<File> {
     if !is_plain || !drive.is_some_and(is_fixed) {
         return Err(refused());
     }
+    // From the drive down and only as far as there is no link, because looking behind one could reach a server.
+    let mut folders: Vec<&Path> = Path::new(path).ancestors().skip(1).collect();
+    folders.reverse();
+    for folder in folders {
+        if fs::symlink_metadata(folder)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused());
+        }
+    }
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -208,7 +217,7 @@ fn final_path(file: &File) -> io::Result<String> {
 
 /// Starts a program as administrator, waits for it, and returns its exit code.
 pub fn run_raised(program: &Path, arguments: &str) -> io::Result<u32> {
-    let program = wide(fs::canonicalize(program).map(|path| without_prefix(&path))?);
+    let program = wide(real_path(program)?);
     let (verb, arguments) = (wide("runas"), wide(arguments));
     // SAFETY: the texts live through the call, and the handle is closed.
     unsafe {
@@ -236,10 +245,9 @@ pub fn run_raised(program: &Path, arguments: &str) -> io::Result<u32> {
     }
 }
 
-/// `\\?\C:\a` as `C:\a`, which is what the shell understands.
-fn without_prefix(path: &Path) -> PathBuf {
-    path.to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-        .filter(|text| !text.starts_with("UNC"))
-        .map_or_else(|| path.into(), PathBuf::from)
+/// The path without links, as `C:\a` and not as `\\?\C:\a`, which the shell does not understand.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
+    Ok(plain.map_or_else(|| path.clone(), PathBuf::from))
 }

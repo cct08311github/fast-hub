@@ -40,6 +40,9 @@ fn names() {
         if case["is_whole"] == true {
             assert_eq!(result, text);
         }
+        if case["is_trimmed"] == true {
+            assert_eq!(result, text.trim());
+        }
         assert!(result.starts_with(case["starts"].as_str().unwrap_or("")), "{case} {result}");
         assert!(result.ends_with(case["ends"].as_str().unwrap_or("")), "{case} {result}");
     }

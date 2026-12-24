@@ -7,7 +7,7 @@ use std::{
 
 use fasthub_core::{
     capture::{Rect, Screen},
-    image::Image,
+    image::{Image, MOST_PIXELS},
 };
 use windows_sys::{
     core::BOOL,
@@ -32,6 +32,10 @@ pub fn screens() -> io::Result<Vec<Screen>> {
     let is_done = unsafe { EnumDisplayMonitors(null_mut(), null(), Some(add_screen), &raw mut areas as LPARAM) } != 0;
     if !is_done || areas.is_empty() {
         return Err(io::Error::other("no screens"));
+    }
+    if areas.iter().map(|area| area.width().saturating_mul(area.height())).fold(0, usize::saturating_add) > MOST_PIXELS
+    {
+        return Err(io::Error::other("the screens are too large"));
     }
     areas.into_iter().map(|area| Ok(Screen { area, image: take(&area)? })).collect()
 }

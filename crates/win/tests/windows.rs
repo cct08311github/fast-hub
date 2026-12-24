@@ -21,8 +21,10 @@ use fasthub_win::{
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
-        Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        },
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
@@ -54,6 +56,23 @@ fn copy(window: HWND, formats: &[(u32, &[u8])]) {
     }
 }
 
+/// What another program would find.
+fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        while OpenClipboard(window) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let handle = GetClipboardData(format);
+        let bytes = (!handle.is_null()).then(|| {
+            let bytes = std::slice::from_raw_parts(GlobalLock(handle).cast::<u8>(), GlobalSize(handle)).to_vec();
+            GlobalUnlock(handle);
+            bytes
+        });
+        CloseClipboard();
+        bytes
+    }
+}
+
 #[test]
 fn clipboard() {
     let window = unsafe {
@@ -69,7 +88,7 @@ fn clipboard() {
     let named = |name: &str| unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
 
     let text = Content::Text("月結 report".to_owned().into());
-    let files = Content::Files(vec![r"C:\Work\月報.docx".into(), r"C:\Work\b".into()]);
+    let files = Content::Files(vec![r"C:\Work\月報.docx".into(), r"C:\Work\b".into()].into());
     let image = Content::Image(Image::from_screen(3, 2, &[7; 24]).unwrap());
     let own_name = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
     for (format, content) in [(13, &text), (15, &files), (8, &image)] {
@@ -102,8 +121,15 @@ fn clipboard() {
     // What FastHub puts there itself is not recorded, and a password is marked for others.
     put(window, &text, false).unwrap();
     nothing();
+    let marks = || {
+        ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
+            .map(|name| read(window, named(name)))
+    };
+    assert_eq!(marks(), [None, None, None]);
     put(window, &text, true).unwrap();
     nothing();
+    // Some systems hand out more memory than was asked for.
+    assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
     copy(window, &[(13, &text.to_memory())]);
     assert!(matches!(next(), Event::Copied { .. }));
     drop(watcher);
@@ -128,7 +154,7 @@ fn pinned_texts() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join("pins.bin");
-    assert_eq!(pins::load(&path).unwrap(), (Pins::default(), false));
+    assert_eq!(pins::load(&path).unwrap(), Pins::default());
 
     let mut history = History::default();
     let id = history.add(Content::Text("附件請查收".to_owned().into()), None, now()).unwrap();
@@ -137,10 +163,15 @@ fn pinned_texts() {
     pins::save(&path, &kept).unwrap();
     let stored = fs::read(&path).unwrap();
     assert!(!stored.windows(6).any(|part| part == &"附件".as_bytes()[..6]), "stored in the open");
-    assert_eq!(pins::load(&path).unwrap(), (kept, false));
+    assert_eq!(pins::load(&path).unwrap(), kept);
 
     fs::write(&path, &stored[..stored.len() - 1]).unwrap();
-    assert_eq!(pins::load(&path).unwrap(), (Pins::default(), true));
-    assert!(folder.join("pins.damaged").exists() && !path.exists());
+    assert!(pins::load(&path).is_err() && path.exists());
+    pins::set_aside(&path).unwrap();
+    fs::write(&path, "again").unwrap();
+    pins::set_aside(&path).unwrap();
+    assert_eq!(fs::read(folder.join("pins.damaged-1")).unwrap(), stored[..stored.len() - 1]);
+    assert_eq!(fs::read(folder.join("pins.damaged-2")).unwrap(), b"again");
+    assert_eq!(pins::load(&path).unwrap(), Pins::default());
     fs::remove_dir_all(folder).unwrap();
 }

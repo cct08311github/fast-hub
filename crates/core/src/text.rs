@@ -18,24 +18,26 @@ pub fn shown(text: &str) -> String {
     format!("{front}…{}", back.chars().rev().collect::<String>())
 }
 
-/// The first characters that are shown, one more than fits.
+/// The first characters that are shown, at least one more than fits when there are more.
 fn tidy(chars: impl Iterator<Item = char>) -> String {
     let mut tidy = String::new();
     let mut count = 0;
-    let mut is_after_blank = true;
+    let mut is_after_blank = false;
     for c in chars.map(|c| if is_hidden(c) { char::REPLACEMENT_CHARACTER } else { c }) {
-        let is_blank = c.is_whitespace();
-        if is_blank && is_after_blank {
+        if c.is_whitespace() {
+            is_after_blank = true;
             continue;
         }
-        is_after_blank = is_blank;
-        tidy.push(if is_blank { ' ' } else { c });
-        count += 1;
+        // Blanks count only between other characters.
+        for c in (is_after_blank && count > 0).then_some(' ').into_iter().chain([c]) {
+            tidy.push(c);
+            count += 1;
+        }
+        is_after_blank = false;
         if count > LONGEST {
-            return tidy;
+            break;
         }
     }
-    tidy.truncate(tidy.trim_end().len());
     tidy
 }
 

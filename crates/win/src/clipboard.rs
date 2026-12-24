@@ -303,7 +303,7 @@ fn owner_program() -> Option<String> {
         if process.is_null() {
             return None;
         }
-        let mut path = [0u16; 1024];
+        let mut path = vec![0u16; 1 << 15];
         let mut length = path.len() as u32;
         let is_known = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
         CloseHandle(process);
