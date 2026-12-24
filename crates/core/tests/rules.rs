@@ -119,6 +119,25 @@ fn a_text_made_to_be_slow_is_not() {
 }
 
 #[test]
+fn clipboard_memory_is_not_believed() {
+    for content in [text("月結 \u{1F4C4}"), text(""), Content::Files(vec![r"C:\a".into(), r"\\s\t\中".into()])] {
+        let memory = content.to_memory();
+        let read = |memory: &[u8]| match &content {
+            Content::Text(_) => Some(Content::from_text(memory)),
+            _ => Content::from_drop(memory),
+        };
+        assert_eq!(read(&memory).as_ref(), Some(&content));
+        assert_eq!(read(&[&memory[..], b"rest\0\0"].concat()).as_ref(), Some(&content));
+        for end in 0..memory.len() {
+            let _ = read(&memory[..end]);
+        }
+    }
+    let mut far = Content::Files(vec!["a".into()]).to_memory();
+    far[3] = 0xFF;
+    assert_eq!(Content::from_drop(&far), None);
+}
+
+#[test]
 fn pins() {
     let mut history = History::default();
     let mut pin = |content| {
@@ -237,7 +256,10 @@ fn answers_are_not_believed() {
     };
     let item = |id: &str, name: &str, kind: &str| json!({"id": id, "name": name, "kind": kind, "folder": "2026"});
     let Reply::Items(items) = read(Source::Files, json!([item("7", "a\u{202E}b", "folder")])) else { panic!() };
-    assert_eq!((items[0].name.as_str(), items[0].is_folder, items[0].folder.as_deref()), ("ab", true, Some("2026")));
+    assert_eq!(
+        (items[0].name.as_str(), items[0].is_folder, items[0].folder.as_deref()),
+        ("a\u{FFFD}b", true, Some("2026"))
+    );
 
     let good = item("7", "a", "file");
     for bad in [
@@ -246,7 +268,7 @@ fn answers_are_not_believed() {
         json!([item("", "a", "file")]),
         json!([item("a b", "a", "file")]),
         json!([item(&"x".repeat(129), "a", "file")]),
-        json!([item("7", "\u{200B}", "file")]),
+        json!([item("7", " ", "file")]),
         json!([item("7", "a", "host")]),
         json!([item("7", "a", "password")]),
         json!([{"id": "7", "name": "a", "kind": "file", "folder": 1}]),

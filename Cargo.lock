@@ -36,7 +36,7 @@ dependencies = [
 [[package]]
 name = "fast-protocol"
 version = "0.1.0"
-source = "git+https://github.com/cct08311github/fast-common?rev=5d40dfe#5d40dfe69db1ff73abd01d0a1f42cb08d09b3e00"
+source = "git+https://github.com/cct08311github/fast-common?rev=ecdac1a#ecdac1a55a0a501dcfd1429cd5376127699c0ca1"
 dependencies = [
  "serde",
  "serde_json",
@@ -50,6 +50,23 @@ dependencies = [
  "fast-protocol",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "fasthub-win"
+version = "0.1.0"
+dependencies = [
+ "fasthub-core",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "fastsetup"
+version = "0.1.0"
+dependencies = [
+ "fastsetup-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

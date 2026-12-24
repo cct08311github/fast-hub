@@ -66,6 +66,42 @@ pub enum Content {
 }
 
 impl Content {
+    /// Reads `CF_UNICODETEXT`. The memory may be larger than the text, and its end is not believed to be marked.
+    pub fn from_text(memory: &[u8]) -> Self {
+        let units: Zeroizing<Vec<u16>> = Zeroizing::new(units(memory).take_while(|unit| *unit != 0).collect());
+        Self::Text(Zeroizing::new(String::from_utf16_lossy(&units)))
+    }
+
+    /// Reads `CF_HDROP`: 20 bytes in front, then names that each end with zero, then one more zero.
+    pub fn from_drop(memory: &[u8]) -> Option<Self> {
+        let start = u32::from_le_bytes(memory.get(..4)?.try_into().ok()?) as usize;
+        let is_wide = memory.get(16..20)? != [0; 4];
+        let mut rest = units(memory.get(start..)?).take(2 * MOST_TEXT_BYTES).peekable();
+        let mut files = Vec::new();
+        while is_wide && files.len() <= MOST_FILES && rest.peek().is_some_and(|unit| *unit != 0) {
+            let name: Vec<u16> = rest.by_ref().take_while(|unit| *unit != 0).collect();
+            files.push(String::from_utf16(&name).ok()?);
+        }
+        Some(Self::Files(files))
+    }
+
+    /// The bytes to put on the clipboard as `CF_UNICODETEXT`, `CF_HDROP` or `CF_DIB`.
+    pub fn to_memory(&self) -> Zeroizing<Vec<u8>> {
+        let wide = |text: &str| text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        match self {
+            Self::Text(text) => Zeroizing::new(wide(text)),
+            Self::Files(files) => {
+                let mut memory = Zeroizing::new(vec![0; 20]);
+                memory[0] = 20;
+                memory[16] = 1;
+                files.iter().for_each(|file| memory.extend(wide(file)));
+                memory.extend([0, 0]);
+                memory
+            }
+            Self::Image(image) => image.to_dib(),
+        }
+    }
+
     fn bytes(&self) -> usize {
         match self {
             Self::Text(text) => text.len(),
@@ -89,6 +125,10 @@ impl Content {
             Ok(())
         }
     }
+}
+
+fn units(memory: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    memory.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair))
 }
 
 #[derive(Debug)]

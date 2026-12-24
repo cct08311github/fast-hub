@@ -1,0 +1,147 @@
+"""Installs, updates and removes for real on Windows, and tries what must not work.
+
+  try_setup.py <FastSetup.exe made for the test key> <private test key> <work folder>
+
+Must run raised, on a computer that may be thrown away: it writes to Program Files\\Fast.
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+setup, key, work = (pathlib.Path(p).resolve() for p in sys.argv[1:4])
+programs = pathlib.Path(os.environ["ProgramFiles"]) / "Fast"
+releases = work / "releases"
+here = pathlib.Path(__file__).parent
+PDF = programs / "FastPdf"
+
+
+def release(product, version, files):
+    source = work / "source"
+    shutil.rmtree(source, ignore_errors=True)
+    for name, content in files.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    shutil.rmtree(releases, ignore_errors=True)
+    subprocess.run([sys.executable, here / "make_release.py", product, version, source, releases, "--",
+                    "openssl", "dgst", "-sha256", "-sign", key], check=True)
+
+
+def run(*arguments, program=setup):
+    done = subprocess.run([program, *arguments], capture_output=True, timeout=120)
+    text = (done.stdout + done.stderr).decode("utf-8", "replace")
+    print(f"> {' '.join(map(str, arguments))}: {done.returncode}\n{text}", flush=True)
+    return done.returncode, text
+
+
+def expect(code, *arguments, says="", program=setup):
+    result, text = run(*arguments, program=program)
+    assert result == code and says in text, f"expected {code} and {says!r}"
+
+
+def powershell(command):
+    return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def acl(path):
+    return json.loads(powershell(
+        f"$a = Get-Acl -LiteralPath '{path}'; @{{owner=$a.Owner; closed=$a.AreAccessRulesProtected; "
+        "rules=@($a.Access | % { $_.IdentityReference.Value + '|' + $_.FileSystemRights })} | ConvertTo-Json -Depth 4"))
+
+
+assert not programs.exists(), f"{programs} is there already"
+
+# Install, and see who owns the result and who may change it.
+release("FastPdf", "1.9.0", {"FastPdf.exe": "nine", "ocr/data.bin": b"\0" * 300_000})
+expect(0, "list", releases, says="FastPdf 1.9.0")
+expect(0, "install", releases, "FastPdf", says="已安裝")
+assert (PDF / "ocr/data.bin").read_bytes() == b"\0" * 300_000
+for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bin", programs / "_state/FastPdf.fastsig"):
+    about = acl(path)
+    print(path, about)
+    assert about["owner"] == "BUILTIN\\Administrators"
+    users = [rule for rule in about["rules"] if rule.startswith("BUILTIN\\Users|")]
+    assert users and all(not any(word in rule for word in ("Write", "Modify", "FullControl")) for rule in users)
+    if path != programs / "_state/FastPdf.fastsig":
+        assert any("ALL APPLICATION PACKAGES" in rule for rule in about["rules"])
+assert not (programs / "_incoming").exists()
+
+# A program that is running is not replaced, and nothing is changed.
+shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), work / "ping.exe")
+release("FastPdf", "1.10.0", {"FastPdf.exe": (work / "ping.exe").read_bytes()})
+expect(0, "install", releases, "FastPdf")
+running = subprocess.Popen([PDF / "FastPdf.exe", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
+expect(1, "install", releases, "FastPdf", says="仍在使用中")
+expect(1, "remove", "FastPdf", says="仍在使用中")
+assert (PDF / "FastPdf.exe").read_bytes() == (work / "ping.exe").read_bytes() and running.poll() is None
+running.kill()
+running.wait()
+expect(0, "install", releases, "FastPdf")
+assert (PDF / "FastPdf.exe").read_text() == "eleven"
+
+# Older, and changed on the way.
+release("FastPdf", "1.9.0", {"FastPdf.exe": "nine"})
+expect(1, "install", releases, "FastPdf", says="較舊")
+release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
+archive = next(releases.glob("*.zip"))
+archive.write_bytes(archive.read_bytes().replace(b"FastPdf", b"FastPdg"))
+expect(1, "install", releases, "FastPdf", says="不符")
+assert (PDF / "FastPdf.exe").read_text() == "eleven"
+
+# FastSetup replaces itself while it is running, and the installed one goes on working.
+own = programs / "FastSetup" / "FastSetup.exe"
+for version in ("1.0.0", "1.0.1"):
+    release("FastSetup", version, {"FastSetup.exe": setup.read_bytes()})
+    expect(0, "install", releases, "FastSetup")
+    assert own.read_bytes() == setup.read_bytes()
+expect(0, "list", releases, program=own)
+
+# The raised part does not follow what a user could have prepared.
+report = programs / "_state" / "report.txt"
+handed = work / "handed"
+
+
+def hand_over(folder):
+    code, _ = run("raised-install", folder, "FastPdf")
+    assert code == 1 and "已安裝" not in report.read_text("utf-8")
+    assert (PDF / "FastPdf.exe").read_text() == "eleven"
+
+
+release("FastPdf", "1.13.0", {"FastPdf.exe": "thirteen"})
+real = work / "real"
+real.mkdir()
+for end in ("fastsig", "zip"):
+    shutil.copy(next(releases.glob(f"*.{end}")), real / f"FastPdf.{end}")
+handed.mkdir()
+for end in ("fastsig", "zip"):
+    os.symlink(real / f"FastPdf.{end}", handed / f"FastPdf.{end}")
+hand_over(handed)
+subprocess.run(["cmd", "/c", "mklink", "/J", work / "junction", real], check=True, stdout=subprocess.DEVNULL)
+hand_over(work / "junction")
+for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "C:", "relative", str(real) + r"\..\real", str(real).replace("\\", "/")):
+    hand_over(folder)
+code, _ = run("raised-install", real, "..\\FastPdf")
+assert code == 1
+# The same folder without any trick is taken, so it was the tricks that were refused.
+code, _ = run("raised-install", real, "FastPdf")
+assert code == 0 and (PDF / "FastPdf.exe").read_text() == "thirteen"
+
+# The private folder is private from the start: stop a run in the middle by a missing archive and look.
+(real / "FastPdf.zip").unlink()
+run("raised-install", real, "FastPdf")
+about = acl(programs / "_incoming")
+print(about)
+assert about["closed"] and about["owner"] == "BUILTIN\\Administrators"
+assert sorted(rule.split("|")[0] for rule in about["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
+
+expect(0, "remove", "FastPdf", says="已移除")
+assert not PDF.exists() and not (programs / "_incoming").exists()
+expect(1, "remove", "FastSetup")
+release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
+expect(1, "install", releases, "FastPdf", says="較舊")
+print("everything as expected")

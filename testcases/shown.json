@@ -2,11 +2,11 @@
   "about": "Names from elsewhere and how a list shows them. `repeat` stands for `part` that many times between `before` and `after`.",
   "cases": [
     {"text": "月報.docx", "shown": "月報.docx"},
-    {"text": "報表\u202Efdp.exe", "shown": "報表fdp.exe"},
-    {"text": "a\u200B\u0000b\u007F", "shown": "ab"},
+    {"text": "報表\u202Efdp.exe", "shown": "報表�fdp.exe"},
+    {"text": "a\u200B\u0000b\u007F", "shown": "a��b�"},
     {"text": "  two \t\r\n lines  ", "shown": "two lines"},
     {"text": "全形　空白", "shown": "全形 空白"},
-    {"text": "\u202E\u2066", "shown": ""},
+    {"text": " \n ", "shown": ""},
     {"repeat": {"before": "報表.pdf", "part": " ", "count": 500, "after": ".exe"}, "shown": "報表.pdf .exe"},
     {"repeat": {"before": "", "part": "x", "count": 120, "after": ""}, "is_whole": true},
     {"repeat": {"before": "報表.pdf", "part": "_", "count": 500, "after": ".exe"}, "starts": "報表.pdf__", "ends": "__.exe"}
