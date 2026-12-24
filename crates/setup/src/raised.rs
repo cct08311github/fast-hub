@@ -57,6 +57,8 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
         win::make_private_folder(&private)?;
     }
     let _lock = OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(private.join("lock"))?;
+    // When this run is ended by force, no earlier report may stand for it.
+    fs::write(report(&place), "")?;
 
     let mut text = String::new();
     let mut is_done = true;

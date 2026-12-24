@@ -16,7 +16,9 @@ use fasthub_core::{
 };
 use fasthub_win::{
     clipboard::{put, Event, Watcher},
-    now, pins, screen,
+    now,
+    pins::{set_aside, PinFile},
+    screen,
 };
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
@@ -154,24 +156,25 @@ fn pinned_texts() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join("pins.bin");
-    assert_eq!(pins::load(&path).unwrap(), Pins::default());
+    let (file, pins) = PinFile::open(&path).unwrap();
+    assert_eq!(pins, Pins::default());
 
     let mut history = History::default();
     let id = history.add(Content::Text("附件請查收".to_owned().into()), None, now()).unwrap();
     let mut kept = Pins::default();
     kept.add(history.get(id).unwrap()).unwrap();
-    pins::save(&path, &kept).unwrap();
+    file.save(&kept).unwrap();
     let stored = fs::read(&path).unwrap();
     assert!(!stored.windows(6).any(|part| part == &"附件".as_bytes()[..6]), "stored in the open");
-    assert_eq!(pins::load(&path).unwrap(), kept);
+    assert_eq!(PinFile::open(&path).unwrap().1, kept);
 
     fs::write(&path, &stored[..stored.len() - 1]).unwrap();
-    assert!(pins::load(&path).is_err() && path.exists());
-    pins::set_aside(&path).unwrap();
+    assert!(PinFile::open(&path).is_err() && path.exists());
+    set_aside(&path).unwrap();
     fs::write(&path, "again").unwrap();
-    pins::set_aside(&path).unwrap();
+    set_aside(&path).unwrap();
     assert_eq!(fs::read(folder.join("pins.damaged-1")).unwrap(), stored[..stored.len() - 1]);
     assert_eq!(fs::read(folder.join("pins.damaged-2")).unwrap(), b"again");
-    assert_eq!(pins::load(&path).unwrap(), Pins::default());
+    assert_eq!(PinFile::open(&path).unwrap().1, Pins::default());
     fs::remove_dir_all(folder).unwrap();
 }

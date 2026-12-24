@@ -8,7 +8,6 @@
 //! | `_old/<Product>` | the version before, while it is replaced |
 //! | `_trash` | what is to be deleted. Nothing is ever taken back from here |
 //! | `_state/<Product>.fastsig` | the signed list of the highest version that was installed, also after removal |
-//!
 //! | `_lock` | held while something is changed; only administrators may look in |
 //!
 //! The folder of a running program must not be moved. FastSetup itself is running while it is replaced, and Windows

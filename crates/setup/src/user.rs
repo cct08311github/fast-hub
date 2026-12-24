@@ -112,7 +112,7 @@ fn raise(order: &str, products: &[Product]) -> io::Result<bool> {
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
     let code = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
     match fs::read_to_string(raised::report(&place)) {
-        Ok(report) if code <= 1 => print!("{report}"),
+        Ok(report) if code <= 1 && !report.is_empty() => print!("{report}"),
         _ => println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。"),
     }
     Ok(code == 0)

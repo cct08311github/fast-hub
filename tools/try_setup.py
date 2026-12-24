@@ -140,12 +140,14 @@ with open(lock / "lock", "rb"):
 assert PDF.exists()
 
 # What would be refused is not signed in the first place.
-for version, name in (("1.08.0", "FastPdf.exe"), ("1.14.0", "read me.txt"), ("1.14.0", ".keep"), ("1.14.0", "nul.txt.x")):
+for product, version, name in (("FastPdf", "1.08.0", "FastPdf.exe"), ("FastPdf", "1.14.0", "read me.txt"),
+                               ("FastPdf", "1.14.0", ".keep"), ("FastSetup", "1.14.0", "other.exe"),
+                               ("Other", "1.14.0", "Other.exe")):
     try:
-        release("FastPdf", version, {name: "x"})
+        release(product, version, {name: "x"})
     except (subprocess.CalledProcessError, OSError):
         continue
-    raise AssertionError(f"signed {version} {name}")
+    raise AssertionError(f"signed {product} {version} {name}")
 
 # The private folder is private from the start: stop a run in the middle by a missing archive and look.
 (real / "FastPdf.zip").unlink()

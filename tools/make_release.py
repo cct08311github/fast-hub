@@ -14,15 +14,24 @@ import zipfile
 
 FIRST_LINE = b"fast-release-1\n"
 # The same rules as in crates/setup-core/src/release.rs, so that nothing is signed that would be refused.
+PRODUCTS = {"FastSetup", "FastHub", "FastPdf", "FastEdit", "FastFiles", "FastRemote", "FastNotes", "FastVault"}
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}")
 PART = re.compile(r"(?!(CON|PRN|AUX|NUL|COM.|LPT.)(\.|$))[A-Za-z0-9_-]([A-Za-z0-9._-]*[A-Za-z0-9_-])?", re.IGNORECASE)
 
 
-def check(version, files):
+def check(product, version, archive, files):
     names = [file["path"] for file in files]
-    wrong = [n for n in names if len(n) > 200 or not all(PART.fullmatch(part) for part in n.split("/"))]
-    if not VERSION.fullmatch(version) or wrong or not names or len({n.lower() for n in names}) != len(names):
-        sys.exit(f"not signed: version {version}, {len(names)} files, names that are not allowed: {wrong}")
+    problems = [f"the name {n!r}" for n in names if len(n) > 200 or not all(PART.fullmatch(p) for p in n.split("/"))]
+    rules = {
+        "the product": product in PRODUCTS,
+        "the version": VERSION.fullmatch(version),
+        "the number of files": 1 <= len(names) <= 5_000 and (product != "FastSetup" or names == ["FastSetup.exe"]),
+        "names that differ only in upper and lower case": len({n.lower() for n in names}) == len(names),
+        "the size": archive["size"] <= 1 << 30 and sum(file["size"] for file in files) <= 4 << 30,
+    }
+    problems += [rule for rule, is_kept in rules.items() if not is_kept]
+    if problems:
+        sys.exit("not signed because of " + ", ".join(problems))
 
 
 def pack(folder, path):
@@ -69,7 +78,7 @@ def main():
     archive = to / f"{product}-{version}.zip"
     pack(pathlib.Path(folder), archive)
     about, files = describe(archive)
-    check(version, files)
+    check(product, version, about, files)
     text = json.dumps({"product": product, "version": version, "archive": about, "files": files}, separators=(",", ":")).encode()
     signature = subprocess.run(sys.argv[split + 1:], input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
     (to / f"{product}-{version}.fastsig").write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)

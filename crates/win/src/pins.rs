@@ -2,7 +2,7 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
 
@@ -16,26 +16,33 @@ use zeroize::{Zeroize, Zeroizing};
 /// More than 100 texts of 64 KB, encrypted.
 const MOST_BYTES: u64 = 8 << 20;
 
-pub fn save(path: &Path, pins: &Pins) -> io::Result<()> {
-    let bytes = run(&pins.to_bytes(), true)?;
-    let new = path.with_extension("new");
-    let mut file = File::create(&new)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&new, path)
-}
+/// The file, once it was read or found to be missing. Only then it may be written: Windows may be unable to decrypt
+/// it just for the moment, and saving would destroy what is in it.
+pub struct PinFile(PathBuf);
 
-/// The pinned texts. After an error nothing may be saved over the file: Windows may only be unable to decrypt it for
-/// the moment. When the user decides to begin anew, `set_aside` comes first.
-pub fn load(path: &Path) -> io::Result<Pins> {
-    let bytes = match fs::metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Pins::default()),
-        Err(error) => return Err(error),
-        Ok(about) if about.len() > MOST_BYTES => return Err(io::ErrorKind::FileTooLarge.into()),
-        Ok(_) => fs::read(path)?,
-    };
-    Pins::from_bytes(&run(&bytes, false)?).ok_or_else(|| io::ErrorKind::InvalidData.into())
+impl PinFile {
+    /// After an error the user may decide to begin anew, with `set_aside`.
+    pub fn open(path: &Path) -> io::Result<(Self, Pins)> {
+        let file = Self(path.into());
+        let bytes = match fs::metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((file, Pins::default())),
+            Err(error) => return Err(error),
+            Ok(about) if about.len() > MOST_BYTES => return Err(io::ErrorKind::FileTooLarge.into()),
+            Ok(_) => fs::read(path)?,
+        };
+        let pins = Pins::from_bytes(&run(&bytes, false)?).ok_or(io::ErrorKind::InvalidData)?;
+        Ok((file, pins))
+    }
+
+    pub fn save(&self, pins: &Pins) -> io::Result<()> {
+        let bytes = run(&pins.to_bytes(), true)?;
+        let new = self.0.with_extension("new");
+        let mut file = File::create(&new)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&new, &self.0)
+    }
 }
 
 /// Renames a file that cannot be read to one that is not there yet.
