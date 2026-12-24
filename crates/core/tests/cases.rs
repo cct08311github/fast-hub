@@ -1,0 +1,129 @@
+//! Runs the samples in `testcases/`, which another language could use as they are.
+use fasthub_core::{
+    search::{Item, Line, Reply, Search, Source},
+    secret::looks_secret,
+    text::shown,
+};
+use serde_json::Value;
+
+fn cases(file: &str) -> Vec<Value> {
+    let path = format!("{}/../../testcases/{file}.json", env!("CARGO_MANIFEST_DIR"));
+    let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    all["cases"].as_array().unwrap().clone()
+}
+
+#[test]
+fn secrets() {
+    let wrong: Vec<_> = cases("secret")
+        .into_iter()
+        .filter(|case| looks_secret(case["text"].as_str().unwrap()) != case["secret"].as_bool().unwrap())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn names() {
+    for case in cases("shown") {
+        let text = match case["text"].as_str() {
+            Some(text) => text.to_owned(),
+            None => {
+                let part = |name: &str| case["repeat"][name].as_str().unwrap();
+                let count = case["repeat"]["count"].as_u64().unwrap() as usize;
+                [part("before"), &part("part").repeat(count), part("after")].concat()
+            }
+        };
+        let result = shown(&text);
+        assert!(result.chars().count() <= 120, "{case}");
+        if let Some(expected) = case["shown"].as_str() {
+            assert_eq!(result, expected, "{case}");
+        }
+        if case["is_whole"] == true {
+            assert_eq!(result, text);
+        }
+        assert!(result.starts_with(case["starts"].as_str().unwrap_or("")), "{case} {result}");
+        assert!(result.ends_with(case["ends"].as_str().unwrap_or("")), "{case} {result}");
+    }
+}
+
+fn name(source: Source) -> &'static str {
+    match source {
+        Source::Files => "files",
+        Source::Hosts => "hosts",
+    }
+}
+
+fn label(line: &Line) -> String {
+    match line {
+        Line::Command(_, name) => (*name).into(),
+        Line::Item(_, item) => item.name.clone(),
+        Line::FindIn(source) => format!("find:{}", name(*source)),
+    }
+}
+
+fn reply(step: &Value) -> Reply {
+    match step["reply"].as_str() {
+        Some("off") => Reply::Off,
+        Some("not running") => Reply::NotRunning,
+        Some(other) => panic!("{other}"),
+        None => {
+            let item = |name: &Value| Item {
+                id: format!("id-{}", name.as_str().unwrap()),
+                name: name.as_str().unwrap().into(),
+                is_folder: false,
+                folder: None,
+                modified: None,
+            };
+            Reply::Items(step["items"].as_array().unwrap().iter().map(item).collect())
+        }
+    }
+}
+
+#[test]
+fn searches() {
+    for case in cases("search") {
+        let mut search = Search::new(8);
+        let mut sent = Vec::new();
+        for step in case["steps"].as_array().unwrap() {
+            let place = format!("{}: {step}", case["name"]);
+            let now = step["at"].as_u64().unwrap();
+            let source = |name: &str| if name == "files" { Source::Files } else { Source::Hosts };
+            if let Some(text) = step["type"].as_str() {
+                search.set_text(text, now);
+            }
+            if let Some(from) = step["answer"].as_str() {
+                let to = step["to"].as_str().unwrap();
+                let at = sent.iter().position(|(s, text, _)| *s == source(from) && text == to).expect(&place);
+                let (source, _, number) = sent.remove(at);
+                search.answer(source, number, reply(step));
+            }
+            if let Some(wanted) = step["choose"].as_str() {
+                let line = search.lines().into_iter().find(|line| label(line) == wanted).expect(&place);
+                search.choose(&line);
+            }
+            if step["close"] == true {
+                search.close();
+            }
+            search.drop_late(now);
+            if let Some(expected) = step["late"].as_array() {
+                let late = [Source::Files, Source::Hosts].into_iter().filter(|s| search.is_late(*s, now)).map(name);
+                assert_eq!(&late.map(Value::from).collect::<Vec<_>>(), expected, "{place}");
+            }
+            if let Some(expected) = step["asks"].as_array() {
+                let asks = search.asks(now);
+                let said: Vec<Value> = asks.iter().map(|a| format!("{} {}", name(a.source), a.text).into()).collect();
+                assert_eq!(&said, expected, "{place}");
+                sent.extend(asks.into_iter().map(|ask| (ask.source, ask.text, ask.number)));
+            }
+            let lines = search.lines();
+            if let Some(expected) = step["lines"].as_array() {
+                assert_eq!(&lines.iter().map(|l| label(l).into()).collect::<Vec<Value>>(), expected, "{place}");
+            }
+            if let Some(expected) = step.get("chosen") {
+                assert_eq!(search.chosen().map(label).as_deref(), expected.as_str(), "{place}");
+            }
+            // Enter opens the marked line, so it must be one that is seen.
+            assert_eq!(search.chosen().is_some(), !lines.is_empty(), "{place}");
+            assert!(search.chosen().is_none_or(|chosen| lines.contains(chosen)), "{place}");
+        }
+    }
+}
