@@ -3,6 +3,7 @@ use std::{
     fs,
     io::Write,
     path::PathBuf,
+    process::{Command, Stdio},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -129,6 +130,26 @@ fn installs_updates_and_repairs() {
     assert_eq!(bench.read("FastPdf/FastPdf.exe").unwrap(), "ten");
     assert_eq!(bench.names(), ["FastPdf", "_old", "_state", "_trash"]);
     assert_eq!(fs::read_dir(bench.place.root().join("_trash")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_running_program_is_left_alone() {
+    let bench = Bench::new();
+    bench.run(PDF, "1.0.0", &[("FastPdf.exe", "one"), ("parts/tool.exe", "")], None).unwrap();
+    let tool = bench.place.root().join("FastPdf/parts/tool.exe");
+    // Both wait for input.
+    fs::copy(if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/cat" }, &tool).unwrap();
+    let mut running = Command::new(&tool).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let update = || bench.run(PDF, "2.0.0", &[("FastPdf.exe", "two")], None);
+    let (updated, removed) = (update(), bench.place.remove(PDF));
+    assert!(running.try_wait().unwrap().is_none());
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(matches!(updated, Err(Refusal::InUse(PDF))) && matches!(removed, Err(Refusal::InUse(PDF))));
+    // The version is not noted either, so the old one can still be repaired.
+    bench.run(PDF, "1.0.0", &[("FastPdf.exe", "one"), ("parts/tool.exe", "")], None).unwrap();
+    update().unwrap();
+    assert_eq!(bench.read("FastPdf/FastPdf.exe").unwrap(), "two");
 }
 
 #[test]

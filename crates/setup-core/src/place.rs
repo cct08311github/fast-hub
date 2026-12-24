@@ -104,6 +104,7 @@ impl Place {
         if !goes_on(Step::Unpacked) {
             return Ok(());
         }
+        check_not_running(&self.current(product)).map_err(|error| in_use(product, error))?;
         // Noted before the change: after a cut the same version may be installed again, but no older one.
         self.write_state(&release)?;
         if !goes_on(Step::StateWritten) {
@@ -145,6 +146,7 @@ impl Place {
         if !exists(&current)? {
             return Err(Refusal::NotInstalled(product));
         }
+        check_not_running(&current).map_err(|error| in_use(product, error))?;
         self.trash(&current).map_err(|error| in_use(product, error))?;
         self.empty_trash();
         Ok(())
@@ -222,9 +224,29 @@ impl Place {
     }
 }
 
+/// Fails when a program or library in the folder is running. Windows may move the folder of a running program, which
+/// would then miss the files it loads later. A file that is running cannot be opened for writing, so that is tried.
+/// FastSetup itself is a file and not a folder; it loads nothing later and may be moved.
+fn check_not_running(folder: &Path) -> io::Result<()> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            check_not_running(&path)?;
+        } else {
+            OpenOptions::new().write(true).open(&path)?;
+        }
+    }
+    Ok(())
+}
+
 fn in_use(product: Product, error: io::Error) -> Refusal {
     // Windows says "access denied" (5) or "sharing violation" (32).
-    if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32) {
+    if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ExecutableFileBusy)
+        || error.raw_os_error() == Some(32)
+    {
         Refusal::InUse(product)
     } else {
         error.into()

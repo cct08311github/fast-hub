@@ -71,14 +71,15 @@ for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bi
 assert not (programs / "_incoming").exists()
 
 # A program that is running is not replaced, and nothing is changed.
-shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), work / "ping.exe")
-release("FastPdf", "1.10.0", {"FastPdf.exe": (work / "ping.exe").read_bytes()})
+program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
+release("FastPdf", "1.10.0", {"FastPdf.exe": program})
 expect(0, "install", releases, "FastPdf")
-running = subprocess.Popen([PDF / "FastPdf.exe", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+running = subprocess.Popen([PDF / "FastPdf.exe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
+assert running.poll() is None
 expect(1, "install", releases, "FastPdf", says="仍在使用中")
 expect(1, "remove", "FastPdf", says="仍在使用中")
-assert (PDF / "FastPdf.exe").read_bytes() == (work / "ping.exe").read_bytes() and running.poll() is None
+assert (PDF / "FastPdf.exe").read_bytes() == program and running.poll() is None
 running.kill()
 running.wait()
 expect(0, "install", releases, "FastPdf")
