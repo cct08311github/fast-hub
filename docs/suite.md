@@ -345,3 +345,22 @@ FastHub 的核心與畫面分開。日後若改用 C#，核心也要改寫，這
 - 公司先前同意加密儲存主機密碼。其他系統的密碼能否放進保險箱，使用前要再確認。
 
 這份設計通過 Fable 或 Gemini 的審查，不等於公司資安單位的正式檢測。
+
+## Claude 與 Codex 的分工
+
+使用者 2026-12-25 同意。每個工具固定一個主責方，不同時改同一個工具。
+
+| 工具 | 主責 | 先做什麼 |
+|---|---|---|
+| fast-files | Codex | 修好 3 項測試，再完成檔案操作核心 |
+| fast-edit | Codex | 記憶體與復原的上限，再往 1.0 做 |
+| fast-pdf 1.8 | Codex（第三個接） | 和其他工具互相開啟、比對、合併 |
+| fast-notes | Claude | 加密筆記庫，再做團隊同步和畫面 |
+| fast-remote | Claude | 完成 0.1.2 安全修正，再做 1.0 |
+| fast-vault | Claude | 修 2 項測試失敗，重做供應密碼的設計 |
+| fast-hub | Claude | 接上畫面和共用搜尋 |
+| fast-common | Claude | Codex 要改時先寫在交接文件，由 Claude 統一改 |
+
+1. 到 2026-12-27 16:00（台灣時間）：Claude 只做 fast-notes，用量到約 90% 就停。Codex 先做 fast-files，順利再加 fast-edit。
+2. 之後：Claude 依序恢復 fast-remote、fast-vault、fast-hub、fast-common。Codex 接 fast-pdf 1.8。
+3. 功能完成後：Claude 與 Codex 互看對方的程式，再由 Fable 與 Gemini 做完整與安全審查，通過才請使用者測試。
