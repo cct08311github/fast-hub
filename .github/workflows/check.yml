@@ -1,38 +1,49 @@
+# Costs money on this private repository, so on a pull request it runs only when asked, by a label (take it off and put
+# it on again for another run): "check" runs the tests on Windows, "check-release" everything. What is released must have
+# passed "check-release". The rest of "check" is free on Linux first, see AGENTS.md.
 name: Check
 
 on:
   pull_request:
+    types: [labeled]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.ref }}
+  # With the label in it, so that putting another label on does not cancel a run that is going.
+  group: check-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: never
+  EVERYTHING: ${{ github.event.label.name != 'check' }}
 
 jobs:
   rust:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check' || github.event.label.name == 'check-release'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(github.event.label.name == 'check' && '["windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: env.EVERYTHING == 'true'
+        run: cargo fmt --check
+      - if: env.EVERYTHING == 'true'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release
 
   # Installs into Program Files of a computer that is thrown away afterwards.
   setup:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check-release'
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -53,6 +64,7 @@ jobs:
       - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
 
   supply-chain:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'check-release'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
