@@ -17,7 +17,7 @@ use fasthub_core::{
     search::{Ask, Reply, Source, LIMIT},
     settings::{Settings, TOOLS},
 };
-use fasthub_win::system::version_of;
+use fasthub_win::system::{is_on_network, is_running, version_of};
 
 use super::Mail;
 use crate::hub::{Errand, Outcome};
@@ -72,7 +72,8 @@ impl Tools {
                 .filter_map(|tool| {
                     Some((tool.name(), own.get(tool.name()).map(PathBuf::from).or_else(|| beside(tool))?))
                 })
-                .filter(|(_, file)| file.is_file())
+                // Nothing is started from the network. Asked first, so that a server is not waited for.
+                .filter(|(_, file)| !is_on_network(file) && file.is_file())
                 .collect();
             if let Ok(mut files) = files.lock() {
                 files.clone_from(&found);
@@ -92,7 +93,15 @@ impl Tools {
     pub fn run(&self, errand: Errand) {
         let (file, mail) = (file_of(&self.files, errand.tool), self.mail.clone());
         thread::spawn(move || {
-            let outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
+            let mut outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
+            // Not found or not answering at its pipe does not mean that it is closed.
+            if errand.action == (Action::Lock {}) && matches!(outcome, Outcome::CannotStart | Outcome::NotRunning) {
+                let program = format!("{}.exe", errand.tool.name());
+                outcome = match is_running(&program) {
+                    Some(false) => Outcome::NotRunning,
+                    _ => Outcome::NoAnswer,
+                };
+            }
             mail.tell(News::Ended(errand, outcome).into());
         });
     }

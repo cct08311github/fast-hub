@@ -1,5 +1,5 @@
 {
-  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines` and `chosen`. A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them.",
+  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines`, `chosen` and `ready` (whether Enter may open the chosen line). A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them.",
   "cases": [
     {"name": "asks after a pause, shows who answers first", "steps": [
       {"at": 0, "type": "月結", "asks": []},
@@ -93,6 +93,37 @@
       {"at": 70, "answer": "hosts", "to": "月結", "items": [], "chosen": "find:FastFiles"},
       {"at": 80, "answer": "files", "to": "月結", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"],
         "lines": ["f1", "f2", "f3", "f4", "f5", "f6", "find:FastFiles", "find:FastPdf"], "chosen": "f1"}
+    ]},
+    {"name": "an entry of an earlier text is not ready until the tool has answered", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x"], "chosen": "x", "ready": true},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "b", "chosen": "x", "ready": false},
+      {"at": 160, "asks": ["files b", "hosts b"]},
+      {"at": 170, "answer": "hosts", "to": "b", "items": [], "chosen": "x", "ready": false},
+      {"at": 180, "answer": "files", "to": "b", "items": ["y"], "chosen": "y", "ready": true}
+    ]},
+    {"name": "an entry of an earlier text that the user chooses is ready", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"]},
+      {"at": 100, "type": "b", "ready": false},
+      {"at": 110, "choose": "y", "chosen": "y", "ready": true}
+    ]},
+    {"name": "what the user chose is not taken away by a later answer", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": [], "chosen": "find:FastFiles"},
+      {"at": 80, "choose": "find:FastFiles", "chosen": "find:FastFiles"},
+      {"at": 90, "answer": "files", "to": "a", "items": ["x"], "lines": ["x", "find:FastFiles"], "chosen": "find:FastFiles"}
+    ]},
+    {"name": "what the user chose stays when a late tool is dropped", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": ["h1", "h2"]},
+      {"at": 80, "choose": "h2", "chosen": "h2"},
+      {"at": 1060, "late": ["files"], "chosen": "h2", "ready": true}
     ]},
     {"name": "files that are not open are only offered once", "finders": ["FastFiles"], "steps": [
       {"at": 0, "type": "a"},

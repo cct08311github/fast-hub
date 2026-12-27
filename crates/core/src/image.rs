@@ -137,11 +137,12 @@ impl Image {
         for y in 0..height {
             for x in 0..width {
                 let (xs, ys) = (part(x, width, self.width), part(y, height, self.height));
-                let count = (xs.len() * ys.len()) as u32;
-                let mut sums = [0u32; 3];
+                // Of 64 bits: a few million bright pixels are more than 32 bits hold.
+                let count = (xs.len() * ys.len()) as u64;
+                let mut sums = [0u64; 3];
                 for y in ys {
                     for pixel in self.row(y, xs.start, xs.len()).chunks_exact(3) {
-                        sums.iter_mut().zip(pixel).for_each(|(sum, value)| *sum += u32::from(*value));
+                        sums.iter_mut().zip(pixel).for_each(|(sum, value)| *sum += u64::from(*value));
                     }
                 }
                 rows.extend(sums.map(|sum| (sum / count) as u8));

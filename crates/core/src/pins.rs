@@ -16,9 +16,15 @@ pub enum NotPinned {
     Full,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Pins {
     texts: Vec<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for Pins {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Pins({})", self.texts.len())
+    }
 }
 
 impl Pins {

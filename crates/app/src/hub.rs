@@ -16,7 +16,7 @@ use fasthub_core::{
     pins::{NotPinned, Pins},
     search::{Ask, Command, Line, Reply, Search, Source},
     settings::{Hotkey, Settings, TOOLS},
-    text::shown,
+    text::{lower, shown},
     when::{ago, Time},
     Millis,
 };
@@ -102,7 +102,7 @@ pub enum Act {
 }
 
 /// Something to hand to a tool.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Errand {
     pub tool: Program,
     pub action: Action,
@@ -110,6 +110,27 @@ pub struct Errand {
     pub is_starting: bool,
     /// What the window showed when it was sent, see `Hub::page`.
     pub page: u64,
+}
+
+/// Only which action it is: what it carries may be anything the user copied or typed.
+impl std::fmt::Debug for Errand {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let action = match self.action {
+            Action::OpenItem(_) => "open_item",
+            Action::Find(_) => "find",
+            Action::Capture(_) => "capture",
+            Action::QuickNote {} => "quick_note",
+            Action::Show {} => "show",
+            Action::Lock {} => "lock",
+            _ => "other",
+        };
+        f.debug_struct("Errand")
+            .field("tool", &self.tool)
+            .field("action", &action)
+            .field("is_starting", &self.is_starting)
+            .field("page", &self.page)
+            .finish()
+    }
 }
 
 /// How an errand ended.
@@ -152,6 +173,13 @@ pub enum Entry {
 pub struct Rows(Vec<(u64, Entry, Row)>);
 
 impl Rows {
+    /// A pin is known by its text, which is there only once: its place changes when one above it goes.
+    fn add_pin(&mut self, at: usize, text: &str, row: Row) {
+        let mut hasher = DefaultHasher::new();
+        (5, text).hash(&mut hasher);
+        self.0.push((hasher.finish(), Entry::Pin(at), row));
+    }
+
     fn add(&mut self, entry: Entry, row: Row) {
         let mut hasher = DefaultHasher::new();
         match &entry {
@@ -160,7 +188,7 @@ impl Rows {
             Entry::Line(Line::Item(source, item)) => (2, *source == Source::Files, &item.id).hash(&mut hasher),
             Entry::Line(Line::FindIn(tool)) => (3, tool.name()).hash(&mut hasher),
             Entry::Copy(id) => (4, id).hash(&mut hasher),
-            Entry::Pin(at) => (5, at).hash(&mut hasher),
+            Entry::Pin(_) => unreachable!("added by add_pin"),
             Entry::Setting(setting) => (6, format!("{setting:?}")).hash(&mut hasher),
         }
         self.0.push((hasher.finish(), entry, row));
@@ -206,6 +234,14 @@ pub enum Preview<'a> {
     Image(u64, &'a Image),
 }
 
+/// How a tool that was told to lock ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Locked {
+    Yes,
+    NotOpen,
+    Unknown,
+}
+
 struct Notice {
     words: String,
     until: Millis,
@@ -231,7 +267,7 @@ pub struct Hub {
     /// Errands that have not ended yet.
     running: usize,
     /// While everything is being locked: how many tools have not told yet, and how the others ended.
-    locking: Option<(usize, Vec<(Program, bool)>)>,
+    locking: Option<(usize, Vec<(Program, Locked)>)>,
     /// Goes up whenever the window opens, closes or shows something else.
     page: u64,
     /// The settings could not be read. Nothing is recorded until the user says so, because they may have wished that.
@@ -335,9 +371,7 @@ impl Hub {
     pub fn set_installed(&mut self, installed: Vec<Program>) {
         if self.installed != installed {
             let finders = [Program::FastFiles, Program::FastPdf];
-            self.search =
-                Search::new(MOST_LINES, finders.into_iter().filter(|tool| installed.contains(tool)).collect());
-            self.search.set_text(if self.mode == Mode::Search { &self.text } else { "" }, self.now);
+            self.search.set_finders(finders.into_iter().filter(|tool| installed.contains(tool)).collect());
             self.installed = installed;
             self.refresh();
         }
@@ -528,6 +562,42 @@ impl Hub {
 
     pub fn press(&mut self, press: Press, now: Millis) -> Vec<Act> {
         self.now = now;
+        // The entry this key is about: with a number that one, otherwise the chosen one.
+        let meant = |hub: &Self| match press {
+            Press::Digit(number) => hub.numbered(number),
+            _ => hub.list.selected(),
+        };
+        self.after_expiry(now, meant, |hub| hub.pressed(press, now))
+    }
+
+    /// Lets what is too old go first, also when the timer has not yet come. When the entry that was meant went with
+    /// it, nothing else is done: otherwise the one that moved up would be taken for it.
+    fn after_expiry(
+        &mut self,
+        now: Millis,
+        meant: impl Fn(&Self) -> Option<usize>,
+        then: impl FnOnce(&mut Self) -> Vec<Act>,
+    ) -> Vec<Act> {
+        let entry = |hub: &Self| meant(hub).and_then(|at| hub.rows.0.get(at)).map(|(_, entry, _)| entry.clone());
+        let before = entry(self);
+        if !self.history.expire(now) {
+            return then(self);
+        }
+        self.refresh();
+        let mut acts = vec![Act::Forget];
+        if entry(self) == before {
+            acts.extend(then(self));
+        }
+        acts
+    }
+
+    /// The row with this number, from 1. Headings have none.
+    fn numbered(&self, number: usize) -> Option<usize> {
+        let rows = self.rows.entries().enumerate().filter(|(_, entry)| !matches!(entry, Entry::Heading(_)));
+        rows.map(|(at, _)| at).nth(number.saturating_sub(1))
+    }
+
+    fn pressed(&mut self, press: Press, now: Millis) -> Vec<Act> {
         if self.recording.is_some() {
             if press == Press::Escape {
                 (self.recording, self.notice) = (None, None);
@@ -545,8 +615,7 @@ impl Hub {
                 self.follow(action)
             }
             Press::Digit(number) => {
-                let row = self.rows.entries().enumerate().filter(|(_, entry)| !matches!(entry, Entry::Heading(_)));
-                let Some(at) = row.map(|(at, _)| at).nth(number.saturating_sub(1)) else { return Vec::new() };
+                let Some(at) = self.numbered(number) else { return Vec::new() };
                 self.list.select(at, &self.rows);
                 self.mark();
                 self.enter(Press::Enter)
@@ -558,6 +627,8 @@ impl Hub {
             Press::Note => self.send_to_notes(),
             Press::F1 => self.go_to(Mode::Clipboard, now),
             Press::F2 => vec![Act::Capture],
+            // An impatient second one would open a second note.
+            Press::F3 if self.running > 0 => Vec::new(),
             Press::F3 => self.run_command(Command::Note),
         }
     }
@@ -565,6 +636,10 @@ impl Hub {
     /// The mouse, in the coordinates of the window.
     pub fn mouse(&mut self, event: Event, now: Millis) -> Vec<Act> {
         self.now = now;
+        self.after_expiry(now, |hub| hub.list.selected(), |hub| hub.moused(event))
+    }
+
+    fn moused(&mut self, event: Event) -> Vec<Act> {
         let action = self.list.event(&event, &self.rows);
         if self.recording.is_some() || self.is_adding {
             return Vec::new();
@@ -605,6 +680,8 @@ impl Hub {
             Entry::Heading(_) => Vec::new(),
             // Nothing is sent twice because of an impatient second Enter.
             Entry::Line(_) if self.running > 0 => Vec::new(),
+            // What is left of an earlier text is not opened by Enter.
+            Entry::Line(_) if !self.search.is_ready() => Vec::new(),
             Entry::Line(Line::Command(command, _)) => self.run_command(command),
             Entry::Line(Line::Item(source, item)) => {
                 let tool = match source {
@@ -651,7 +728,8 @@ impl Hub {
         self.text.clear();
         self.refresh();
         let clean = [Act::SetText(String::new()), Act::Forget];
-        let tools = [Program::FastNotes, Program::FastVault].into_iter().filter(|tool| self.installed.contains(tool));
+        // Also those that were not found: one may be open all the same.
+        let tools = [Program::FastNotes, Program::FastVault].into_iter();
         let lock = |tool| Errand { tool, action: Action::Lock {}, is_starting: false, page: self.page };
         let errands: Vec<_> = tools.map(|tool| Act::Run(lock(tool))).collect();
         self.running += errands.len();
@@ -663,14 +741,17 @@ impl Hub {
     /// Says what is locked now, once every tool has told.
     fn finish_locking(&mut self) -> Vec<Act> {
         let Some((_, ended)) = self.locking.take_if(|(waiting, _)| *waiting == 0) else { return Vec::new() };
-        let names = |is_locked| {
-            let names = ended.iter().filter(|(_, locked)| *locked == is_locked).map(|(tool, _)| tool.name());
+        let names = |how| {
+            let names = ended.iter().filter(|(_, locked)| *locked == how).map(|(tool, _)| tool.name());
             names.collect::<Vec<_>>().join(" 與 ")
         };
-        let (locked, failed) = (names(true), names(false));
+        let (locked, closed, failed) = (names(Locked::Yes), names(Locked::NotOpen), names(Locked::Unknown));
         let mut words = "已清空剪貼簿清單".to_owned();
         if !locked.is_empty() {
             words += &format!("，{locked} 已鎖定");
+        }
+        if !closed.is_empty() {
+            words += &format!("，{closed} 沒有開著");
         }
         if !failed.is_empty() {
             words += &format!("。無法確認 {failed} 已鎖定，請到它的視窗確認");
@@ -688,12 +769,16 @@ impl Hub {
         self.now = now;
         self.running = self.running.saturating_sub(1);
         if errand.action == (Action::Lock {}) {
-            // A tool that is not open has nothing unlocked.
-            let is_locked = matches!(outcome, Outcome::Taken | Outcome::NotRunning);
+            // A tool that is not open has nothing unlocked. One that is not there either is not spoken of.
+            let locked = match outcome {
+                Outcome::Taken => Some(Locked::Yes),
+                Outcome::NotRunning => self.installed.contains(&errand.tool).then_some(Locked::NotOpen),
+                _ => Some(Locked::Unknown),
+            };
             if let Some((waiting, ended)) = &mut self.locking {
                 *waiting = waiting.saturating_sub(1);
                 ended.retain(|(tool, _)| *tool != errand.tool);
-                ended.push((errand.tool, is_locked));
+                ended.extend(locked.map(|locked| (errand.tool, locked)));
             }
             return self.finish_locking();
         }
@@ -748,13 +833,14 @@ impl Hub {
     pub fn tick(&mut self, now: Millis) -> Vec<Act> {
         self.now = now;
         self.notice.take_if(|notice| now >= notice.until);
-        self.history.expire(now);
+        let is_gone = self.history.expire(now);
         if !self.is_open {
             return Vec::new();
         }
         self.search.drop_late(now);
         self.refresh();
-        self.search.asks(now).into_iter().map(Act::Ask).collect()
+        let forget = is_gone.then_some(Act::Forget);
+        forget.into_iter().chain(self.search.asks(now).into_iter().map(Act::Ask)).collect()
     }
 
     pub fn next_time(&self, now: Millis) -> Option<Millis> {
@@ -773,12 +859,20 @@ impl Hub {
 
     // The clipboard.
 
-    pub fn copied(&mut self, content: Content, program: Option<String>, now: Millis) {
+    pub fn copied(&mut self, content: Content, program: Option<String>, now: Millis) -> Vec<Act> {
         self.now = now;
-        if self.settings.records {
-            self.was_too_large = self.history.add(content, program, now) == Err(Skipped::TooLarge);
-            self.refresh_clipboard();
+        if !self.settings.records {
+            return Vec::new();
         }
+        self.was_too_large = self.history.add(content, program, now) == Err(Skipped::TooLarge);
+        self.refresh_clipboard();
+        self.forget_dropped()
+    }
+
+    /// What was drawn of entries that are gone is forgotten. A closed window has nothing drawn.
+    fn forget_dropped(&mut self) -> Vec<Act> {
+        let is_gone = self.history.take_dropped();
+        (is_gone && self.is_open).then_some(Act::Forget).into_iter().collect()
     }
 
     pub fn skipped(&mut self, why: Skipped) {
@@ -845,14 +939,21 @@ impl Hub {
         let Some(pins) = &mut self.pins else {
             return self.say("釘選檔讀不出來，請到設定處理");
         };
+        // Where an unpinned text went back to.
+        let mut back = None;
         let result = match entry {
             Some(Entry::Pin(at)) => {
-                // It may be the only copy there is, so it goes back to where it came from.
-                if let Some(text) = pins.texts().get(at) {
-                    _ = self.history.add(Content::Text(text.clone()), None, self.now);
-                }
+                let Some(text) = pins.texts().get(at) else { return Vec::new() };
+                // It may be the only copy there is, so it goes back to where it came from, or stays a pin.
+                let Ok(id) = self.history.add(Content::Text(text.clone()), None, self.now) else {
+                    return self.say("放不回清單，沒有取消釘選");
+                };
+                back = Some(id);
                 pins.remove(at);
-                Ok("已取消釘選，8 小時內還留在上面的清單")
+                Ok(match self.history.get(id) {
+                    Some(item) if item.is_secret => "已取消釘選。看起來像密碼，30 秒後會從清單清除",
+                    _ => "已取消釘選，8 小時內還留在上面的清單",
+                })
             }
             Some(Entry::Copy(id)) => match self.history.get(id) {
                 Some(item) => pins.add(item).map(|()| "已釘選，會加密存檔"),
@@ -863,7 +964,13 @@ impl Hub {
         match result {
             Ok(words) => {
                 self.refresh();
+                // The choice goes with the text, so that Enter does not paste another one.
+                let at = back.and_then(|id| self.rows.position_of(|entry| *entry == Entry::Copy(id)));
+                if let Some(at) = at {
+                    self.list.select(at, &self.rows);
+                }
                 let mut acts = vec![Act::SavePins];
+                acts.extend(self.forget_dropped());
                 acts.extend(self.say(words));
                 acts
             }
@@ -1045,7 +1152,10 @@ impl Hub {
                         Program::FastRemote => " FastRemote ",
                         _ => "檔案內容",
                     };
-                    ("繼續找", Row::new(format!("在{place}中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
+                    (
+                        "繼續找",
+                        Row::new(format!("在{place}中找「{text}」")).trailing(tool.name()).icon(Icon::Text).sensitive(),
+                    )
                 }
             };
             if heading != last {
@@ -1090,7 +1200,7 @@ impl Hub {
     }
 
     fn clipboard_rows(&mut self) {
-        let text = self.text.trim().to_lowercase();
+        let text = lower(self.text.trim());
         let row_of = |item: &Item| {
             let row = Row::new(item.preview()).sensitive();
             let row = row.icon(match item.content {
@@ -1109,11 +1219,12 @@ impl Hub {
         let copies: Vec<_> = self.history.find(&text).map(|item| (item.id, row_of(item))).collect();
         let pins = self.pins.iter().flat_map(|pins| pins.texts().iter().enumerate());
         let pins: Vec<_> = pins
-            .filter(|(_, pin)| text.is_empty() || Zeroizing::new(pin.to_lowercase()).contains(&text))
+            .filter(|(_, pin)| text.is_empty() || lower(pin).contains(text.as_str()))
             .map(|(at, pin)| {
                 let name = shown(pin);
                 let matched = found(&name, &text);
-                (at, Row::new(name).matched(matched).icon(Icon::Pin).trailing("加密存檔").sensitive())
+                let row = Row::new(name).matched(matched).icon(Icon::Pin).trailing("加密存檔").sensitive();
+                (at, pin, row)
             })
             .collect();
         if !copies.is_empty() {
@@ -1122,7 +1233,7 @@ impl Hub {
         }
         if !pins.is_empty() {
             self.rows.heading("已釘選");
-            pins.into_iter().for_each(|(at, row)| self.rows.add(Entry::Pin(at), row));
+            pins.into_iter().for_each(|(at, pin, row)| self.rows.add_pin(at, pin, row));
         }
     }
 

@@ -384,3 +384,33 @@ fn a_smaller_picture_is_the_average() {
     assert_eq!(image.shrunk(2, 1).unwrap()[..], [0, 1, 7, 255, 3, 1, 7, 255]);
     assert!(image.shrunk(6, 4).is_none() && image.shrunk(0, 4).is_none());
 }
+
+#[test]
+fn a_large_bright_picture_is_averaged() {
+    // Twenty million bright pixels add up to more than 32 bits hold.
+    let image = Image::from_screen(5000, 4000, &vec![255; 5000 * 4000 * 4]).unwrap();
+    assert_eq!(image.shrunk(1, 1).unwrap()[..], [255; 4]);
+}
+
+#[test]
+fn history_tells_when_entries_went() {
+    let mut history = History::default();
+    history.add(text("P@ssw0rd"), None, 0).unwrap();
+    assert!(!history.expire(29_999) && !history.take_dropped());
+    history.add(text("a"), None, 30_000).unwrap();
+    assert!(history.take_dropped() && !history.take_dropped());
+    history.add(text("a"), None, 30_001).unwrap();
+    assert!(!history.take_dropped(), "only moved to the top");
+    assert!(history.expire(30_001 + 8 * HOUR));
+}
+
+#[test]
+fn nothing_copied_is_in_the_output_of_a_test() {
+    let mut history = History::default();
+    let id = history.add(text("private words"), None, 0).unwrap();
+    let item = history.get(id).unwrap();
+    let mut pins = Pins::default();
+    pins.add(item).unwrap();
+    let said = format!("{:?} {item:?} {history:?} {pins:?}", item.content);
+    assert!(!said.contains("private") && said.starts_with("Text "), "{said}");
+}

@@ -132,11 +132,18 @@ impl Line {
 }
 
 /// A question to a tool. It carries the number of the text, so a late answer is recognized.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Ask {
     pub source: Source,
     pub text: String,
     pub number: u64,
+}
+
+/// Without the text, which may be anything the user typed.
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Ask").field("source", &self.source).field("number", &self.number).finish_non_exhaustive()
+    }
 }
 
 struct Group {
@@ -161,6 +168,7 @@ pub struct Search {
     /// The marked line. It is always one of those shown, because Enter opens it.
     chosen: Option<Line>,
     /// Whether the mark stays on its entry: once the user has moved it, or a tool has answered the present text.
+    /// An entry left from an earlier text is settled only by the user.
     is_settled: bool,
 }
 
@@ -193,6 +201,16 @@ impl Search {
         if self.text.is_empty() {
             self.groups.iter_mut().filter(|group| group.reply != Some(Reply::Off)).for_each(|group| group.reply = None);
         }
+        self.is_settled = false;
+        self.choose_again();
+    }
+
+    /// Other tools to go on searching with. Everything is asked anew, and the numbers go on, so an answer to a
+    /// question from before is not taken for one to a later one.
+    pub fn set_finders(&mut self, finders: Vec<Program>) {
+        self.finders = finders;
+        self.number += 1;
+        self.groups.iter_mut().for_each(|group| group.reply = None);
         self.is_settled = false;
         self.choose_again();
     }
@@ -236,8 +254,20 @@ impl Search {
         group.answered = number;
         group.reply = Some(reply);
         self.choose_again();
-        // Not on the last resort: what is found may still come in above it.
-        self.is_settled = !matches!(self.chosen, None | Some(Line::FindIn(_)));
+        // Not on the last resort: what is found may still come in above it. Nor on an entry of an earlier text.
+        self.is_settled |=
+            self.chosen.as_ref().is_some_and(|line| !matches!(line, Line::FindIn(_)) && !self.is_stale(line));
+    }
+
+    /// Whether Enter may open the marked line. An entry left from an earlier text is not opened unless the user has
+    /// chosen it, because it is not what was typed for.
+    pub fn is_ready(&self) -> bool {
+        self.is_settled || !self.chosen.as_ref().is_some_and(|line| self.is_stale(line))
+    }
+
+    /// Whether the tool of this entry has not yet answered the present text.
+    fn is_stale(&self, line: &Line) -> bool {
+        matches!(line, Line::Item(source, _) if self.group(*source).answered != self.number)
     }
 
     /// Whether a tool has not answered in time. Its old entries, which belong to an earlier text, are dropped.
@@ -304,6 +334,8 @@ impl Search {
             .as_ref()
             .filter(|_| self.is_settled)
             .and_then(|chosen| lines.iter().find(|line| line.is_same(chosen)));
+        // What takes the place of an entry that is gone was chosen by nobody.
+        self.is_settled &= kept.is_some();
         self.chosen = kept.or(lines.first()).cloned();
     }
 

@@ -32,7 +32,8 @@ use fasthub_win::{
     pins::{set_aside, PinFile},
     screen,
     system::{
-        are_we_elevated, is_above_us, is_autostart, is_dark, is_first, local_time, program_of, set_autostart, utc_now,
+        are_we_elevated, is_above_us, is_autostart, is_dark, is_first, is_on_network, local_time, program_of,
+        set_autostart, utc_now,
     },
     Window,
 };
@@ -232,9 +233,11 @@ fn do_later(what: Later) {
                 return;
             };
             let path = choose_program(window, tool.name());
+            let is_far = path.as_deref().is_some_and(|path| is_on_network(Path::new(path)));
             update(|app| {
                 app.is_asking = false;
                 match path {
+                    Some(_) if is_far => app.hub.say("只能選這台電腦磁碟上的程式"),
                     Some(path) if is_tool_path(&path) => app.hub.located(tool, path),
                     Some(_) => app.hub.say("請選這台電腦磁碟上的 .exe 檔"),
                     None => Vec::new(),
@@ -315,9 +318,9 @@ fn captured(end: End) {
         End::Copy(image) => update(|app| match app.copy(&Content::Image(image.clone()), false) {
             true => {
                 // Everything else that FastHub copies is in the list already.
-                app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), now());
+                let acts = app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), now());
                 app.tray.tell("截圖已複製");
-                Vec::new()
+                acts
             }
             false => app.hub.say("剪貼簿被別的程式占用，請再試一次"),
         }),
@@ -543,7 +546,7 @@ impl App {
                     self.hub.set_installed(there.collect());
                 }
                 Letter::Clipboard(clipboard::Event::Copied { content, program }) => {
-                    self.hub.copied(content, program, now());
+                    acts.extend(self.hub.copied(content, program, now()));
                 }
                 Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
                 Letter::Show if overlay::is_open() || self.is_asking => {}

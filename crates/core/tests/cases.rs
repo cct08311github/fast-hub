@@ -127,6 +127,9 @@ fn searches() {
             if let Some(expected) = expected {
                 assert_eq!(&lines.iter().map(|l| label(l).into()).collect::<Vec<Value>>(), expected, "{place}");
             }
+            if let Some(expected) = step["ready"].as_bool() {
+                assert_eq!(search.is_ready(), expected, "{place}");
+            }
             if let Some(expected) = step.get("chosen") {
                 assert_eq!(search.chosen().map(label).as_deref(), expected.as_str(), "{place}");
             }

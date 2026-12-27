@@ -241,7 +241,7 @@ fn locking_empties_the_list_and_tells_who_did_not_lock() {
     assert!(errands.iter().all(|errand| !errand.is_starting));
     assert_eq!(hub.ended(&errands[0], Outcome::NotRunning, 200), []);
     let Act::Tell(words) = &hub.ended(&errands[1], Outcome::NoAnswer, 300)[0] else { panic!() };
-    assert_eq!(words, "已清空剪貼簿清單，FastNotes 已鎖定。無法確認 FastVault 已鎖定，請到它的視窗確認");
+    assert_eq!(words, "已清空剪貼簿清單，FastNotes 沒有開著。無法確認 FastVault 已鎖定，請到它的視窗確認");
     hub.open(Mode::Clipboard, 400, TODAY);
     assert_eq!(hub.press(Press::Enter, 400), []);
 }
@@ -365,10 +365,16 @@ fn locking_is_told_whatever_else_is_running() {
     assert!(hub.notice().unwrap().contains("無法確認 FastVault 已鎖定"));
     hub.ended(&note, Outcome::Taken, 30);
 
-    // Nothing is said about tools that are not there.
+    // Tools that were not found are told too, and nothing is said about those that are not open either.
     let mut hub = Hub::new(Settings::default(), None, TODAY, |time| time);
-    let words = Act::Tell("已清空剪貼簿清單".into());
-    assert!(hub.lock_all().contains(&words));
+    let locks: Vec<_> = hub
+        .lock_all()
+        .into_iter()
+        .filter_map(|act| if let Act::Run(errand) = act { Some(errand) } else { None })
+        .collect();
+    assert_eq!(locks.len(), 2);
+    assert_eq!(hub.ended(&locks[0], Outcome::NotRunning, 10), []);
+    assert_eq!(hub.ended(&locks[1], Outcome::NotRunning, 20), [Act::Tell("已清空剪貼簿清單".into())]);
 }
 
 #[test]
@@ -390,4 +396,130 @@ fn nothing_is_recorded_after_the_settings_were_lost() {
     go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
     assert_eq!(hub.press(Press::Enter, 300), [Act::Save]);
     assert!(hub.settings().records);
+}
+
+#[test]
+fn what_is_left_of_an_earlier_text_is_not_opened_by_enter() {
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    answer(&mut hub, &asks, vec![item("a", "report.xlsx"), item("b", "report.pdf")], Vec::new());
+    hub.typed("reports", 1600);
+    assert_eq!(hub.press(Press::Enter, 1600), []);
+    // Finding the tools anew asks again, and an answer to a question from before is not taken.
+    hub.set_installed(vec![Program::FastFiles]);
+    hub.answered(Source::Files, asks[0].number, Reply::Items(vec![item("c", "old")]), 1700);
+    assert!(!hub.rows.entries().any(|entry| format!("{entry:?}").contains("old")));
+
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    answer(&mut hub, &asks, vec![item("a", "report.xlsx"), item("b", "report.pdf")], Vec::new());
+    hub.typed("reports", 1600);
+    hub.press(Press::Move(Key::Down), 1600);
+    let opened = errand(&hub.press(Press::Enter, 1600));
+    assert!(matches!(&opened.action, Action::OpenItem(item) if item.id == "b"));
+}
+
+#[test]
+fn what_is_too_old_is_gone_before_a_key_or_a_click_counts() {
+    let secret = "aB3$xK9!qLm2";
+    for older in [false, true] {
+        for press in [Press::Enter, Press::Digit(1), Press::Digit(2)] {
+            let mut hub = hub();
+            if older {
+                hub.copied(text("older"), None, 100);
+            }
+            hub.copied(text(secret), None, 100);
+            hub.open(Mode::Clipboard, 200, TODAY);
+            // No tick in between. The second line is the older entry, which moves up to the first.
+            let acts = hub.press(press, 100 + 30_000);
+            assert_eq!(acts, [Act::Forget], "{older} {press:?}");
+        }
+    }
+    let mut hub = hub();
+    hub.copied(text(secret), None, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    assert_eq!(hub.mouse(Event::Wheel(1.0), 100 + 30_000), [Act::Forget]);
+}
+
+#[test]
+fn entries_that_go_while_the_window_is_open_are_forgotten_in_the_drawing_too() {
+    let mut hub = hub();
+    assert_eq!(hub.copied(text("aB3$xK9!qLm2"), None, 100), []);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    assert_eq!(hub.tick(100 + 30_000), [Act::Forget]);
+    assert_eq!(hub.tick(100 + 31_000), []);
+    for n in 0..200 {
+        assert_eq!(hub.copied(text(&format!("entry {n}")), None, 40_000), []);
+    }
+    assert_eq!(hub.copied(text("entry 7"), None, 40_000), [], "only moved to the top");
+    assert_eq!(hub.copied(text("one more"), None, 40_000), [Act::Forget]);
+    hub.closed();
+    assert_eq!(hub.copied(text("and another"), None, 40_000), []);
+}
+
+#[test]
+fn an_unpinned_text_stays_chosen() {
+    let mut hub = hub();
+    for words in ["A", "B"] {
+        hub.copied(text(words), None, 100);
+        hub.open(Mode::Clipboard, 100, TODAY);
+        assert_eq!(hub.press(Press::Pin, 100), [Act::SavePins]);
+    }
+    hub.lock_all();
+    hub.open(Mode::Clipboard, 200, TODAY);
+    go_to(&mut hub, |entry| *entry == Entry::Pin(0));
+    assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
+    let pasted = [Act::Paste { content: text("A"), is_secret: false }];
+    assert_eq!(hub.press(Press::Enter, 200), pasted);
+    assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
+    let pins: Vec<&str> = hub.pins().unwrap().texts().iter().map(|pin| pin.as_str()).collect();
+    assert_eq!(pins, ["B", "A"]);
+}
+
+#[test]
+fn a_pin_is_only_given_up_when_it_is_back_in_the_list() {
+    // An empty text cannot go back to the list.
+    let pins = Pins::from_bytes(b"FHP1\0\0\0\0").unwrap();
+    let mut hub = Hub::new(Settings::default(), Some(pins), TODAY, |time| time);
+    hub.open(Mode::Clipboard, 100, TODAY);
+    assert_eq!(hub.press(Press::Pin, 100), []);
+    assert_eq!(hub.notice(), Some("放不回清單，沒有取消釘選"));
+    assert_eq!(hub.pins().unwrap().texts().len(), 1);
+
+    let pins = Pins::from_bytes(b"FHP1\x08\0\0\0P@ssw0rd").unwrap();
+    let mut hub = Hub::new(Settings::default(), Some(pins), TODAY, |time| time);
+    hub.open(Mode::Clipboard, 100, TODAY);
+    assert_eq!(hub.press(Press::Pin, 100), [Act::SavePins]);
+    assert_eq!(hub.notice(), Some("已取消釘選。看起來像密碼，30 秒後會從清單清除"));
+}
+
+#[test]
+fn a_second_impatient_note_is_not_opened() {
+    let mut hub = open(Mode::Search);
+    errand(&hub.press(Press::F3, 0));
+    assert_eq!(hub.press(Press::F3, 1), []);
+}
+
+#[test]
+fn what_was_typed_or_copied_is_not_in_the_output_of_a_test() {
+    let mut hub = hub();
+    hub.copied(text("private words"), None, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    let acts = [hub.press(Press::Enter, 200), hub.press(Press::Note, 200)];
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "private");
+    let said = format!("{acts:?} {asks:?}");
+    assert!(!said.contains("private") && said.contains("capture") && said.contains("Text"), "{said}");
+}
+
+#[test]
+fn names_of_copied_files_cannot_turn_around_in_the_pane() {
+    let mut hub = hub();
+    hub.copied(Content::Files(Zeroizing::new(vec!["C:\\report\u{202e}fdp.exe".into()])), None, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    let mut view = View::new((1200.0, 800.0));
+    view.place(&mut hub);
+    let mut painter = Painter::new(LIGHT, 1.0, &Plain);
+    view.paint(&mut hub, &mut painter);
+    assert!(!format!("{:?}", painter.finish()).contains("\\u{202e}"));
 }

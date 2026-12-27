@@ -11,6 +11,8 @@ use fasthub_core::{
 
 /// Part of every text here, in the two ways it is stored.
 const MARK: &[u8] = b"Hidden7!";
+/// And as it is in lower case, the way it is when something is looked for.
+const MARK_LOWER: &[u8] = b"hidden7!";
 const MARK_WIDE: &[u8] = b"H\0i\0d\0d\0e\0n\x007\0!\0";
 static LEFT: AtomicU32 = AtomicU32::new(0);
 
@@ -26,7 +28,7 @@ unsafe impl GlobalAlloc for Watching {
         unsafe {
             let bytes = std::slice::from_raw_parts(memory, layout.size());
             let has = |mark: &[u8]| bytes.windows(mark.len()).any(|part| part == mark);
-            if has(MARK) || has(MARK_WIDE) {
+            if has(MARK) || has(MARK_LOWER) || has(MARK_WIDE) {
                 LEFT.fetch_add(1, Ordering::SeqCst);
             }
             System.dealloc(memory, layout);
@@ -53,10 +55,21 @@ fn nothing_is_left_behind() {
     let item = history.get(id).unwrap();
     drop(item.content.to_memory());
     let mut pins = Pins::default();
-    let _ = pins.add(item);
+    assert_eq!(pins.add(item), Ok(()));
+    assert_eq!(pins.texts().len(), 1);
     let bytes = pins.to_bytes();
     drop(Pins::from_bytes(&bytes));
     drop((bytes, pins));
+    history.clear();
+
+    // Looking for something makes copies in lower case. Some letters take more room then, and none may grow.
+    let long = zeroize::Zeroizing::new("Hidden7! Ⱥ ".repeat(400));
+    let mut words = String::with_capacity(long.len());
+    words.push_str(&long);
+    history.add(Content::Text(words.into()), None, 0).unwrap();
+    history.add(Content::Files(vec![long.to_string()].into()), None, 0).unwrap();
+    drop(long);
+    assert_eq!(history.find("HIDDEN7! ⱥ").count(), 2);
     history.clear();
 
     let mut drop_list = vec![0; 20];

@@ -3,7 +3,12 @@ use std::collections::VecDeque;
 
 use zeroize::Zeroizing;
 
-use crate::{image::Image, secret::looks_secret, text::shown, Millis};
+use crate::{
+    image::Image,
+    secret::looks_secret,
+    text::{lower, shown},
+    Millis,
+};
 
 const MOST_ITEMS: usize = 200;
 const MOST_BYTES: usize = 256 << 20;
@@ -58,11 +63,22 @@ impl Offer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(Zeroizing<String>),
     Files(Zeroizing<Vec<String>>),
     Image(Image),
+}
+
+/// Only the kind, so that what was copied never gets into a log or the output of a test.
+impl std::fmt::Debug for Content {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Text(_) => "Text",
+            Self::Files(_) => "Files",
+            Self::Image(_) => "Image",
+        })
+    }
 }
 
 impl Content {
@@ -143,7 +159,6 @@ fn units(memory: &[u8]) -> impl Iterator<Item = u16> + Clone + '_ {
     memory.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair))
 }
 
-#[derive(Debug)]
 pub struct Item {
     pub id: u64,
     pub content: Content,
@@ -151,6 +166,17 @@ pub struct Item {
     /// Looks like a password: shown covered, kept for 30 seconds, never pinned.
     pub is_secret: bool,
     copied_at: Millis,
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Self { id, content, is_secret, .. } = self;
+        f.debug_struct("Item")
+            .field("id", id)
+            .field("kind", content)
+            .field("is_secret", is_secret)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Item {
@@ -181,29 +207,47 @@ impl Item {
 }
 
 /// The newest entry comes first.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct History {
     items: VecDeque<Item>,
     last_id: u64,
+    /// Whether entries have gone while another was added, and nobody has asked since.
+    has_dropped: bool,
+}
+
+impl std::fmt::Debug for History {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "History({} items)", self.items.len())
+    }
 }
 
 impl History {
     /// Remembers a copy and returns its id. The same content again moves to the top and starts anew.
     pub fn add(&mut self, content: Content, program: Option<String>, now: Millis) -> Result<u64, Skipped> {
         content.check()?;
-        self.expire(now);
+        self.has_dropped |= self.expire(now);
         self.items.retain(|item| item.content != content);
         self.last_id += 1;
         let is_secret = matches!(&content, Content::Text(text) if looks_secret(text));
         self.items.push_front(Item { id: self.last_id, content, program, is_secret, copied_at: now });
         while self.items.len() > MOST_ITEMS || self.bytes() > MOST_BYTES {
             self.items.pop_back();
+            self.has_dropped = true;
         }
         Ok(self.last_id)
     }
 
-    pub fn expire(&mut self, now: Millis) {
+    /// Whether `add` has let entries go, too old or too many, since this was last asked. The same content moving to
+    /// the top does not count.
+    pub fn take_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.has_dropped)
+    }
+
+    /// Whether something was too old and is gone now.
+    pub fn expire(&mut self, now: Millis) -> bool {
+        let before = self.items.len();
         self.items.retain(|item| now < item.expires_at());
+        self.items.len() != before
     }
 
     /// When `expire` has to be called next.
@@ -222,13 +266,13 @@ impl History {
     /// Entries that contain the text, in upper or lower case. Covered entries are not searched, because finding one
     /// would tell what is in it.
     pub fn find<'a>(&'a self, text: &str) -> impl Iterator<Item = &'a Item> {
-        let text = text.to_lowercase();
+        let text = lower(text);
         self.items.iter().filter(move |item| {
             text.is_empty()
                 || !item.is_secret
                     && match &item.content {
-                        Content::Text(content) => Zeroizing::new(content.to_lowercase()).contains(&text),
-                        Content::Files(files) => files.iter().any(|file| file.to_lowercase().contains(&text)),
+                        Content::Text(content) => lower(content).contains(text.as_str()),
+                        Content::Files(files) => files.iter().any(|file| lower(file).contains(text.as_str())),
                         Content::Image(_) => false,
                     }
         })

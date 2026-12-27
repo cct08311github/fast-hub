@@ -8,6 +8,8 @@ use fast_ui::{
     widgets::Items,
 };
 
+use fasthub_core::text::shown;
+
 use crate::hub::{Hub, Mode, Press, Preview};
 
 const INPUT: f32 = 56.0;
@@ -136,7 +138,8 @@ impl View {
                     let line = Font::Body.line();
                     for (row, file) in files.iter().take(MOST_FILES).enumerate() {
                         let at = Rect::new(room.x, room.y + row as f32 * line, room.w, line);
-                        p.text(Text::new(at, file, Font::Body, t.text).sensitive());
+                        // A name may hold characters that turn it around.
+                        p.text(Text::new(at, &shown(file), Font::Body, t.text).sensitive());
                     }
                 }
                 Preview::Image(id, image) => {

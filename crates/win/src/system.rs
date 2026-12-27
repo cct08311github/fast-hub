@@ -3,31 +3,39 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     os::windows::ffi::OsStrExt,
-    path::Path,
+    path::{Component, Path, Prefix},
     ptr::{null, null_mut},
 };
 
 use fasthub_core::when::Time;
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, SYSTEMTIME,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_SUCCESS,
+        HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME,
     },
     Security::{
         GetTokenInformation, TokenElevation, TokenElevationType, TokenElevationTypeFull, TOKEN_ELEVATION,
         TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
     },
-    Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO},
+    Storage::FileSystem::{
+        GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    },
     System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        },
         Registry::{
             RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
             RRF_RT_REG_SZ,
         },
+        RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemTime,
         Threading::{
-            CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+            QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
         },
         Time::SystemTimeToTzSpecificLocalTime,
+        WindowsProgramming::{DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN},
     },
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
@@ -212,6 +220,55 @@ fn ask_token<T>(process: HANDLE, what: TOKEN_INFORMATION_CLASS, about: &mut T) -
         let mut size = size_of::<T>() as u32;
         GetTokenInformation(token.0, what, (&raw mut *about).cast(), size, &mut size) != 0
     }
+}
+
+/// Whether a program with this file name runs in this Windows session. One whose session cannot be told counts as
+/// running in it. None when Windows does not list the processes.
+pub fn is_running(program: &str) -> Option<bool> {
+    let session_of = |process: u32| {
+        let mut session = 0;
+        // SAFETY: only fills the value.
+        (unsafe { ProcessIdToSessionId(process, &mut session) } != 0).then_some(session)
+    };
+    // SAFETY: the entry says its size and lives through the calls; the handle is closed by its wrapper.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = Handle(snapshot);
+        let own = session_of(GetCurrentProcessId());
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut is_there = Process32FirstW(snapshot.0, &mut entry);
+        while is_there != 0 {
+            let name = entry.szExeFile.split(|unit| *unit == 0).next().unwrap_or_default();
+            if String::from_utf16_lossy(name).eq_ignore_ascii_case(program) {
+                let other = session_of(entry.th32ProcessID);
+                if own.is_none() || other.is_none() || own == other {
+                    return Some(true);
+                }
+            }
+            is_there = Process32NextW(snapshot.0, &mut entry);
+        }
+        (GetLastError() == ERROR_NO_MORE_FILES).then_some(false)
+    }
+}
+
+/// Whether a file lies on the network, by its drive letter or by where links lead. What cannot be told counts as yes.
+pub fn is_on_network(file: &Path) -> bool {
+    // The letter first, so that a server that does not answer is not waited for.
+    is_remote(file) || fs::canonicalize(file).map_or(true, |real| is_remote(&real))
+}
+
+/// Anything but a drive letter of this computer.
+fn is_remote(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return true };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return true };
+    let root = wide(&format!("{}:\\", char::from(letter)));
+    // SAFETY: the text ends with zero.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    matches!(kind, DRIVE_REMOTE | DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR)
 }
 
 /// Writes a file so that after a crash or a power failure either the old or the new one is there, whole.
