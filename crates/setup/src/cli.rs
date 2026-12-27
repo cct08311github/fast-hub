@@ -1,5 +1,10 @@
 //! The command line. All printing is here.
-use std::{io, path::Path, sync::atomic::AtomicBool};
+use std::{
+    fmt,
+    io::{self, Write as _},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
 
 use fastsetup_core::{clean, no_updates, updates, Kind, Look, Product};
 use windows_sys::Win32::System::{
@@ -22,12 +27,23 @@ pub fn attach_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Writes to the standard output, and sends it on at once: the program ends without doing that. Nobody may be reading,
+/// such as when a pipe was closed. That must neither end an installation halfway nor change the exit code, so a failure
+/// is ignored, here as wherever else this program writes.
+fn say(text: fmt::Arguments) {
+    let mut out = io::stdout();
+    _ = out.write_fmt(text).and_then(|()| out.flush());
+}
+
 pub fn run(arguments: &[&str]) -> io::Result<u32> {
     match *arguments {
         ["list", folder] => noted(|| list(folder.as_ref())),
         ["install", folder, ref products @ ..] if !products.is_empty() => noted(|| install(folder.as_ref(), products)),
         ["remove", ref products @ ..] if !products.is_empty() => noted(|| remove(products)),
-        ["updates"] => tell_updates(),
+        ["updates"] => {
+            tell_updates();
+            Ok(0)
+        }
         _ => Err(io::Error::other(USAGE)),
     }
 }
@@ -48,7 +64,7 @@ fn noted(work: impl FnOnce() -> user::Result<bool>) -> io::Result<u32> {
 fn print_unusable(look: &Look, folder: &Path) {
     for (name, refusal) in &look.unusable {
         let path = folder.join(name);
-        println!("{}　{}", clean(&path.display().to_string()), clean(&refusal.to_string()));
+        say(format_args!("{}　{}\n", clean(&path.display().to_string()), clean(&refusal.to_string())));
     }
 }
 
@@ -63,7 +79,7 @@ fn list(folder: &Path) -> user::Result<bool> {
             _ if !found.archive.is_file() => "缺少壓縮檔".to_owned(),
             _ => "可安裝".to_owned(),
         };
-        println!("{} {}　{note}", found.release.product, found.release.version);
+        say(format_args!("{} {}　{note}\n", found.release.product, found.release.version));
     }
     Ok(true)
 }
@@ -105,28 +121,23 @@ fn remove(names: &[&str]) -> user::Result<bool> {
 }
 
 fn ended(ended: user::Ended) -> user::Result<bool> {
-    print!("{}", ended.text);
+    say(format_args!("{}", ended.text));
     Ok(ended.is_done())
 }
 
 /// One line for FastHub. A problem is an answer like any other, so it ends well. No log: FastHub ends this when it
 /// takes too long, and the next start would note an interrupted run.
-fn tell_updates() -> io::Result<u32> {
+fn tell_updates() {
     let remembered = user::own_folder().map_or(Ok(None), |own| user::remembered(&own));
     let line = match remembered {
         Err(_) => no_updates("unreadable"),
         Ok(None) => no_updates("no-folder"),
-        Ok(Some(folder)) => {
-            let look = user::look(Some(&folder)).map_err(|user::Noted(error)| error)?;
-            if look.trouble.is_some() {
-                no_updates("unreadable")
-            } else {
-                updates(&look)
-            }
-        }
+        Ok(Some(folder)) => match user::look(Some(&folder)) {
+            Ok(look) if look.trouble.is_none() => updates(&look),
+            _ => no_updates("unreadable"),
+        },
     };
-    println!("{line}");
-    Ok(0)
+    say(format_args!("{line}\n"));
 }
 
 /// Each program once, in the order in which it was named first.

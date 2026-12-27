@@ -14,8 +14,8 @@ use std::{
 use fastsetup_core::{Place, Product};
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
+        ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
@@ -193,15 +193,24 @@ pub fn running(place: &Place, products: &[Product]) -> io::Result<Vec<Product>> 
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     // SAFETY: the snapshot is open and the structure has the size it says.
-    let mut is_there = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
-    while is_there {
+    let mut result = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    loop {
+        if result == 0 {
+            // SAFETY: asked right after the call that sets it.
+            let error = unsafe { GetLastError() };
+            // Anything else is no end of the list, so what was found so far is not all.
+            if error != ERROR_NO_MORE_FILES {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+            break;
+        }
         if let Some(path) = program_of(entry.th32ProcessID) {
             let path = fs::canonicalize(&path).unwrap_or(path);
             let inside = folders.iter().filter(|(_, folder)| starts_with(&path, folder));
             found.extend(inside.map(|&(product, _)| product));
         }
         // SAFETY: as above.
-        is_there = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        result = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
     }
     Ok(Product::ALL.into_iter().filter(|product| found.contains(product)).collect())
 }

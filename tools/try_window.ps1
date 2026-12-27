@@ -54,6 +54,10 @@ Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+[DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr w, uint flags);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint process);
 '@
 # So that the screenshots are of the whole window at any scaling.
 [void][FastTry.Native]::SetProcessDPIAware()
@@ -195,18 +199,65 @@ function Send-Keys([string] $keys) {
 }
 
 # The check box of a row, which is offered by the row itself or by a part of it.
-function Switch-Row([string] $name) {
-    $row = Find-Row $name
+function Get-Box($row, [string] $name) {
     foreach ($part in @($row.Item) + @($row.Item.FindAll($Descendants, $Every))) {
         $toggle = $null
         if ($part.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref] $toggle)) {
-            # The window takes the wish and sets the box itself, which the caller of Toggle may not expect.
-            try { $toggle.Toggle() } catch { Write-Host "Toggle said: $_" }
-            return
+            return [pscustomobject]@{ Part = $part; Toggle = $toggle }
         }
     }
     $offered = @($row.Item.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) -join ', '
     throw "no TogglePattern on the row of $name; it offers: $offered"
+}
+
+# Asked by a method, because an error of a property is silently nothing in PowerShell.
+function Get-Tick($box) {
+    $box.Part.GetCurrentPropertyValue([System.Windows.Automation.TogglePattern]::ToggleStateProperty)
+}
+
+# Whether the box comes to be as wanted. It may take a moment, as the window sets it itself.
+function Test-Tick([string] $name, $wanted) {
+    # Nothing was asked of the box yet.
+    if ($null -eq $wanted) { return $false }
+    try {
+        [void](Wait-For "the box of $name to be $wanted" {
+                $row = Get-Row $name
+                $row -and (Get-Tick (Get-Box $row $name)) -eq $wanted
+            } 5)
+        $true
+    }
+    catch { $false }
+}
+
+# Switches the box of a row once. The row may be made anew while it is used; then it is looked for again, and switched
+# again only when the attempt before has not taken effect after all.
+function Switch-Row([string] $name) {
+    $wanted = $null
+    foreach ($attempt in 1..3) {
+        try {
+            $box = Get-Box (Find-Row $name) $name
+            if ($null -eq $wanted) {
+                $on = [System.Windows.Automation.ToggleState]::On
+                $wanted = if ((Get-Tick $box) -eq $on) { [System.Windows.Automation.ToggleState]::Off } else { $on }
+            }
+            # The window takes the wish and sets the box itself, which the caller of Toggle may not expect.
+            $box.Toggle.Toggle()
+            return
+        }
+        catch [System.Windows.Automation.ElementNotAvailableException] {
+            if (Test-Tick $name $wanted) {
+                Write-Host "the box of $name is switched, though its row went away: $_"
+                return
+            }
+            if ($attempt -eq 3) { throw }
+            Write-Host "the row of $name went away, so it is looked for again: $_"
+        }
+        catch {
+            if (-not (Test-Tick $name $wanted)) { throw }
+            Write-Host "the box of $name is switched, though Toggle said: $_"
+            return
+        }
+    }
 }
 
 # FastSetup without arguments. Started through .NET, which keeps the handle, so that the exit code can be read
@@ -242,10 +293,25 @@ function Close-Window {
 
 function Save-Screenshot([string] $name) {
     $handle = [IntPtr] $script:window.Current.NativeWindowHandle
+    # A picture of the screen is only taken while it shows our window, not what may lie over it.
     # Above all other windows (-1), neither moved nor sized (3).
-    [void][FastTry.Native]::SetWindowPos($handle, [IntPtr] -1, 0, 0, 0, 0, 3)
+    if (-not [FastTry.Native]::SetWindowPos($handle, [IntPtr] -1, 0, 0, 0, 0, 3)) {
+        Write-Host "no screenshot '$name': the window cannot be put above the others"
+        return
+    }
     Start-Sleep -Milliseconds 500
     $area = $script:window.Current.BoundingRectangle
+    $center = [FastTry.Native+POINT]::new()
+    $center.X = [int] ($area.X + $area.Width / 2)
+    $center.Y = [int] ($area.Y + $area.Height / 2)
+    # The window at the top (2) of what is there; a dialog of ours belongs to our process too.
+    $there = [FastTry.Native]::GetAncestor([FastTry.Native]::WindowFromPoint($center), 2)
+    $owner = [uint32] 0
+    [void][FastTry.Native]::GetWindowThreadProcessId($there, [ref] $owner)
+    if ($owner -ne $script:process.Id) {
+        Write-Host "no screenshot '$name': another window lies over ours"
+        return
+    }
     $picture = New-Object System.Drawing.Bitmap([int] $area.Width, [int] $area.Height)
     $drawing = [System.Drawing.Graphics]::FromImage($picture)
     $drawing.CopyFromScreen([int] $area.X, [int] $area.Y, 0, 0, $picture.Size)

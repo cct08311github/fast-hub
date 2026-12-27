@@ -11,13 +11,13 @@
 - 開始功能表捷徑：安裝版的 FastHub 啟動時建立，設定可以關閉；移除 FastHub 後由 FastSetup 的一般權限部分清掉捷徑與登入啟動值（PR 9）。
 - 錯誤日誌：兩個程式都用 fast-common 的 `fast-log`。FastSetup 只有一般權限的部分寫日誌，因為日誌資料夾使用者改得到；錯誤經 `?` 時自動記下，只顯示不往上傳的要呼叫 `note` 或 `note_error`。結束代碼的意思見 `docs/design.md`。
 - fast-common 全部固定用 `3778f46`（未合併；其中 `log/` 經 Fable 與 Gemini 審查）。
-- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`60ff212` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
+- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`483cb6c` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
 
 ## 審查狀態
 
 - Fable：`db49db8` 以前全部程式審過，含安全；`e3696d9..3fc99fd` 也審過。沒有高風險意見，中低風險都已修。
 - 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7..e3696d9` 的差異沒有送過。
-- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212` 各審過一次，都沒有高風險；屬實的意見都已修正。最後的修正要重審，拿到 PR 9 的審查收據才能合併，結果寫在 PR 9。
+- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212`、`483cb6c` 各審過一次，都沒有高風險；屬實的意見都已修正。最後的修正要重審，拿到 PR 9 的審查收據才能合併，結果寫在 PR 9。
 - **待審**：發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
 - Claude 與 Codex 互看：還沒做。
 

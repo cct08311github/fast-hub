@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import winreg
 
 setup, key, work = (pathlib.Path(p).resolve() for p in sys.argv[1:4])
 programs = pathlib.Path(os.environ["ProgramFiles"]) / "Fast"
@@ -63,6 +64,18 @@ def updates(expected):
     text = done.stdout.decode("utf-8")
     print(f"> updates: {done.returncode}\n{text}{done.stderr.decode('utf-8', 'replace')}", flush=True)
     assert done.returncode == 0 and text.endswith("\n") and text.count("\n") == 1 and json.loads(text) == expected, expected
+
+
+def unread(*arguments):
+    """Runs with nobody to read what it says: the reading end of the pipe is closed before the program starts."""
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        done = subprocess.run([setup, *arguments], stdout=write, stderr=write, timeout=120)
+    finally:
+        os.close(write)
+    print(f"> {' '.join(map(str, arguments))}, unread: {done.returncode}", flush=True)
+    assert done.returncode == 0, done.returncode
 
 
 def update_of_pdf(old, new):
@@ -129,6 +142,9 @@ assert not (programs / "_incoming").exists()
 # The first installation remembers its folder, and one from elsewhere does not change that.
 assert pathlib.Path(setting.read_text("utf-8")) == releases
 updates(NOTHING_NEWER)
+# Output that nobody reads ends nothing and changes no exit code.
+unread("updates")
+unread("list", releases)
 shutil.copytree(releases, work / "elsewhere")
 expect(0, "install", work / "elsewhere", "FastPdf", says="已安裝")
 assert pathlib.Path(setting.read_text("utf-8")) == releases
@@ -388,10 +404,58 @@ release("FastPdf", "1.17.0", {"FastPdf.exe": "seventeen"})
 newer = work / "newer"
 releases.rename(newer)
 release("FastPdf", "1.16.0", {"FastPdf.exe": program})
-setting.write_bytes(str(releases).encode())
-sys.stdout.flush()
-subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
-                "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
-               check=True, timeout=240)
+# The script puts back what it changes. So does this, for when the script is ended from outside.
+THEMES = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+LIGHT = "AppsUseLightTheme"
+
+
+def light_theme():
+    """The value and its kind, or None when there is none."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, THEMES) as themes:
+            return winreg.QueryValueEx(themes, LIGHT)
+    except FileNotFoundError:
+        return None
+
+
+def put_back_theme(before):
+    if before is None:
+        # There may be neither the key nor the value.
+        with contextlib.suppress(FileNotFoundError):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, THEMES, 0, winreg.KEY_SET_VALUE) as themes:
+                winreg.DeleteValue(themes, LIGHT)
+    else:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, THEMES) as themes:
+            winreg.SetValueEx(themes, LIGHT, 0, before[1], before[0])
+
+
+def put_back_setting(before):
+    if before is None:
+        setting.unlink(missing_ok=True)
+    else:
+        setting.write_bytes(before)
+
+
+light_before = light_theme()
+setting_before = setting.read_bytes() if setting.exists() else None
+try:
+    setting.write_bytes(str(releases).encode())
+    sys.stdout.flush()
+    try:
+        # The script gives itself 150 s. At worst it then still ends its programs (10 s each), removes what it
+        # installed (60 s) and shows the windows and a picture of them.
+        subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
+                        "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
+                       check=True, timeout=330)
+    except subprocess.TimeoutExpired:
+        # Only the script was ended. What runs from the very file under test was started by this run.
+        powershell(f"Get-Process | Where-Object {{ $_.Path -eq {quoted(setup)} }} | "
+                   "Stop-Process -Force -ErrorAction SilentlyContinue")
+        raise
+finally:
+    try:
+        put_back_theme(light_before)
+    finally:
+        put_back_setting(setting_before)
 assert not PDF.exists()
 print("everything as expected")

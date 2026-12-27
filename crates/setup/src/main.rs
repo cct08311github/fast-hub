@@ -22,7 +22,12 @@ mod win;
 mod window;
 
 #[cfg(windows)]
+use std::io::Write as _;
+
+#[cfg(windows)]
 fn main() {
+    // When this fails, nothing else is done, and no dialog says so either: to show one, Windows may load more libraries
+    // by their names, from the folders that were to be shut out.
     let code = win::only_system_libraries().and_then(|()| {
         let arguments = std::env::args_os().skip(1).map(|text| text.into_string());
         let arguments: Result<Vec<String>, _> = arguments.collect();
@@ -45,7 +50,8 @@ fn main() {
     });
     // Nothing is left to be dropped here.
     std::process::exit(code.unwrap_or_else(|error| {
-        eprintln!("{error}");
+        // Ignored when nobody reads it, as in `cli::say`.
+        _ = writeln!(std::io::stderr(), "{error}");
         // Not one of those that say that there is a report.
         2
     }) as i32)
@@ -62,7 +68,7 @@ fn keys() -> Vec<fastsetup_core::Key> {
     {
         // `tools/check_exe.py` looks for this text, so such a program cannot be released by mistake. Not on standard
         // output, where `updates` gives one line and nothing else.
-        eprintln!("FASTSETUP-TEST-KEY");
+        _ = writeln!(std::io::stderr(), "FASTSETUP-TEST-KEY");
         let digits = env!("FASTSETUP_TEST_KEY");
         let byte = |at: usize| u8::from_str_radix(&digits[2 * at..2 * at + 2], 16).unwrap_or(0);
         vec![std::array::from_fn(byte)]
