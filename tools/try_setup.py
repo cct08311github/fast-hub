@@ -72,11 +72,23 @@ assert not (programs / "_incoming").exists()
 
 # What went wrong is in the log of the user, by a number and without the folder.
 log = pathlib.Path(os.environ["LOCALAPPDATA"]) / "FastSetup" / "Logs" / "errors.log"
-assert not log.read_text()
-expect(2, "list", work / "nobody has this")
-noted = log.read_text()
-print(noted)
-assert "kind=error stage=List at=setup/main.rs:" in noted and "code=0x00000003" in noted and "nobody" not in noted
+
+
+def noted(*what):
+    """The lines that the given run adds to the log."""
+    before = len(log.read_bytes()) if log.exists() else 0
+    expect(*what)
+    lines = log.read_bytes()[before:].decode()
+    print(lines)
+    return lines
+
+
+missing = noted(2, "list", work / "nobody has this")
+assert missing.count("\n") == 1 and "nobody" not in missing
+assert "kind=error stage=List at=setup/main.rs:" in missing and "code=0x00000003" in missing
+# What FastSetup answers in its own words is no error of the program.
+assert noted(2, "install", releases, "Nobody") == ""
+assert noted(0, "list", releases) == ""
 
 # A program that is running is not replaced, and nothing is changed.
 program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
@@ -85,7 +97,9 @@ expect(0, "install", releases, "FastPdf")
 running = subprocess.Popen([PDF / "FastPdf.exe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
 assert running.poll() is None
-expect(1, "install", releases, "FastPdf", says="仍在使用中")
+refused = noted(1, "install", releases, "FastPdf")
+assert refused.count("\n") == 1 and "stage=Raised" in refused and "code=0x00000001" in refused
+assert "仍在使用中" in (programs / "_state" / "report.txt").read_text("utf-8")
 expect(1, "remove", "FastPdf", says="仍在使用中")
 assert (PDF / "FastPdf.exe").read_bytes() == program and running.poll() is None
 running.kill()
@@ -134,8 +148,9 @@ subprocess.run(["cmd", "/c", "mklink", "/J", work / "junction", real], check=Tru
 hand_over(work / "junction")
 for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "C:", "relative", str(real) + r"\..\real", str(real).replace("\\", "/")):
     hand_over(folder)
-expect(2, "raised-install", real, "..\\FastPdf")
-expect(2, "raised-install", real)
+# It writes no log: the folder belongs to the user.
+assert noted(2, "raised-install", real, "..\\FastPdf") == ""
+assert noted(2, "raised-install", real) == ""
 # The same folder without any trick is taken, so it was the tricks that were refused.
 code, _ = run("raised-install", real, "FastPdf")
 assert code == 0 and (PDF / "FastPdf.exe").read_text() == "thirteen"
