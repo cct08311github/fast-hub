@@ -373,3 +373,14 @@ fn a_picture_is_handed_over_as_it_is() {
         assert_eq!(message.bytes().as_deref(), Some(image.pixels()));
     }
 }
+
+#[test]
+fn a_smaller_picture_is_the_average() {
+    let image = numbered(5, 4);
+    let whole = image.shrunk(5, 4).unwrap();
+    assert_eq!(whole.len(), 80);
+    assert_eq!(whole[(3 * 5 + 4) * 4..][..4], [4, 3, 7, 255]);
+    // The left half has two columns, the right one three.
+    assert_eq!(image.shrunk(2, 1).unwrap()[..], [0, 1, 7, 255, 3, 1, 7, 255]);
+    assert!(image.shrunk(6, 4).is_none() && image.shrunk(0, 4).is_none());
+}

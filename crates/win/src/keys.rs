@@ -1,0 +1,66 @@
+//! Keys: those that work in every program, and pressing Ctrl+V for the user.
+use std::{io, thread, time::Duration};
+
+use fasthub_core::settings::Hotkey;
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::{
+        GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+        VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+    },
+    WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow},
+};
+
+use crate::Window;
+
+/// Takes a combination from all programs. `window` of this thread gets `WM_HOTKEY` with the id.
+pub fn take(window: Window, id: i32, hotkey: Hotkey) -> io::Result<()> {
+    let held = [(hotkey.ctrl, MOD_CONTROL), (hotkey.alt, MOD_ALT), (hotkey.shift, MOD_SHIFT)];
+    let held = held.iter().filter(|(is_held, _)| *is_held).fold(MOD_NOREPEAT, |all, (_, key)| all | key);
+    // SAFETY: a window of this thread.
+    match unsafe { RegisterHotKey(window.raw(), id, held, hotkey.key.into()) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+pub fn give_back(window: Window, id: i32) {
+    // SAFETY: a window of this thread. One that was not taken is only an error.
+    unsafe { UnregisterHotKey(window.raw(), id) };
+}
+
+/// Brings a window back to the front and presses Ctrl+V in it. False when it does not come to the front: then nothing
+/// is pressed, because the keys would go to some other program.
+pub fn paste_into(window: Window) -> bool {
+    // SAFETY: a window that is gone only gives an error.
+    unsafe { SetForegroundWindow(window.raw()) };
+    let is_in_front = (0..25).any(|attempt| {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        window.0 != 0 && window_in_front() == window
+    });
+    if !is_in_front {
+        return false;
+    }
+    // What the user still holds from choosing the entry would make another combination of it.
+    let held = [VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN];
+    // SAFETY: no conditions.
+    let held = held.into_iter().filter(|key| unsafe { GetAsyncKeyState((*key).into()) } < 0);
+    let presses = [(VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true)];
+    let inputs: Vec<INPUT> = held.map(|key| (key, true)).chain(presses).map(|(key, is_up)| input(key, is_up)).collect();
+    // SAFETY: the length is that of the list, and the size that of its entries.
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == inputs.len() as u32 }
+}
+
+fn input(key: u16, is_up: bool) -> INPUT {
+    let flags = if is_up { KEYEVENTF_KEYUP } else { 0 };
+    let ki = KEYBDINPUT { wVk: key, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+}
+
+/// The window the user is working in.
+pub fn window_in_front() -> Window {
+    // SAFETY: no conditions.
+    Window(unsafe { GetForegroundWindow() } as isize)
+}

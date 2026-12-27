@@ -1,7 +1,6 @@
 //! Keeps the pinned texts in a file that is encrypted for the Windows account.
 use std::{
-    fs::{self, File},
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
@@ -12,6 +11,8 @@ use windows_sys::Win32::{
     Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::system::write_whole;
 
 /// More than 100 texts of 64 KB, encrypted.
 const MOST_BYTES: u64 = 8 << 20;
@@ -36,12 +37,7 @@ impl PinFile {
 
     pub fn save(&self, pins: &Pins) -> io::Result<()> {
         let bytes = run(&pins.to_bytes(), true)?;
-        let new = self.0.with_extension("new");
-        let mut file = File::create(&new)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&new, &self.0)
+        write_whole(&self.0, &bytes)
     }
 }
 

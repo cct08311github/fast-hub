@@ -3,11 +3,23 @@
 #![cfg(windows)]
 
 pub mod clipboard;
+pub mod keys;
 pub mod pins;
 pub mod screen;
+pub mod system;
 
 use fasthub_core::Millis;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::{Foundation::HWND, System::SystemInformation::GetTickCount64};
+
+/// A window of any program. Windows checks it at every call, so it may be gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window(pub isize);
+
+impl Window {
+    fn raw(self) -> HWND {
+        self.0 as HWND
+    }
+}
 
 /// The clock of `fasthub-core`. It goes on while the computer sleeps.
 pub fn now() -> Millis {

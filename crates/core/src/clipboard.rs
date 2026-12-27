@@ -154,6 +154,10 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn copied_at(&self) -> Millis {
+        self.copied_at
+    }
+
     pub fn expires_at(&self) -> Millis {
         self.copied_at + if self.is_secret { KEEP_SECRET } else { KEEP }
     }

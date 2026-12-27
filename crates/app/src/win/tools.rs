@@ -1,0 +1,221 @@
+//! Where the other tools are, and handing them something. Everything here may take seconds, so it runs on threads of
+//! its own and the window only gets the news.
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+    thread,
+};
+
+use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Request, ShowResults};
+use fasthub_core::{
+    search::{Ask, Reply, Source, LIMIT},
+    settings::{Settings, TOOLS},
+};
+use fasthub_win::system::version_of;
+
+use super::Mail;
+use crate::hub::{Errand, Outcome};
+
+pub enum News {
+    Answered { source: Source, number: u64, reply: Reply },
+    Ended(Errand, Outcome),
+    Found(BTreeMap<&'static str, PathBuf>),
+}
+
+/// The program files of the tools that are there, by name.
+type Files = Arc<Mutex<BTreeMap<&'static str, PathBuf>>>;
+
+/// The panel of FastNotes beside the window.
+pub struct Beside {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub struct Tools {
+    files: Files,
+    mail: Mail,
+    askers: [Sender<Ask>; 2],
+    notes: Sender<Option<Beside>>,
+}
+
+impl Tools {
+    pub fn new(mail: Mail) -> Self {
+        let files = Files::default();
+        let asker = |source| {
+            let (sender, asks) = mpsc::channel();
+            let (files, mail) = (files.clone(), mail.clone());
+            thread::spawn(move || answer(source, &asks, &files, &mail));
+            sender
+        };
+        let askers = [asker(Source::Files), asker(Source::Hosts)];
+        let (notes, wishes) = mpsc::channel();
+        let known = files.clone();
+        thread::spawn(move || show_notes(&wishes, &known));
+        Self { files, mail, askers, notes }
+    }
+
+    /// Looks for the program files anew. A drive that sleeps may take its time.
+    pub fn look(&self, settings: &Settings) {
+        let (own, files, mail) = (settings.tools.clone(), self.files.clone(), self.mail.clone());
+        thread::spawn(move || {
+            let found: BTreeMap<_, _> = TOOLS
+                .into_iter()
+                .filter_map(|tool| {
+                    Some((tool.name(), own.get(tool.name()).map(PathBuf::from).or_else(|| beside(tool))?))
+                })
+                .filter(|(_, file)| file.is_file())
+                .collect();
+            if let Ok(mut files) = files.lock() {
+                files.clone_from(&found);
+            }
+            mail.tell(News::Found(found).into());
+        });
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        let asker = match ask.source {
+            Source::Files => &self.askers[0],
+            Source::Hosts => &self.askers[1],
+        };
+        _ = asker.send(ask);
+    }
+
+    pub fn run(&self, errand: Errand) {
+        let (file, mail) = (file_of(&self.files, errand.tool), self.mail.clone());
+        thread::spawn(move || {
+            let outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
+            mail.tell(News::Ended(errand, outcome).into());
+        });
+    }
+
+    /// Lets FastNotes show what it finds beside the window, or close that again.
+    pub fn show_notes(&self, wish: Option<Beside>) {
+        _ = self.notes.send(wish);
+    }
+}
+
+/// Every tool has a folder of its own beside that of FastHub.
+fn beside(tool: Program) -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    Some(own.parent()?.parent()?.join(tool.name()).join(format!("{}.exe", tool.name())))
+}
+
+fn file_of(files: &Files, tool: Program) -> Option<PathBuf> {
+    files.lock().ok()?.get(tool.name()).cloned()
+}
+
+fn request(action: Action) -> Request {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    Request { id: format!("hub-{}", LAST.fetch_add(1, Ordering::Relaxed)), action }
+}
+
+fn answer(source: Source, asks: &Receiver<Ask>, files: &Files, mail: &Mail) {
+    let tool = match source {
+        Source::Files => Program::FastFiles,
+        Source::Hosts => Program::FastRemote,
+    };
+    for asked in asks {
+        let search = Action::Search(fast_protocol::Search { text: asked.text, limit: LIMIT });
+        let reply = match file_of(files, tool) {
+            None => Reply::Off,
+            Some(file) => match ask(tool, &file, &request(search)) {
+                Ok(answer) => Reply::from_answer(source, &answer),
+                Err(Failed::NotRunning) => Reply::NotRunning,
+                Err(_) => Reply::Failed,
+            },
+        };
+        mail.tell(News::Answered { source, number: asked.number, reply }.into());
+    }
+}
+
+fn run(errand: &Errand, file: &Path) -> Outcome {
+    let send = |action: Action| ask(errand.tool, file, &request(action));
+    let answer = match (send(errand.action.clone()), &errand.action) {
+        // An older FastNotes has no small window for it. Nothing has happened yet, so its big one may be shown.
+        (Ok(Answer { code: Code::ACTION, .. }), Action::QuickNote {}) => send(Action::Show {}),
+        (answer, _) => answer,
+    };
+    match answer {
+        Err(Failed::NotRunning) if errand.is_starting => start(errand, file),
+        answer => outcome(answer),
+    }
+}
+
+fn outcome(answer: Result<Answer, Failed>) -> Outcome {
+    match answer {
+        Ok(Answer { code: Code::TAKEN, .. }) => Outcome::Taken,
+        Ok(answer) => Outcome::Refused(answer.message),
+        Err(Failed::NotRunning) => Outcome::NotRunning,
+        Err(Failed::Invalid(Code::TOO_LARGE)) => Outcome::TooLarge,
+        Err(Failed::Invalid(_)) => Outcome::Refused(String::new()),
+        Err(Failed::NotAllowed(_)) => Outcome::Refused("開著的不是設定裡的那個程式".into()),
+        Err(Failed::NotSent(error)) => {
+            fast_log::error("Send", &error);
+            Outcome::NoAnswer
+        }
+        Err(Failed::NoAnswer) => Outcome::NoAnswer,
+    }
+}
+
+/// Older versions would take `--request` for the name of a file, so the version is looked at first.
+fn start(errand: &Errand, file: &Path) -> Outcome {
+    let least = if errand.tool == Program::FastPdf { [1, 8, 0] } else { [1, 0, 0] };
+    if version_of(file).is_some_and(|version| version >= least) {
+        match start_with(file, &request(errand.action.clone())) {
+            // It has ended again without a window.
+            Ok(Answer { code: Code::ACTION, .. }) => {}
+            Err(Failed::NotSent(_)) => return Outcome::CannotStart,
+            answer => return outcome(answer),
+        }
+    }
+    match Command::new(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(_) => Outcome::OnlyOpened,
+        Err(error) => {
+            fast_log::error("Start", &error);
+            Outcome::CannotStart
+        }
+    }
+}
+
+/// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
+/// again until the window opens anew.
+fn show_notes(wishes: &Receiver<Option<Beside>>, files: &Files) {
+    let (mut is_shown, mut is_known) = (false, true);
+    while let Ok(first) = wishes.recv() {
+        // Only the latest wish counts.
+        let wish = wishes.try_iter().last().unwrap_or(first);
+        let Some(file) = file_of(files, Program::FastNotes) else { continue };
+        let tell = |action| ask(Program::FastNotes, &file, &request(action));
+        match wish {
+            Some(at) if is_known => {
+                let results = ShowResults {
+                    text: at.text,
+                    x: at.x.into(),
+                    y: at.y.into(),
+                    width: at.width.max(1) as u64,
+                    height: at.height.max(1) as u64,
+                };
+                let answer = tell(Action::ShowResults(results));
+                is_known = matches!(&answer, Ok(answer) if answer.code != Code::ACTION);
+                // Without an answer it may be there all the same.
+                is_shown |= matches!(&answer, Ok(Answer { code: Code::TAKEN, .. }) | Err(Failed::NoAnswer));
+            }
+            Some(_) => {}
+            None => {
+                if std::mem::take(&mut is_shown) {
+                    _ = tell(Action::HideResults {});
+                }
+                is_known = true;
+            }
+        }
+    }
+}
