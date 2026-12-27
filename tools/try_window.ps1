@@ -12,14 +12,39 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders, System.Drawing
+# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
+# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
+$script:isBlind = $false
+
 # What knows the controls of Win32. Left to find it by itself, UI Automation finds nothing when called from PowerShell,
-# and every control is a Pane. It looks for the type <name>.UIAutomationClientSideProviders, so the case of the name
-# counts (ProxyManager.cs of UIAutomationClient). Registered before anything of UI Automation is used.
-$providers = ([AppDomain]::CurrentDomain.GetAssemblies() |
-    Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1).GetName()
-$providers.Name = 'UIAutomationClientsideProviders'
-[System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers)
-Write-Host "client-side providers of UI Automation are registered: $($providers.FullName)"
+# and every control is a Pane. RegisterClientSideProviderAssembly, which looks for the type by the name of the
+# assembly, threw a NullReferenceException on the build machine. So the type is found without regard to case, and its
+# table is registered, before anything of UI Automation is used.
+$assembly = $null
+try {
+    $assembly = [AppDomain]::CurrentDomain.GetAssemblies() |
+        Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1
+    $type = $assembly.GetTypes() | Where-Object { $_.Name -eq 'UIAutomationClientSideProviders' } |
+        Select-Object -First 1
+    $flags = [System.Reflection.BindingFlags] 'Static, Public, NonPublic'
+    $table = [System.Windows.Automation.ClientSideProviderDescription[]] `
+        $type.GetField('ClientSideProviderDescriptionTable', $flags).GetValue($null)
+    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($table)
+    Write-Host "client-side providers of UI Automation are registered: $($table.Count) from $($type.FullName)"
+}
+catch {
+    $script:isBlind = $true
+    Write-Host "FAILED: the client-side providers of UI Automation cannot be registered. $($_.Exception)"
+    if ($assembly) {
+        Write-Host "assembly: $($assembly.FullName)"
+        # Some types of an assembly may not load; those that do are still named.
+        try { $types = $assembly.GetTypes() }
+        catch { $types = $_.Exception.GetBaseException().Types }
+        $types | Where-Object { $_ -and $_.FullName -like '*Provider*' } | Select-Object -First 20 |
+            ForEach-Object { Write-Host "  type: $($_.FullName)" }
+    }
+}
+
 Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -41,9 +66,7 @@ $RemoveId = 103
 $CloseId = 105
 $MainId = 106
 
-# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
-# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
-$script:isBlind = $false
+# The places of the rows, for when they cannot be read.
 $rowAt = @{ FastSetup = 0; FastPdf = 1 }
 
 $programs = Join-Path $env:ProgramFiles 'Fast'
