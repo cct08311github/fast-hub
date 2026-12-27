@@ -1,0 +1,3 @@
+# 看過、可以公開的內容。寫法見 fast-common 的 public-check/README.md。
+# 判斷「像不像密碼」的測試案例，都是自造的假金鑰
+secret testcases/secret.json .*
