@@ -312,7 +312,7 @@ FastHub 的核心與畫面分開。日後若改用 C#，核心也要改寫，這
 | 13 | FastPdf 改用 FastPage，開檔速度不可變慢 | FastPdf | 7 |
 | 14 | FastVault 單獨使用 | FastVault | 4、5，且加密設計通過單獨評審 |
 | 15 | FastVault 供應密碼給 FastRemote | FastVault 與 FastRemote | 13、14 |
-| 16 | 整套驗收：真實工作流程測試，獨立的完整審查（Claude、Fable、Gemini 任一方）並修正後，才請你測試一次 | 全部 | 其他全部 |
+| 16 | 整套驗收：真實工作流程測試，ai-review 完整審查通過後，才請你測試一次 | 全部 | 其他全部 |
 
 原有工具要配合的事：
 
@@ -363,4 +363,4 @@ FastHub 的核心與畫面分開。日後若改用 C#，核心也要改寫，這
 
 1. 到 2026-12-27 16:00（台灣時間）：Claude 只做 fast-notes，用量到約 90% 就停。Codex 先做 fast-files，順利再加 fast-edit。
 2. 之後：Claude 依序恢復 fast-remote、fast-vault、fast-hub、fast-common。Codex 接 fast-pdf 1.8。
-3. 功能完成後：Claude 與 Codex 互看對方的程式，再由 Claude、Fable、Gemini 任一方做獨立的完整與安全審查，通過才請使用者測試。
+3. 功能完成後：Claude 與 Codex 互看對方的程式，再用 ai-review 做獨立的完整與安全審查，通過才請使用者測試。
