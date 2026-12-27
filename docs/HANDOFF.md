@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 可接手（Claude 於 2026-12-28 05:00（UTC+8）交棒）。最新的程式在 claude/project-thread-fnuqzu（草稿 PR 9，包含 PR 8 的全部提交，目標是工作分支 claude/project-thread-u2b89o），還沒合併。**下一階段從 PR 9 的分支接著做，不是從工作分支。** 檢查結果看 PR 9。
+**接力棒：** 進行中（Claude，2026-12-28 05:55（UTC+8）起），做 FastHub 免安裝版：隱藏「安裝與更新」、zip、指紋與更新說明。分支 claude/project-thread-5a1g41，從 claude/project-thread-v3ild6（草稿 PR 10，疊在 PR 9 上）接著做。
 
 最後更新：2026-12-28，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
