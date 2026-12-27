@@ -12,7 +12,10 @@ use windows_sys::Win32::{
     Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, SYSTEMTIME,
     },
-    Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+    Security::{
+        GetTokenInformation, TokenElevation, TokenElevationType, TokenElevationTypeFull, TOKEN_ELEVATION,
+        TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    },
     Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO},
     System::{
         Registry::{
@@ -165,10 +168,12 @@ pub fn is_above_us(window: Window) -> bool {
     other.unwrap_or(true) && own != Some(true)
 }
 
-/// Whether this program was given more rights by User Account Control.
+/// Whether this program was given more rights by User Account Control than the others of this user. Where that is
+/// switched off, all of them are alike.
 pub fn are_we_elevated() -> bool {
+    let mut kind = 0i32;
     // SAFETY: a handle that needs no closing.
-    unsafe { is_elevated(GetCurrentProcess()) == Some(true) }
+    unsafe { ask_token(GetCurrentProcess(), TokenElevationType, &mut kind) && kind == TokenElevationTypeFull }
 }
 
 struct Handle(HANDLE);
@@ -191,17 +196,21 @@ fn process_of(window: Window) -> Option<Handle> {
 }
 
 fn is_elevated(process: HANDLE) -> Option<bool> {
+    let mut about = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    ask_token(process, TokenElevation, &mut about).then_some(about.TokenIsElevated != 0)
+}
+
+/// Asks what rights a process has. False when Windows does not say.
+fn ask_token<T>(process: HANDLE, what: TOKEN_INFORMATION_CLASS, about: &mut T) -> bool {
     // SAFETY: the size is that of the value.
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-            return None;
+            return false;
         }
         let token = Handle(token);
-        let mut about = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut size = size_of::<TOKEN_ELEVATION>() as u32;
-        let is_told = GetTokenInformation(token.0, TokenElevation, (&raw mut about).cast(), size, &mut size) != 0;
-        is_told.then_some(about.TokenIsElevated != 0)
+        let mut size = size_of::<T>() as u32;
+        GetTokenInformation(token.0, what, (&raw mut *about).cast(), size, &mut size) != 0
     }
 }
 

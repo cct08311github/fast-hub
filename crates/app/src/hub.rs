@@ -1,11 +1,13 @@
 //! What FastHub does with keys, clicks, copies and answers. It holds everything the window shows and calls nothing of
 //! Windows: what has to happen outside comes back as a list of `Act`.
+#![forbid(unsafe_code)]
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use fast_protocol::{Action, Capture, FileRef, Find, OpenItem, Program};
 use fast_ui::{
     icons::Icon,
     input::{Event, Key},
+    paint::Rect,
     widgets::{Items, List, ListAction, Row},
 };
 use fasthub_core::{
@@ -106,6 +108,8 @@ pub struct Errand {
     pub action: Action,
     /// Whether the tool is opened when it is not open yet.
     pub is_starting: bool,
+    /// What the window showed when it was sent, see `Hub::page`.
+    pub page: u64,
 }
 
 /// How an errand ended.
@@ -226,8 +230,12 @@ pub struct Hub {
     notice: Option<Notice>,
     /// Errands that have not ended yet.
     running: usize,
-    /// While everything is being locked: the tools that did not do it.
-    locking: Option<Vec<Program>>,
+    /// While everything is being locked: how many tools have not told yet, and how the others ended.
+    locking: Option<(usize, Vec<(Program, bool)>)>,
+    /// Goes up whenever the window opens, closes or shows something else.
+    page: u64,
+    /// The settings could not be read. Nothing is recorded until the user says so, because they may have wished that.
+    is_reset: bool,
     /// The key that is being chosen.
     recording: Option<Slot>,
     /// Whether the input box takes the name of a program that is not to be recorded.
@@ -258,6 +266,8 @@ impl Hub {
             notice: None,
             running: 0,
             locking: None,
+            page: 0,
+            is_reset: false,
             recording: None,
             is_adding: false,
             was_too_large: false,
@@ -302,6 +312,13 @@ impl Hub {
             Slot::Clipboard => self.settings.clipboard,
             Slot::Capture => self.settings.capture,
         }
+    }
+
+    /// The settings are not those the user had.
+    pub fn settings_are_lost(&mut self) {
+        self.is_reset = true;
+        self.settings.records = false;
+        self.refresh();
     }
 
     pub fn set_refused(&mut self, refused: Vec<Slot>) {
@@ -461,6 +478,7 @@ impl Hub {
 
     fn go_to(&mut self, mode: Mode, now: Millis) -> Vec<Act> {
         self.now = now;
+        self.page += 1;
         let was_recording = self.recording.take().is_some();
         self.mode = mode;
         self.is_adding = false;
@@ -472,6 +490,8 @@ impl Hub {
             Mode::Clipboard => "還沒有複製過的內容",
             Mode::Settings => "",
         });
+        // Until the view says how high it is. With no room at all, it would scroll its first heading away.
+        self.list.set_rect(Rect::new(0.0, 0.0, 1.0, f32::from(u16::MAX)));
         self.refresh();
         let mut acts = vec![Act::SetText(String::new())];
         acts.extend(was_recording.then_some(Act::Hotkeys));
@@ -510,7 +530,7 @@ impl Hub {
         self.now = now;
         if self.recording.is_some() {
             if press == Press::Escape {
-                self.recording = None;
+                (self.recording, self.notice) = (None, None);
                 self.refresh();
                 return vec![Act::Hotkeys];
             }
@@ -620,7 +640,7 @@ impl Hub {
         }
         self.running += 1;
         self.notice = None;
-        vec![Act::Run(Errand { tool, action, is_starting })]
+        vec![Act::Run(Errand { tool, action, is_starting, page: self.page })]
     }
 
     /// Empties everything here, and locks the tools that keep secrets. It works without the window too.
@@ -632,22 +652,35 @@ impl Hub {
         self.refresh();
         let clean = [Act::SetText(String::new()), Act::Forget];
         let tools = [Program::FastNotes, Program::FastVault].into_iter().filter(|tool| self.installed.contains(tool));
-        let errands: Vec<_> =
-            tools.map(|tool| Act::Run(Errand { tool, action: Action::Lock {}, is_starting: false })).collect();
-        if errands.is_empty() {
-            return self.finish_locking(Vec::new()).into_iter().chain(clean).collect();
-        }
+        let lock = |tool| Errand { tool, action: Action::Lock {}, is_starting: false, page: self.page };
+        let errands: Vec<_> = tools.map(|tool| Act::Run(lock(tool))).collect();
         self.running += errands.len();
-        self.locking = Some(Vec::new());
-        errands.into_iter().chain(clean).collect()
+        // Asked for twice in a row, all of them have to tell.
+        self.locking.get_or_insert_default().0 += errands.len();
+        errands.into_iter().chain(clean).chain(self.finish_locking()).collect()
     }
 
-    fn finish_locking(&mut self, failed: Vec<Program>) -> Vec<Act> {
-        if failed.is_empty() {
-            return self.say("已清空剪貼簿清單，並鎖定筆記與保險箱");
+    /// Says what is locked now, once every tool has told.
+    fn finish_locking(&mut self) -> Vec<Act> {
+        let Some((_, ended)) = self.locking.take_if(|(waiting, _)| *waiting == 0) else { return Vec::new() };
+        let names = |is_locked| {
+            let names = ended.iter().filter(|(_, locked)| *locked == is_locked).map(|(tool, _)| tool.name());
+            names.collect::<Vec<_>>().join(" 與 ")
+        };
+        let (locked, failed) = (names(true), names(false));
+        let mut words = "已清空剪貼簿清單".to_owned();
+        if !locked.is_empty() {
+            words += &format!("，{locked} 已鎖定");
         }
-        let names: Vec<_> = failed.iter().map(|tool| tool.name()).collect();
-        self.say(&format!("{} 沒有回應，請自己確認它已經鎖定", names.join(" 與 ")))
+        if !failed.is_empty() {
+            words += &format!("。{failed} 沒有回應，請自己確認它已經鎖定");
+        }
+        let mut acts = self.say(&words);
+        if !failed.is_empty() && acts.is_empty() {
+            // Said where it stays, too: the window may close at any moment.
+            acts.push(Act::Tell(words));
+        }
+        acts
     }
 
     /// An errand came back.
@@ -657,24 +690,25 @@ impl Hub {
         if errand.action == (Action::Lock {}) {
             // A tool that is not open has nothing unlocked.
             let is_locked = matches!(outcome, Outcome::Taken | Outcome::NotRunning);
-            let Some(failed) = &mut self.locking else { return Vec::new() };
-            failed.extend((!is_locked).then_some(errand.tool));
-            if self.running > 0 {
-                return Vec::new();
+            if let Some((waiting, ended)) = &mut self.locking {
+                *waiting = waiting.saturating_sub(1);
+                ended.retain(|(tool, _)| *tool != errand.tool);
+                ended.push((errand.tool, is_locked));
             }
-            let failed = self.locking.take().unwrap_or_default();
-            return self.finish_locking(failed);
+            return self.finish_locking();
         }
+        // The user may have gone on to something else meanwhile.
+        let close = if errand.page == self.page { self.close_if_open() } else { Vec::new() };
         let name = errand.tool.name();
         let is_capture = matches!(errand.action, Action::Capture(_));
         let words = match outcome {
             Outcome::Taken if is_capture => "已送進筆記的收件匣".into(),
-            Outcome::Taken => return self.close_if_open(),
+            Outcome::Taken => return close,
             Outcome::OnlyOpened if matches!(errand.action, Action::Show {} | Action::QuickNote {}) => {
-                return self.close_if_open()
+                return close;
             }
             Outcome::OnlyOpened => {
-                let mut acts = self.close_if_open();
+                let mut acts = close;
                 acts.push(Act::Tell(format!("已開啟 {name}，但這一版還不能接收內容")));
                 return acts;
             }
@@ -813,8 +847,12 @@ impl Hub {
         };
         let result = match entry {
             Some(Entry::Pin(at)) => {
+                // It may be the only copy there is, so it goes back to where it came from.
+                if let Some(text) = pins.texts().get(at) {
+                    _ = self.history.add(Content::Text(text.clone()), None, self.now);
+                }
                 pins.remove(at);
-                Ok("已取消釘選")
+                Ok("已取消釘選，8 小時內還留在上面的清單")
             }
             Some(Entry::Copy(id)) => match self.history.get(id) {
                 Some(item) => pins.add(item).map(|()| "已釘選，會加密存檔"),
@@ -889,6 +927,7 @@ impl Hub {
 
     pub fn set_records(&mut self, is_on: bool) -> Vec<Act> {
         self.settings.records = is_on;
+        self.is_reset = false;
         self.refresh();
         vec![Act::Save]
     }
@@ -934,7 +973,7 @@ impl Hub {
     fn press_while_adding(&mut self, press: Press) -> Vec<Act> {
         match press {
             Press::Escape => {
-                self.is_adding = false;
+                (self.is_adding, self.notice) = (false, None);
                 self.text.clear();
                 vec![Act::SetText(String::new())]
             }
@@ -1002,11 +1041,11 @@ impl Hub {
                 }
                 Line::FindIn(tool) => {
                     let place = match tool {
-                        Program::FastPdf => "PDF 內文",
-                        Program::FastRemote => "FastRemote",
+                        Program::FastPdf => " PDF 內文",
+                        Program::FastRemote => " FastRemote ",
                         _ => "檔案內容",
                     };
-                    ("繼續找", Row::new(format!("在 {place} 中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
+                    ("繼續找", Row::new(format!("在{place}中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
                 }
             };
             if heading != last {
@@ -1107,8 +1146,11 @@ impl Hub {
             add(&mut rows, Setting::Key(slot), row);
         }
         rows.heading("剪貼簿");
-        let row =
-            Row::new("記錄複製的內容").detail("只在記憶體，最多 200 筆").trailing(on_or_off(self.settings.records));
+        let row = Row::new("記錄複製的內容").trailing(on_or_off(self.settings.records));
+        let row = match self.is_reset {
+            true => row.icon(Icon::Warning).detail("原來的設定讀不出來，所以先關閉"),
+            false => row.detail("只在記憶體，最多 200 筆"),
+        };
         add(&mut rows, Setting::Records, row);
         if self.pins.is_none() {
             let row = Row::new("重新開始釘選").detail("現有的釘選檔讀不出來，會改名保留").icon(Icon::Warning);

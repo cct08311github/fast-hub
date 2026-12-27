@@ -1,10 +1,17 @@
 """Fails unless the program is hardened, links only known Windows libraries, and has no network ones."""
 import hashlib, pathlib, struct, sys
 
+path = pathlib.Path(sys.argv[1])
+NAME = path.name
 ALLOWED = {
     "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "combase.dll", "shell32.dll",
 }
-path = pathlib.Path(sys.argv[1])
+# Only FastHub has windows of its own. FastSetup, which gets administrator rights, must not.
+if NAME == "FastHub.exe":
+    ALLOWED |= {
+        "user32.dll", "gdi32.dll", "d2d1.dll", "dwrite.dll", "dwmapi.dll", "wtsapi32.dll", "version.dll", "crypt32.dll",
+        "imm32.dll", "oleaut32.dll", "rpcrt4.dll",
+    }
 b = path.read_bytes()
 u16 = lambda o: struct.unpack_from("<H", b, o)[0]
 u32 = lambda o: struct.unpack_from("<I", b, o)[0]

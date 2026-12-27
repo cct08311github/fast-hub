@@ -30,6 +30,21 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release
+      - if: runner.os == 'Windows'
+        run: python tools/check_exe.py target/release/FastHub.exe
+      # To try on other computers, and to name the calls that a log from this very build has in it.
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastHub
+          path: |
+            target/release/FastHub.exe
+            target/release/FastHub.pdb
+          if-no-files-found: error
+          retention-days: 90
+      - name: Use FastHub like a user does
+        if: runner.os == 'Windows'
+        run: cargo test --locked --release -p fasthub --test windows -- --ignored --nocapture
 
   # Installs into Program Files of a computer that is thrown away afterwards.
   setup:

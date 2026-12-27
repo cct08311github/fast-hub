@@ -1,4 +1,5 @@
 //! Where everything in the window is, and how it is drawn. In DIPs from the upper left corner of the window.
+#![forbid(unsafe_code)]
 use fast_ui::{
     icons::{self, Icon},
     input::Event,
@@ -13,8 +14,9 @@ const INPUT: f32 = 56.0;
 const FOOTER: f32 = 40.0;
 /// Free around the list and at the sides.
 const EDGE: f32 = 2.0 * GAP;
-/// How many rows the higher windows show.
+/// How many rows the clipboard shows, and the settings, which are all seen at once until something is added.
 const ROWS: usize = 15;
+const SETTINGS: usize = 17;
 const WIDTH: f32 = 660.0;
 /// The pane beside the list of the clipboard.
 const PANE: f32 = 320.0;
@@ -47,7 +49,8 @@ impl View {
         // The search grows with what is found; the others stay as they are.
         let rows = match hub.mode() {
             Mode::Search => hub.rows.count().clamp(1, ROWS + 1),
-            _ => ROWS,
+            Mode::Clipboard => ROWS,
+            Mode::Settings => SETTINGS,
         };
         let height = INPUT + rows as f32 * ROW + 2.0 * EDGE + FOOTER;
         (WIDTH.min(self.room.0) + self.pane_width(hub), height.min(self.room.1))
