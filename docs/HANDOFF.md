@@ -1,37 +1,40 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中，Claude，2026-12-27 22:00（UTC+8）。主題：FastSetup 的畫面與更新清單。工作分支：claude/project-thread-u2b89o；這一段在 claude/project-thread-xzxf6v，PR 的目標是工作分支。
+**接力棒：** 可接手，Claude，2026-12-27 23:25（UTC+8）。工作分支：claude/project-thread-u2b89o；FastSetup 的視窗在 claude/project-thread-xzxf6v（草稿 PR 8，目標是工作分支），先審查合併再往下做。
 
 最後更新：2026-12-27，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
 ## 已完成
 
 - FastHub `crates/app`：搜尋、剪貼簿、截圖、設定、系統匣、錯誤日誌。畫面用 fast-ui。
-- FastSetup：驗章、版本規則、替換與中斷復原、更新自己、移除、錯誤日誌。只有命令列。
+- FastSetup：驗章、版本規則、替換與中斷復原、更新自己、移除、錯誤日誌、視窗與命令列（PR 8）。FastHub 的設定頁列出更新並開啟 FastSetup（PR 8）。
 - 錯誤日誌：兩個程式都用 fast-common 的 `fast-log`。FastSetup 只有一般權限的部分寫日誌，因為日誌資料夾使用者改得到；錯誤經 `?` 時自動記下，只顯示不往上傳的要呼叫 `note` 或 `note_error`。結束代碼的意思見 `docs/design.md`。
 - fast-common 全部固定用 `3778f46`（未合併；其中 `log/` 經 Fable 與 Gemini 審查）。
-- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它，`setup` 執行安裝測試；`db49db8` 全部通過。試用檔是該次檢查的成品「FastHub」。
+- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`97a0f31` 全部通過。
 
 ## 審查狀態
 
-- Fable：全部程式審過，含安全。最後兩輪涵蓋 `4634fa7..db49db8`，沒有未處理的中高風險意見。
+- Fable：`db49db8` 以前全部程式審過，含安全。`e3696d9..3fc99fd`（FastSetup 視窗與更新清單）也審過，沒有高風險意見，2 項中風險與低風險意見已修；**修正的差異 `3fc99fd..97a0f31` 還沒有人複查**。
 - 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7` 之後的差異沒有送過。
-- **待 Gemini 審查**：全部程式，包括上述未送的部分。相同內容不重送，建議等 FastSetup 的畫面完成再送。
+- **待 ai-review 審查**：PR 8 合併前要有審查收據；發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
 - Claude 與 Codex 互看：還沒做。
 
 ## 未在真正的 Windows 驗證
 
-截圖是否拍到剛關掉的 FastHub 視窗；中文輸入法下的單鍵操作；對以管理員開啟的程式貼上；鎖定、遠端中斷與登出；鎖定通知登記失敗後的重試；Enter 一直按著時的提示；重新登入後自動啟動；更新途中斷電；從系統管理員命令列執行 `install` 會被拒絕（檢查用的機器沒有分割權限）；`make_release.py` 不加 `--test` 時真正的程式能通過。
+截圖是否拍到剛關掉的 FastHub 視窗；中文輸入法下的單鍵操作；對以管理員開啟的程式貼上；鎖定、遠端中斷與登出；鎖定通知登記失敗後的重試；Enter 一直按著時的提示；重新登入後自動啟動；更新途中斷電；FastSetup 視窗的真實 UAC 提示、高對比、螢幕閱讀器朗讀、換到不同縮放的螢幕、安裝中登出、連不上的網路資料夾；從系統管理員命令列執行 `install` 會被拒絕（檢查用的機器沒有分割權限）；`make_release.py` 不加 `--test` 時真正的程式能通過。
 
 ## 下一步
 
-1. FastSetup 的畫面與更新清單，從 FastHub 的設定開啟。FastSetup 不依賴 fast-ui，提權的部分不顯示畫面。
-2. 完成後送 Fable 複查新部分，並送 Gemini 完整審查。
-3. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
-4. 第一個正式版前：每版的 `.pdb` 要長期保存，發佈檔不含它；確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
+1. PR 8 送 ai-review，處理意見後合併進工作分支。差異約 5,800 行，要分份送。
+2. 發佈前的 ai-review 完整審查。相同內容不重送。
+3. 開始功能表的捷徑：FastSetup 裝好後，沒有設定登入時啟動的人找不到地方開 FastHub。捷徑由 FastHub 以一般權限建立，還沒做。
+4. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
+5. 第一個正式版前：每版的 `.pdb` 要長期保存，發佈檔不含它；確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
 
 ## 已試過，不要重做
 
+- 從 PowerShell 腳本用 UI Automation 時，控制項全部變成 Pane：第一次呼叫要經過反射，做法在 `tools/try_window.ps1` 開頭。
+- 清單的 Explorer 佈景會在空白處畫欄線，Wine 看不到，所以視窗自己把那一塊塗掉。
 - 在 Wine 試用時，隱藏的視窗不會馬上從畫面消失，所以會出現在截圖裡；`DwmFlush` 在那裡沒有作用。這不是程式的錯，真正的 Windows 要另外看。
 - Wine 沒有 Segoe UI 時 fast-ui 無法開始，要先放入字型並登記。
 
