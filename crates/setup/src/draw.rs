@@ -252,6 +252,11 @@ impl Style {
         }
     }
 
+    /// How far from the left edge of a row its name begins. A click left of that is on the box.
+    pub fn name_start(&self) -> i32 {
+        self.pixels(PAD) + self.pixels(BOX + BETWEEN)
+    }
+
     /// One row of the list: the check box, the name over what it is for, and the state at the right.
     pub fn row(&self, dc: HDC, area: &RECT, line: &Line, look: &RowLook) {
         let colors = &self.colors;
@@ -279,7 +284,7 @@ impl Style {
                 self.rounded(dc, &square, Some(colors.pane), Some((colors.edge, 1.5)), 4.0);
             }
         }
-        let start = left + self.pixels(BOX + BETWEEN);
+        let start = area.left + self.name_start();
         let end = area.right - self.pixels(PAD);
         // The state gets what it needs, but the names keep theirs. A long one is broken into two lines.
         let names = [(line.product.name(), self.strong), (line.about, self.small)]

@@ -1,7 +1,7 @@
-﻿# Uses the window of FastSetup through UI Automation, as a screen reader would. Called by try_setup.py, which made the
-# releases and remembered -Releases as the folder. -Newer holds the next version of FastPdf; the one in -Releases is a
-# copy of cmd.exe, so that it can be left running. For PowerShell 7 (pwsh). The byte order mark of this file is for
-# Windows PowerShell, which would misread the Chinese sentences without it.
+﻿# Uses the window of FastSetup through UI Automation, as a screen reader would, and with keys, as a user would. Called
+# by try_setup.py, which made the releases and remembered -Releases as the folder. -Newer holds the next version of
+# FastPdf; the one in -Releases is a copy of cmd.exe, so that it can be left running. For PowerShell 7 (pwsh). The byte
+# order mark of this file is for Windows PowerShell, which would misread the Chinese sentences without it.
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [Parameter(Mandatory)] [string] $Releases,
@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 
 # At its first use UI Automation loads what knows the controls of Win32, after asking the stack who calls. A method of
 # a script has no type to ask for, which ends in a NullReferenceException and leaves every control a Pane
@@ -29,7 +29,9 @@ Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint message, IntPtr wparam, IntPtr lparam);
-[DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr w, uint message, IntPtr wparam, IntPtr lparam);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
 '@
 # So that the screenshots are of the whole window at any scaling.
 [void][FastTry.Native]::SetProcessDPIAware()
@@ -45,11 +47,6 @@ $AgainId = 102
 $RemoveId = 103
 $CloseId = 105
 $MainId = 106
-
-# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
-# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
-$script:isBlind = $false
-$rowAt = @{ FastSetup = 0; FastPdf = 1 }
 
 $programs = Join-Path $env:ProgramFiles 'Fast'
 $pdf = Join-Path $programs 'FastPdf\FastPdf.exe'
@@ -113,34 +110,11 @@ function Get-Row([string] $name) {
     Get-Rows | Where-Object { $_.Text.Contains($name) } | Select-Object -First 1
 }
 
-function Post-Key([int] $key) {
-    # WM_KEYDOWN to the list.
-    $list = [IntPtr] (By-Id $ListId).Current.NativeWindowHandle
-    [void][FastTry.Native]::PostMessageW($list, 0x100, [IntPtr] $key, [IntPtr]::Zero)
-}
-
-function Count-Rows {
-    if (-not $script:isBlind) { return @(Get-Rows).Count }
-    # LVM_GETITEMCOUNT, which needs no memory in the other process.
-    $list = [IntPtr] (By-Id $ListId).Current.NativeWindowHandle
-    [int] [FastTry.Native]::SendMessageW($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero)
-}
-
 function Select-Row([string] $name) {
-    if (-not $script:isBlind) {
-        (Get-Row $name).Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        return
-    }
-    # Home, then down to the row.
-    Post-Key 0x24
-    for ($at = 0; $at -lt $rowAt[$name]; $at++) { Post-Key 0x28 }
+    (Get-Row $name).Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
 }
 
 function Wait-Row([string] $name, [string] $state) {
-    if ($script:isBlind) {
-        Write-Host "not looked at without UI Automation: the row of $name should say '$state'"
-        return
-    }
     [void](Wait-For "the row of $name to say '$state'" {
             $row = Get-Row $name
             $row -and $row.Text.Contains($state)
@@ -173,14 +147,22 @@ function Press($id, [string] $words = '') {
     }
 }
 
+# Keys as from the keyboard, which only reach the window that is in front.
+function Send-Keys([string] $keys) {
+    $handle = [IntPtr] $script:window.Current.NativeWindowHandle
+    [void](Wait-For 'the window to come to the front' {
+            if ([FastTry.Native]::GetForegroundWindow() -eq $handle) { return $true }
+            # Windows lets a program bring a window to the front only after it had a key itself: Alt, down and up.
+            [FastTry.Native]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)
+            [FastTry.Native]::keybd_event(0x12, 0, 2, [IntPtr]::Zero)
+            [void][FastTry.Native]::SetForegroundWindow($handle)
+        })
+    Write-Host "keys: '$keys'"
+    [System.Windows.Forms.SendKeys]::SendWait($keys)
+}
+
 # The check box of a row, which is offered by the row itself or by a part of it.
 function Switch-Row([string] $name) {
-    if ($script:isBlind) {
-        # Space toggles the row that has the focus.
-        Select-Row $name
-        Post-Key 0x20
-        return
-    }
     $row = Get-Row $name
     foreach ($part in @($row.Item) + @($row.Item.FindAll($Descendants, $Every))) {
         $toggle = $null
@@ -206,12 +188,10 @@ function Start-Window {
     $list = (By-Id $ListId).Current.ControlType
     $types = [System.Windows.Automation.ControlType]::List, [System.Windows.Automation.ControlType]::DataGrid
     if ($button -ne [System.Windows.Automation.ControlType]::Button -or $types -notcontains $list) {
-        $script:isBlind = $true
-        Write-Host ("FAILED: UI Automation takes control 101 for $($button.ProgrammaticName), not a Button, or 100 for " +
-            "$($list.ProgrammaticName), not a List or DataGrid. Going on with window messages.")
-        Show-Windows
+        throw ("UI Automation takes control 101 for $($button.ProgrammaticName), not a Button, or 100 for " +
+            "$($list.ProgrammaticName), not a List or DataGrid.")
     }
-    [void](Wait-For 'the list' { (By-Id $AgainId).Current.IsEnabled -and (Count-Rows) -ge 2 })
+    [void](Wait-For 'the list' { (By-Id $AgainId).Current.IsEnabled -and @(Get-Rows).Count -ge 2 })
 }
 
 function Close-Window {
@@ -282,6 +262,16 @@ try {
     Wait-Row 'FastSetup' '已安裝 1.0.1'
     Wait-Row 'FastPdf' '可安裝 1.16.0'
 
+    # A second start ends by itself, and there is still one window.
+    $second = Start-Process -FilePath $Setup -PassThru
+    [void]$started.Add($second)
+    Assert ($second.WaitForExit(15000)) 'the second start has ended by itself'
+    Assert ($second.ExitCode -eq 0) "the second start ends with 0, not $($second.ExitCode)"
+    $ofClass = New-Object System.Windows.Automation.PropertyCondition($Element::ClassNameProperty, 'FastSetup')
+    $count = $Element::RootElement.FindAll($Children, $ofClass).Count
+    Assert ($count -eq 1) "one window of FastSetup, not $count"
+    Write-Host 'a second start left one window'
+
     # FastSetup is installed already, so a new program is not chosen by itself.
     Switch-Row 'FastPdf'
     [void](Wait-Button $MainId '安裝 1 項')
@@ -312,8 +302,37 @@ try {
     $blocker.Kill()
     Assert ($blocker.WaitForExit(10000)) 'the program that was run has ended'
 
-    # Removal needs a second press.
+    # F5 looks again, which shows when the release is put aside and back.
+    $signed = Get-ChildItem (Join-Path $Releases 'FastPdf-*.fastsig')
+    $signed | ForEach-Object { Rename-Item $_.FullName "$($_.Name).aside" }
+    Send-Keys '{F5}'
+    Wait-Row 'FastPdf' '已安裝 1.16.0'
+    $signed | ForEach-Object { Rename-Item "$($_.FullName).aside" $_.Name }
+    Send-Keys '{F5}'
+    Wait-Row 'FastPdf' '1.16.0 → 1.17.0'
+
+    # Space changes the box of the row that has the keyboard: the second row is FastPdf.
+    [void](Wait-Button $MainId '安裝 1 項')
+    (By-Id $ListId).SetFocus()
+    Send-Keys '{HOME}{DOWN}'
+    Send-Keys ' '
+    [void](Wait-For 'Space to take the tick away' { (By-Id $MainId).Current.Name -eq '安裝' })
+    Send-Keys ' '
+    [void](Wait-Button $MainId '安裝 1 項')
+
+    # Esc takes the question about a removal back.
     Select-Row 'FastPdf'
+    Press $RemoveId
+    Wait-Sentence '要移除 FastPdf 嗎？'
+    [void](Wait-Button $MainId '移除 FastPdf')
+    Send-Keys '{ESC}'
+    [void](Wait-For 'Esc to take the question back' {
+            -not (Window-Text).Contains('要移除 FastPdf 嗎？') -and (By-Id $MainId).Current.Name -ne '移除 FastPdf'
+        })
+    Start-Sleep -Milliseconds 500
+    Assert (Test-Path $pdf) "$pdf is still there after Esc"
+
+    # Removal needs a second press.
     Press $RemoveId
     Wait-Sentence '要移除 FastPdf 嗎？'
     [void](Wait-Button $MainId '移除 FastPdf')
@@ -329,11 +348,7 @@ try {
     Start-Window
     Save-Screenshot 'dark'
     Close-Window
-    if ($script:isBlind) {
-        Write-Host 'FAILED: UI Automation does not know the controls (see above); the rest was done with window messages.'
-        $code = 1
-    }
-    else { Write-Host ("the window did as expected, in {0:N0} s" -f $clock.Elapsed.TotalSeconds) }
+    Write-Host ("the window did as expected, in {0:N0} s" -f $clock.Elapsed.TotalSeconds)
 }
 catch {
     Write-Host "FAILED: $_"

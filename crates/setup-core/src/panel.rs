@@ -4,6 +4,10 @@ use crate::{Installed, Kind, Look, Offer, Product, Refusal, Version};
 
 /// The most lines of a report that are shown.
 const MOST_REPORT_LINES: usize = 8;
+/// The longest file name that is shown whole, and how much of the end of a longer one stays, because the end tells
+/// what kind of file it is.
+const LONGEST_NAME: usize = 60;
+const NAME_TAIL: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -170,15 +174,22 @@ impl Panel {
         self.folder.as_deref()
     }
 
-    /// Only the text to show; the caller keeps the path, and looks into it next.
-    pub fn set_folder(&mut self, folder: Option<String>) {
+    /// Whether the last look could read the folder, so that it is known to answer.
+    pub fn is_folder_read(&self) -> bool {
+        self.folder.is_some() && self.stage != Stage::Looking && self.unreadable.is_none()
+    }
+
+    /// Only the text to show; the caller keeps the path, and looks into it next. Says whether the folder was taken: not
+    /// while something is installed or removed.
+    pub fn set_folder(&mut self, folder: Option<String>) -> bool {
         if matches!(self.stage, Stage::Copying | Stage::Raised) {
-            return;
+            return false;
         }
         self.folder = folder.map(|folder| clean(&folder));
         self.stage = Stage::Looking;
         self.notice = None;
         self.show();
+        true
     }
 
     pub fn stage(&self) -> Stage {
@@ -236,7 +247,7 @@ impl Panel {
         }
         self.unreadable = look.trouble.as_ref().map(|error| clean(&format!("無法讀取資料夾：{error}")));
         self.unusable = look.unusable.first().map(|(name, why)| {
-            format!("{} 個發佈檔不能使用：{}，{}", look.unusable.len(), clean(name), clean(&why.to_string()))
+            format!("{} 個發佈檔不能使用：{}，{}", look.unusable.len(), file_name(name), clean(&why.to_string()))
         });
     }
 
@@ -291,12 +302,15 @@ impl Panel {
         let face =
             |words: &str, is_enabled| Face { words: words.to_owned(), is_enabled, is_shown: true, is_danger: false };
         match button {
-            Button::Folder => face("選擇資料夾…", is_idle),
+            // Also while looking: a remembered network folder that does not answer must not keep the user there.
+            Button::Folder => face("選擇資料夾…", is_idle || self.stage == Stage::Looking),
             Button::Again => face("重新整理", is_idle),
             Button::Remove => face("移除…", is_ready && self.selected_installed().is_some()),
             Button::Cancel => {
                 let is_shown = matches!(self.stage, Stage::Copying | Stage::AskingToRemove(_));
-                Face { is_shown, ..face("取消", is_shown && !self.is_stopping) }
+                // Once copying is to stop, there is nothing more to cancel. A later question can be taken back.
+                let is_spent = self.stage == Stage::Copying && self.is_stopping;
+                Face { is_shown, ..face("取消", is_shown && !is_spent) }
             }
             Button::Main => match (self.stage, self.chosen().len()) {
                 (Stage::AskingToRemove(product), _) => {
@@ -317,8 +331,10 @@ impl Panel {
         }
         let acts = match button {
             Button::Folder => {
-                self.stage = Stage::Ready;
-                self.notice = None;
+                // Nothing changes until a folder is chosen. A report that waits for the look to end stays.
+                if self.stage != Stage::Looking {
+                    self.notice = None;
+                }
                 vec![Act::ChooseFolder]
             }
             Button::Again => {
@@ -397,6 +413,7 @@ impl Panel {
             return;
         }
         self.stage = Stage::Ready;
+        self.is_stopping = false;
         self.notice = Some(Notice::Running(running));
         self.show();
     }
@@ -413,6 +430,8 @@ impl Panel {
     pub fn raising(&mut self) {
         if self.stage == Stage::Copying {
             self.stage = Stage::Raised;
+            // Cancelling came too late.
+            self.is_stopping = false;
             self.show();
         }
     }
@@ -426,11 +445,12 @@ impl Panel {
             let did = if self.is_removing { "移除" } else { "安裝" };
             (format!("已{did} {}。", names.join("、")), Tone::Good)
         } else {
-            let lines: Vec<String> = ended.text.lines().take(MOST_REPORT_LINES).map(clean).collect();
+            let lines: Vec<String> = ended.text.lines().take(MOST_REPORT_LINES).map(report_line).collect();
             (lines.join("\n"), Tone::Warning)
         };
         self.notice = Some(Notice::Said(text, tone));
         self.stage = Stage::Looking;
+        self.is_stopping = false;
         self.show();
         vec![Act::Look]
     }
@@ -569,21 +589,85 @@ fn about(product: Product) -> &'static str {
 }
 
 /// For names and texts from outside before they are shown: control characters, invisible ones and those that turn
-/// the direction of writing are replaced.
+/// the direction of writing are replaced, and a run of blanks becomes one space, so that nothing is pushed out of
+/// sight. The same characters count as invisible as in the search of FastHub.
 pub fn clean(text: &str) -> String {
-    let is_hidden = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{ad}'
-                    | '\u{61c}'
-                    | '\u{180e}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}'
-                    | '\u{feff}'
-                    | '\u{e0000}'..='\u{e007f}'
-            )
-    };
-    text.chars().map(|c| if is_hidden(c) { '\u{fffd}' } else { c }).collect()
+    let mut shown = String::new();
+    let mut before: Option<char> = None;
+    let mut is_after_blank = false;
+    for c in text.chars() {
+        // Emoji and variants of Chinese characters need the selector behind them. Anywhere else it is not seen.
+        let is_shaping =
+            is_selector(c) && before.is_some_and(|b| !is_selector(b) && !is_hidden(b) && !b.is_whitespace());
+        if is_hidden(c) || is_selector(c) && !is_shaping {
+            shown.push(char::REPLACEMENT_CHARACTER);
+            is_after_blank = false;
+        } else if c.is_whitespace() {
+            if !is_after_blank {
+                shown.push(' ');
+            }
+            is_after_blank = true;
+        } else {
+            shown.push(c);
+            is_after_blank = false;
+        }
+        before = Some(c);
+    }
+    shown
+}
+
+/// Chooses how the character in front of it looks.
+fn is_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Controls count, also the tab and the ends of lines: a name has none of them.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{70f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{16fe4}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e00ff}'
+                | '\u{e01f0}'..='\u{e0fff}'
+        )
+}
+
+/// A file name, cleaned, and with its middle left out when it is long.
+fn file_name(name: &str) -> String {
+    let shown = clean(name);
+    let length = shown.chars().count();
+    if length <= LONGEST_NAME {
+        return shown;
+    }
+    let front: String = shown.chars().take(LONGEST_NAME - NAME_TAIL - 1).collect();
+    let back: String = shown.chars().skip(length - NAME_TAIL).collect();
+    format!("{front}…{back}")
+}
+
+/// A line of the report, which FastSetup writes as the name, a wide blank, and the text. That blank stays.
+fn report_line(line: &str) -> String {
+    match line.split_once('\u{3000}') {
+        Some((name, text)) => format!("{}\u{3000}{}", clean(name), clean(text)),
+        None => clean(line),
+    }
 }

@@ -36,10 +36,15 @@ use windows::{
         System::{
             Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
             LibraryLoader::GetModuleHandleW,
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemServices::{SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS},
+            Variant::{VARIANT, VT_I4},
         },
         UI::{
-            Accessibility::{NotifyWinEvent, HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            Accessibility::{
+                CAccPropServices, IAccPropServices, LiveSetting_Property_GUID, NotifyWinEvent, Polite,
+                HCF_HIGHCONTRASTON, HIGHCONTRASTW,
+            },
             Controls::*,
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
             Input::KeyboardAndMouse::{
@@ -69,6 +74,12 @@ const WM_ROW_TOGGLE: u32 = WM_APP + 2;
 /// How long closing waits for the copies to be taken away.
 const STOPPING: Duration = Duration::from_secs(3);
 const MAY_NOT_CLOSE: &str = "正在安裝，完成前不能關閉。";
+/// Shown by Windows when the user signs out or shuts down while the raised part works.
+const BUSY: PCWSTR = w!("正在安裝或移除，請稍候。");
+/// Held by the one window of a session.
+const ONLY_WINDOW: &str = r"Local\FastSetup.Window";
+/// How long a second start waits for the window of the first to appear.
+const APPEARING: Duration = Duration::from_secs(2);
 
 /// The buttons, in the order in which Tab goes through them. The list comes after the first two.
 const BUTTONS: [Button; 6] =
@@ -291,8 +302,12 @@ fn start_install(app: &mut App, products: Vec<Product>) {
         if !in_use.is_empty() {
             return mail.tell(Letter::Blocked(in_use));
         }
-        // There is none only when nothing was ever offered, and then nothing can be chosen.
-        let Some(look) = look else { return };
+        // There is none only when nothing was ever offered, and then nothing can be chosen. Said all the same, so
+        // that the window never waits for an end that does not come.
+        let Some(look) = look else {
+            let text = "請先重新整理，再試一次。".to_owned();
+            return mail.tell(Letter::Ended(Ended { is_done: false, text }));
+        };
         let tell = |progress| match progress {
             user::Progress::Copying(product, number, count) => mail.tell(Letter::Copying(product, number, count)),
             user::Progress::Raising => mail.tell(Letter::Raising(is_in_front(mail.window))),
@@ -384,7 +399,9 @@ fn remember(folder: &Path) {
 }
 
 fn choose_folder(owner: HWND) {
-    let Some(current) = with(|app| app.folder.clone()) else { return };
+    let Some((current, is_read)) = with(|app| (app.folder.clone(), app.panel.is_folder_read())) else { return };
+    // To start the dialog in a folder of a computer that does not answer would freeze it, and the window with it.
+    let current = current.filter(|folder| is_read || !win::is_on_network(folder));
     // SAFETY: the texts live through the calls, and the one that Windows gives is freed once it was copied.
     let chosen = unsafe {
         (|| -> windows::core::Result<PathBuf> {
@@ -407,14 +424,14 @@ fn choose_folder(owner: HWND) {
         })()
     };
     match chosen {
-        Ok(folder) => {
+        Ok(folder) => update(|app| {
+            if !app.panel.set_folder(Some(folder.display().to_string())) {
+                return Vec::new();
+            }
             remember(&folder);
-            update(|app| {
-                app.panel.set_folder(Some(folder.display().to_string()));
-                app.folder = Some(folder);
-                vec![Act::Look]
-            });
-        }
+            app.folder = Some(folder);
+            vec![Act::Look]
+        }),
         // The user changed their mind.
         Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => {}
         Err(error) => note(&error),
@@ -476,11 +493,11 @@ fn render() {
         return;
     };
     let Some(ui) = ui() else { return };
-    let was_setting = IS_SETTING.replace(true);
     // Asked first: Windows takes the focus from a button that is disabled.
     // SAFETY: no conditions.
     let focused = unsafe { GetFocus() };
-    let before = SHOWN.with(|shown| shown.replace(Some(now)));
+    let Some(before) = SHOWN.with(|shown| Some(shown.try_borrow_mut().ok()?.replace(now))) else { return };
+    let was_setting = IS_SETTING.replace(true);
     shown(|now| apply(&ui, before.as_ref(), now));
     layout(&ui);
     keep_the_keyboard(&ui, focused, before.map(|before| before.stage));
@@ -528,20 +545,73 @@ fn apply(ui: &Ui, before: Option<&Shown>, now: &Shown) {
         // SAFETY: a window of this thread.
         _ = unsafe { ShowWindow(ui.progress, if is_busy { SW_SHOWNA } else { SW_HIDE }) };
     }
+    let is_raised = now.stage == Stage::Raised;
+    if is_raised != before.is_some_and(|before| before.stage == Stage::Raised) {
+        // SAFETY: a window of this thread, and a static text.
+        let asked = unsafe {
+            if is_raised {
+                ShutdownBlockReasonCreate(ui.window, BUSY)
+            } else {
+                ShutdownBlockReasonDestroy(ui.window)
+            }
+        };
+        if let Err(error) = asked {
+            note(&error);
+        }
+    }
 }
 
 /// Sets the sentence and tells screen readers that it changed.
 fn set_status(ui: &Ui, text: &str) {
     set_text(ui.status, &text.replace('\n', "\r\n"));
-    // SAFETY: a window of this thread.
-    unsafe { NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, ui.status, OBJID_CLIENT.0, CHILDID_SELF as i32) };
+    for event in [EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_LIVEREGIONCHANGED] {
+        // SAFETY: a window of this thread.
+        unsafe { NotifyWinEvent(event, ui.status, OBJID_CLIENT.0, CHILDID_SELF as i32) };
+    }
+}
+
+fn accessibility() -> windows::core::Result<IAccPropServices> {
+    // SAFETY: no conditions; COM is ready on the thread of the window.
+    unsafe { CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER) }
+}
+
+/// Makes the sentence a live region, which screen readers read out when it changes, without the keyboard going there.
+fn announce_changes(status: HWND) {
+    let mut polite = VARIANT::default();
+    // SAFETY: an empty value becomes a number, which owns nothing.
+    unsafe {
+        let value = &mut *polite.Anonymous.Anonymous;
+        value.vt = VT_I4;
+        value.Anonymous.lVal = Polite.0;
+    }
+    let (object, child) = (OBJID_CLIENT.0 as u32, CHILDID_SELF);
+    let set = accessibility().and_then(|services| {
+        // SAFETY: a window of this thread; the value lives through the call.
+        unsafe { services.SetHwndProp(status, object, child, LiveSetting_Property_GUID, &polite) }
+    });
+    // Without it the window works as well.
+    if let Err(error) = set {
+        note(&error);
+    }
+}
+
+/// Takes back what `announce_changes` said about the control, before it is gone.
+fn forget_changes(status: HWND) {
+    let cleared = accessibility().and_then(|services| {
+        let (object, child) = (OBJID_CLIENT.0 as u32, CHILDID_SELF);
+        // SAFETY: a window of this thread.
+        unsafe { services.ClearHwndProps(status, object, child, &[LiveSetting_Property_GUID]) }
+    });
+    if let Err(error) = cleared {
+        note(&error);
+    }
 }
 
 /// A sentence of the window itself, until the panel says something new.
 fn say(words: &str) {
     let Some(ui) = ui() else { return };
     SHOWN.with(|shown| {
-        if let Some(shown) = shown.borrow_mut().as_mut() {
+        if let Some(shown) = shown.try_borrow_mut().ok().as_mut().and_then(|shown| shown.as_mut()) {
             (shown.status, shown.tone) = (words.to_owned(), Tone::Warning);
         }
     });
@@ -745,7 +815,7 @@ fn restyle(ui: &Ui) {
     let new = Style::new(dpi, colors);
     let fonts = [(ui.head, new.large), (ui.path, new.text), (ui.status, new.text), (ui.list, new.text)];
     // The old fonts go only after the controls have the new ones.
-    let _old = STYLE.with(|style| style.replace(Some(new)));
+    let Some(_old) = STYLE.with(|style| Some(style.try_borrow_mut().ok()?.replace(new))) else { return };
     for (window, font) in fonts.into_iter() {
         send(window, WM_SETFONT, font.0 as usize, 0);
     }
@@ -829,16 +899,31 @@ fn row_at(list: HWND, lparam: LPARAM) -> i32 {
     send(list, LVM_HITTEST, 0, &raw mut about as isize) as i32
 }
 
-/// A click or Space on a row: it is selected, and its box changes.
-fn choose_row(row: usize) {
+fn select_row(row: usize) {
     update(|app| {
         app.panel.select(Some(row));
         Vec::new()
     });
+}
+
+/// The row is selected, and its box changes.
+fn choose_row(row: usize) {
+    select_row(row);
     update(|app| {
         app.panel.toggle(row);
         Vec::new()
     });
+}
+
+/// Whether a click is left of where the name of the row begins, that is, on its box.
+fn is_on_box(list: HWND, row: usize, lparam: LPARAM) -> bool {
+    // Its `left` says which part of the row is asked for: 0, all of it.
+    let mut area = RECT::default();
+    if send(list, LVM_GETITEMRECT, row, &raw mut area as isize) == 0 {
+        return false;
+    }
+    let x = i32::from(lparam.0 as u16 as i16);
+    style(|style| x < area.left + style.name_start()) == Some(true)
 }
 
 /// Mouse and Space go to the panel and not to the list, so that each reaches it once and the panel stays the truth.
@@ -849,7 +934,12 @@ unsafe extern "system" fn list_procedure(window: HWND, message: u32, wparam: WPA
             // SAFETY: a window of this thread.
             _ = unsafe { SetFocus(Some(window)) };
             if let Ok(row) = usize::try_from(row_at(window, lparam)) {
-                choose_row(row);
+                // A click selects. The box changes by a click on it, or by a double click anywhere on the row.
+                if message == WM_LBUTTONDBLCLK || is_on_box(window, row, lparam) {
+                    choose_row(row);
+                } else {
+                    select_row(row);
+                }
             }
             return LRESULT(0);
         }
@@ -1188,6 +1278,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             close();
             return LRESULT(0);
         }
+        // The raised part is not to be cut off: Windows asks the user, and shows the reason that was given.
+        WM_QUERYENDSESSION if shown(|shown| shown.stage) == Some(Stage::Raised) => return LRESULT(0),
         // Windows ends the program right after this.
         WM_ENDSESSION if wparam.0 != 0 => {
             if with(|app| app.panel.stage()) == Some(Stage::Copying) && with(stop_copying) == Some(true) {
@@ -1196,6 +1288,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             fast_log::end();
         }
         WM_DESTROY => {
+            if let Some(ui) = ui() {
+                forget_changes(ui.status);
+            }
             // SAFETY: no pointers.
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
@@ -1255,20 +1350,27 @@ fn make_window(module: HINSTANCE) -> windows::core::Result<HWND> {
     }
 }
 
-/// Brings the window of a FastSetup that runs already to the front. False when there is none to be seen.
-fn show_the_other() -> bool {
-    // SAFETY: a static text, and calls that take a window that may be gone.
-    unsafe {
-        let Ok(other) = FindWindowW(CLASS, PCWSTR::null()) else { return false };
-        if !IsWindowVisible(other).as_bool() {
-            return false;
+/// Brings the window of the FastSetup that runs already to the front, or the dialog that it has open. That one may
+/// still be starting, so its window is waited for a while.
+fn show_the_other() {
+    let until = Instant::now() + APPEARING;
+    loop {
+        // SAFETY: a static text, and calls that take a window that may be gone.
+        unsafe {
+            let found = FindWindowW(CLASS, PCWSTR::null()).ok().filter(|&other| IsWindowVisible(other).as_bool());
+            if let Some(other) = found {
+                if IsIconic(other).as_bool() {
+                    _ = ShowWindow(other, SW_RESTORE);
+                }
+                _ = SetForegroundWindow(GetLastActivePopup(other));
+                return;
+            }
         }
-        if IsIconic(other).as_bool() {
-            _ = ShowWindow(other, SW_RESTORE);
+        if Instant::now() >= until {
+            return;
         }
-        _ = SetForegroundWindow(other);
+        thread::sleep(Duration::from_millis(50));
     }
-    true
 }
 
 /// Keys that work wherever the keyboard is. True when the message needs nothing else.
@@ -1313,13 +1415,18 @@ pub fn run() -> io::Result<u32> {
         tell_and_end(user::RAISED_BY_UAC);
         return Ok(1);
     }
-    if show_the_other() {
+    // Made before the window, so that of two starts at once only one goes on.
+    let only = win::claim(ONLY_WINDOW);
+    if matches!(only, Ok(None)) {
+        show_the_other();
         return Ok(0);
     }
     if let Some(folder) = user::own_folder() {
         fast_log::start(&folder, env!("CARGO_PKG_VERSION"));
         fast_log::catch_crashes();
     }
+    // Held until the end. That it cannot be made is no reason to have no window.
+    let _only = only.inspect_err(|error| fast_log::error("Window", error));
     let result = run_window();
     if let Err(error) = &result {
         note(error);
@@ -1337,6 +1444,7 @@ fn run_window() -> windows::core::Result<()> {
     let module: HINSTANCE = unsafe { GetModuleHandleW(None) }?.into();
     let window = make_window(module)?;
     let ui = make_controls(window, module)?;
+    announce_changes(ui.status);
     let (box_, letters) = mpsc::channel();
     let folder = user::own_folder().and_then(|own| user::remembered(&own)).or_else(user::first_folder);
     let mut panel = Panel::new(programs.display().to_string());
@@ -1352,7 +1460,11 @@ fn run_window() -> windows::core::Result<()> {
         mail: Mail { box_, window: window.0 as isize },
         letters,
     };
-    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    APP.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(app);
+        }
+    });
     UI.set(Some(ui));
     restyle(&ui);
     center(window);
@@ -1376,6 +1488,7 @@ fn run_window() -> windows::core::Result<()> {
         }
     }
     UI.set(None);
-    APP.with(|slot| slot.borrow_mut().take());
+    // Dropped after the borrow has ended.
+    let _app = APP.with(|slot| slot.try_borrow_mut().ok()?.take());
     Ok(())
 }

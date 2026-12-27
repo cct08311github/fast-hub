@@ -7,13 +7,16 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     ptr::{null, null_mut},
 };
 
 use fastsetup_core::{Place, Product};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    Foundation::{
+        CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    },
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenElevationType,
@@ -33,7 +36,7 @@ use windows_sys::Win32::{
         Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
         SystemServices::{PROCESS_MITIGATION_CHILD_PROCESS_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY},
         Threading::{
-            GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
+            CreateMutexW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
             ProcessChildProcessPolicy, ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW,
             SetProcessMitigationPolicy, WaitForSingleObject, INFINITE, PROCESS_MITIGATION_POLICY, PROCESS_NAME_WIN32,
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -49,6 +52,7 @@ use windows_sys::Win32::{
 };
 
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
@@ -67,6 +71,41 @@ fn check(result: i32) -> io::Result<()> {
 pub fn only_system_libraries() -> io::Result<()> {
     // SAFETY: no conditions.
     check(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) })
+}
+
+/// Claims a name for this session by a named mutex, which is held as long as what is returned. Nothing when another
+/// process has it.
+pub fn claim(name: &str) -> io::Result<Option<OwnedHandle>> {
+    let name = wide(name);
+    // SAFETY: the name ends with zero; no security attributes, so it is not handed on to other programs.
+    let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    // SAFETY: asked right after the call that sets it.
+    let error = unsafe { GetLastError() };
+    if handle.is_null() {
+        // It is there, but belongs to a process with more rights.
+        return match error {
+            ERROR_ACCESS_DENIED => Ok(None),
+            _ => Err(io::Error::from_raw_os_error(error as i32)),
+        };
+    }
+    // SAFETY: a new handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    Ok((error != ERROR_ALREADY_EXISTS).then_some(handle))
+}
+
+/// Whether the folder lies on another computer: a share, or a drive letter that stands for one. That computer is not
+/// asked, so this answers also when it does not.
+pub fn is_on_network(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = wide(format!(r"{}:\", char::from(letter)));
+            // SAFETY: the text ends with zero.
+            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
 }
 
 /// Whether the user wants programs to be dark.
@@ -404,6 +443,23 @@ mod tests {
         assert!(is_in(&program, program.parent().unwrap()));
         let own = program_of(std::process::id()).unwrap();
         assert!(is_in(&own, program.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_name_is_claimed_once() {
+        let name = format!(r"Local\FastSetup.Test.{}", std::process::id());
+        let first = claim(&name).unwrap();
+        assert!(first.is_some() && claim(&name).unwrap().is_none());
+        drop(first);
+        assert!(claim(&name).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_share_is_on_the_network() {
+        assert!(is_on_network(Path::new(r"\\server\share\releases")));
+        assert!(is_on_network(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_on_network(&std::env::current_exe().unwrap()));
+        assert!(!is_on_network(Path::new("releases")));
     }
 
     #[test]

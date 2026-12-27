@@ -246,7 +246,7 @@ fn escape_and_closing_in_every_stage() {
     let mut panel = Panel::new("root".to_owned());
     assert_eq!(panel.stage(), Stage::Looking);
     assert!(panel.may_close() && panel.escape() == [Act::Close]);
-    for button in [Button::Folder, Button::Again, Button::Remove, Button::Main] {
+    for button in [Button::Again, Button::Remove, Button::Main] {
         assert!(!panel.face(button).is_enabled, "{button:?}");
     }
     panel.looked(&mixed(), &[]);
@@ -407,9 +407,129 @@ fn nothing_invisible_is_shown() {
         '\u{e0000}',
         '\u{e0041}',
         '\u{e007f}',
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{ffa0}',
+        '\u{fff9}',
+        '\u{fffb}',
     ];
     for character in bad {
         assert_eq!(clean(&format!("a{character}b")), "a\u{fffd}b", "{character:?}");
     }
-    assert_eq!(clean("安裝 FastPdf　1.0"), "安裝 FastPdf　1.0");
+    assert_eq!(clean("安裝 FastPdf　1.0"), "安裝 FastPdf 1.0");
+}
+
+#[test]
+fn a_run_of_blanks_is_one_space() {
+    assert_eq!(clean("a.pdf \u{3000}\u{a0}\u{2003}   .exe"), "a.pdf .exe");
+    assert_eq!(clean(" a "), " a ");
+}
+
+#[test]
+fn a_selector_is_seen_only_behind_what_it_shapes() {
+    for selector in ['\u{fe00}', '\u{fe0f}', '\u{e0100}', '\u{e01ef}'] {
+        assert_eq!(clean(&format!("葛{selector}")), format!("葛{selector}"), "{selector:?}");
+        for before in ["", " ", "\u{200b}", "葛\u{fe00}"] {
+            let shown = clean(&format!("{before}{selector}"));
+            assert_eq!(shown.chars().last(), Some('\u{fffd}'), "{before:?} {selector:?}");
+        }
+    }
+}
+
+#[test]
+fn a_long_file_name_loses_its_middle() {
+    let said = |name: &str| {
+        let mut look = mixed();
+        look.unusable = vec![(name.to_owned(), Refusal::Signature)];
+        ready(&look, &[]).status().0.to_owned()
+    };
+    let whole = format!("{}.fastsig", "a".repeat(52));
+    assert!(said(&whole).contains(&format!("：{whole}，")), "60 characters stay");
+    let long = format!("{}{}.exe.fastsig", "名".repeat(100), "z".repeat(10));
+    let cut = format!("{}…{}.exe.fastsig", "名".repeat(39), "z".repeat(8));
+    assert!(said(&long).contains(&format!("：{cut}，")), "{}", said(&long));
+}
+
+#[test]
+fn a_report_line_keeps_its_length_and_the_blank_after_the_name() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.press(Button::Main);
+    let why = "長".repeat(100);
+    panel.ended(Ended { is_done: false, text: format!("FastPdf　{why}  \u{3000}完\u{2800}\n沒有   回報\n") });
+    panel.looked(&mixed(), &[]);
+    assert_eq!(panel.status().0, format!("FastPdf　{why} 完\u{fffd}\n沒有 回報"));
+}
+
+#[test]
+fn a_folder_can_be_chosen_while_looking() {
+    let mut panel = Panel::new("root".to_owned());
+    assert!(panel.set_folder(Some(r"\\server\releases".to_owned())));
+    assert!(!panel.is_folder_read());
+    assert!(panel.face(Button::Folder).is_enabled);
+    assert_eq!(panel.press(Button::Folder), [Act::ChooseFolder]);
+    assert_eq!(panel.stage(), Stage::Looking);
+    assert!(panel.may_close() && panel.face(Button::Close).is_enabled);
+    assert!(panel.set_folder(Some(r"D:\releases".to_owned())));
+    assert_eq!(panel.stage(), Stage::Looking);
+    panel.looked(&first(), &[]);
+    assert!(panel.is_folder_read());
+
+    panel.press(Button::Again);
+    assert!(!panel.is_folder_read());
+    let mut troubled = first();
+    troubled.trouble = Some(io::Error::other("gone"));
+    panel.looked(&troubled, &[]);
+    assert!(!panel.is_folder_read());
+}
+
+#[test]
+fn a_report_stays_when_the_folder_is_asked_for_and_not_chosen() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.press(Button::Main);
+    panel.ended(Ended { is_done: false, text: "沒有回報".to_owned() });
+    assert_eq!(panel.press(Button::Folder), [Act::ChooseFolder]);
+    panel.looked(&mixed(), &[]);
+    assert_eq!(panel.status().0, "沒有回報");
+}
+
+#[test]
+fn no_folder_is_taken_while_installing() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.press(Button::Main);
+    assert!(!panel.set_folder(Some(r"E:\other".to_owned())));
+    panel.raising();
+    assert!(!panel.set_folder(None));
+    assert_eq!(panel.folder(), Some(r"D:\releases"));
+}
+
+#[test]
+fn a_question_after_a_cancelled_copy_can_be_taken_back() {
+    // Cancelled in time, cancelled too late, and blocked by a running program after it was cancelled.
+    for way in ["in time", "too late", "blocked"] {
+        let mut panel = ready(&mixed(), &[]);
+        panel.press(Button::Main);
+        assert_eq!(panel.press(Button::Cancel), [Act::StopCopying]);
+        assert!(!panel.face(Button::Cancel).is_enabled);
+        match way {
+            "blocked" => panel.blocked(vec![PDF]),
+            _ => {
+                if way == "too late" {
+                    panel.raising();
+                }
+                panel.ended(Ended { is_done: false, text: "已取消。".to_owned() });
+                panel.looked(&mixed(), &[]);
+            }
+        }
+        panel.select(Some(row(&panel, PDF)));
+        for is_escape in [true, false] {
+            panel.press(Button::Remove);
+            assert!(panel.face(Button::Cancel).is_enabled, "{way}");
+            let acts = if is_escape { panel.escape() } else { panel.press(Button::Cancel) };
+            assert!(acts.is_empty(), "{way}");
+            assert_eq!(panel.stage(), Stage::Ready, "{way}");
+        }
+    }
 }
