@@ -12,7 +12,7 @@ use std::{
 use fastsetup_core::{Kind, Look, Place, Product, Refusal, MOST_ARCHIVE_BYTES};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
 
-use crate::{keys, raised, win};
+use crate::{keys, raised, tidy, win};
 
 /// Said when the user was raised through UAC: an administrator would make the copies in a folder that the user
 /// controls.
@@ -39,7 +39,7 @@ impl From<io::Error> for Noted {
 }
 
 #[track_caller]
-fn note_error(error: &io::Error) {
+pub fn note_error(error: &io::Error) {
     // What FastSetup says in its own words, such as that nobody agreed to raise it, is no error of the program.
     if error.kind() != io::ErrorKind::Other {
         fast_log::error("Setup", error);
@@ -233,7 +233,24 @@ fn copy_until(mut from: impl Read, to: &mut impl Write, most: u64, stop: &Atomic
 }
 
 pub fn remove(products: &[Product], owner: isize) -> Result<Ended> {
-    raise(raised::REMOVE, products, owner)
+    let ended = raise(raised::REMOVE, products, owner)?;
+    // What belongs to the user is cleared here, and never with more rights than theirs: not raised through UAC.
+    if products.contains(&Product::FastHub) && matches!(win::is_raised_by_uac(), Ok(false)) {
+        match win::programs_folder() {
+            Ok(folder) => clear_after_hub(&Place::new(folder)),
+            // Noted only: it changes nothing about the removal.
+            Err(error) => note_error(&error),
+        }
+    }
+    Ok(ended)
+}
+
+/// Only when the program is really gone, whatever the report says.
+fn clear_after_hub(place: &Place) {
+    let program = place.program(Product::FastHub).join("FastHub.exe");
+    if fs::symlink_metadata(program).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        tidy::after_removal(place);
+    }
 }
 
 /// Starts the raised part and takes what it reports.

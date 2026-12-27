@@ -54,6 +54,7 @@ fn a_damaged_file_stops_recording_until_the_user_says_so() {
     assert_eq!(fs::read(folder.join("settings.damaged-1")).unwrap(), b"{ broken");
     // The next start reads what was written in its place.
     assert!(!records(&read(&folder)));
+    assert!(!read(&folder).settings.start_menu, "nor is an entry made in the start menu");
 
     let today = Time { year: 2026, month: 3, day: 5, hour: 9, minute: 30 };
     let mut hub = Hub::new(read(&folder).settings, None, today, |time| time);

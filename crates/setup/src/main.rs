@@ -13,6 +13,8 @@ mod draw;
 #[cfg(windows)]
 mod raised;
 #[cfg(windows)]
+mod tidy;
+#[cfg(windows)]
 mod user;
 #[cfg(windows)]
 mod win;

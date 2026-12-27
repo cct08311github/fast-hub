@@ -31,12 +31,17 @@ use crate::store::{self, Loaded};
 
 /// `%LOCALAPPDATA%\FastHub`, asked of Windows and not of the environment.
 pub fn folder() -> Option<PathBuf> {
+    Some(known_folder(&FOLDERID_LocalAppData)?.join(Program::FastHub.name()))
+}
+
+/// Where Windows says one of its folders is.
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     // SAFETY: the text ends with zero and is freed once it was copied.
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).ok()?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let text = path.to_string().ok();
         CoTaskMemFree(Some(path.0.cast()));
-        Some(PathBuf::from(text?).join(Program::FastHub.name()))
+        Some(PathBuf::from(text?))
     }
 }
 

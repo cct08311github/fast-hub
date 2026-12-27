@@ -335,6 +335,11 @@ fn settings_are_read_whole_or_not_at_all() {
     let text = settings.to_text();
     assert_eq!(Settings::from_text(&text), Some(settings));
     assert_eq!(Settings::from_text(&Settings::default().to_text()), Some(Settings::default()));
+    // A file from before there was the entry in the start menu.
+    let older: String = text.lines().filter(|line| !line.contains("start_menu")).collect();
+    assert!(Settings::from_text(&older).is_some_and(|read| read.start_menu));
+    let without = Settings { start_menu: false, ..Settings::default() };
+    assert_eq!(Settings::from_text(&without.to_text()), Some(without));
     for (good, bad) in [
         ("Ctrl+Alt+C", "Ctrl+C"),
         ("Bank.exe", "Bank"),
@@ -343,6 +348,7 @@ fn settings_are_read_whole_or_not_at_all() {
         ("FastPdf.exe", "FastPdf.bat"),
         (r"D:\\", r"\\\\server\\share\\"),
         ("false", "0"),
+        ("\"start_menu\": true", "\"start_menu\": 1"),
         ("never_from", "never"),
         ("{", "["),
     ] {

@@ -102,6 +102,8 @@ pub enum Act {
     /// Take or let go of the keys for all programs, as `hotkeys` says.
     Hotkeys,
     Autostart(bool),
+    /// Put the entry into the start menu, or take it away. To be answered with `start_menu_is`.
+    StartMenu(bool),
     /// Let the user show where this tool is.
     Locate(Program),
     /// Ask FastSetup what there is to update. To be answered with `set_updates`.
@@ -173,6 +175,7 @@ pub enum Setting {
     Never(String),
     AddNever,
     Autostart,
+    StartMenu,
     Tool(Program),
 }
 
@@ -341,6 +344,8 @@ pub struct Hub {
     /// FastSetup is being started, from the page with this number.
     opening_setup: Option<u64>,
     is_autostart: bool,
+    /// Whether the start menu holds the entry. None while that is being looked at or changed.
+    start_menu: Option<bool>,
     /// Keys that another program already has.
     refused: Vec<Slot>,
     pub rows: Rows,
@@ -387,6 +392,7 @@ impl Hub {
             updates: Updates::Unknown,
             opening_setup: None,
             is_autostart: false,
+            start_menu: None,
             refused: Vec::new(),
             rows: Rows::default(),
             list: List::new(""),
@@ -1195,6 +1201,12 @@ impl Hub {
             }
             Setting::Records => self.set_records(!self.settings.records),
             Setting::Autostart => vec![Act::Autostart(!self.is_autostart)],
+            Setting::StartMenu => {
+                // Not while it is unknown what a press would change.
+                let Some(is_on) = self.start_menu.take() else { return Vec::new() };
+                self.refresh();
+                vec![Act::StartMenu(!is_on)]
+            }
             Setting::AddNever => {
                 self.is_adding = true;
                 self.text.clear();
@@ -1233,6 +1245,22 @@ impl Hub {
             self.close_if_open()
         } else {
             Vec::new()
+        }
+    }
+
+    /// What the start menu holds now; `is_there` is None when that could not be told or done. `asked` is what the user
+    /// wanted, and None for the look at the start, which says nothing.
+    pub fn start_menu_is(&mut self, asked: Option<bool>, is_there: Option<bool>, now: Millis) -> Vec<Act> {
+        self.now = now;
+        self.start_menu = Some(is_there.unwrap_or(false));
+        self.refresh();
+        match asked {
+            Some(is_on) if is_there != Some(is_on) => self.say("Windows 不允許變更這項設定"),
+            Some(is_on) if self.settings.start_menu != is_on => {
+                self.settings.start_menu = is_on;
+                vec![Act::Save]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1506,6 +1534,8 @@ impl Hub {
         rows.heading("一般");
         let row = Row::new("登入 Windows 時啟動").trailing(on_or_off(self.is_autostart));
         add(&mut rows, Setting::Autostart, row);
+        let row = Row::new("顯示在開始功能表").trailing(self.start_menu.map_or("處理中", on_or_off));
+        add(&mut rows, Setting::StartMenu, row);
         rows.heading("工具的位置");
         for tool in TOOLS {
             let row = Row::new(tool.name()).middle();

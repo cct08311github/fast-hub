@@ -39,7 +39,8 @@ pub fn read_settings(
             problems.push(io::ErrorKind::InvalidData.into());
             match set_aside(&file) {
                 Ok(()) => {
-                    let off = Settings { records: false, ..Settings::default() };
+                    // Whether the user had switched off the entry in the start menu is not known either, so none is made.
+                    let off = Settings { records: false, start_menu: false, ..Settings::default() };
                     problems.extend(write(&file, off.to_text().as_bytes()).err());
                     (true, true)
                 }

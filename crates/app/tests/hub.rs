@@ -1012,3 +1012,74 @@ fn updates_that_come_elsewhere_are_kept_out_of_the_way() {
     assert!(!hub.rows.entries().any(|entry| matches!(entry, Entry::Setting(_))));
     assert_eq!(errand(&hub.press(Press::Enter, 1601)).tool, Program::FastFiles);
 }
+
+const START_MENU: Entry = Entry::Setting(Setting::StartMenu);
+
+/// The settings with the row for the start menu chosen, after the look at the start found `is_there`.
+fn start_menu(is_there: bool) -> Hub {
+    let mut hub = hub();
+    assert_eq!(hub.start_menu_is(None, Some(is_there), 0), []);
+    hub.open(Mode::Settings, 0, TODAY);
+    go_to(&mut hub, |entry| *entry == START_MENU);
+    hub
+}
+
+#[test]
+fn nothing_is_changed_while_the_start_menu_is_looked_at() {
+    let (mut hub, _) = settings();
+    let at = hub.rows.entries().position(|entry| *entry == Entry::Setting(Setting::Autostart)).unwrap();
+    assert_eq!(hub.rows.entries().nth(at + 1), Some(&START_MENU));
+    assert_eq!(row_of(&hub, &START_MENU).text, "顯示在開始功能表");
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "處理中");
+    go_to(&mut hub, |entry| *entry == START_MENU);
+    assert_eq!(hub.press(Press::Enter, 1), []);
+}
+
+#[test]
+fn a_change_of_the_start_menu_is_saved_once() {
+    let mut hub = start_menu(true);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "開");
+    assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(false)]);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "處理中");
+    assert_eq!(hub.press(Press::Enter, 2), [], "an impatient second Enter does nothing");
+    assert_eq!(hub.start_menu_is(Some(false), Some(false), 3), [Act::Save]);
+    assert!(!hub.settings().start_menu);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "關");
+
+    assert_eq!(hub.press(Press::Enter, 4), [Act::StartMenu(true)]);
+    assert_eq!(hub.start_menu_is(Some(true), Some(true), 5), [Act::Save]);
+    assert!(hub.settings().start_menu);
+    // As it is wished already, such as after making the entry that had gone.
+    assert_eq!(hub.press(Press::Enter, 6), [Act::StartMenu(false)]);
+    assert_eq!(hub.start_menu_is(Some(true), Some(true), 7), []);
+}
+
+#[test]
+fn a_start_menu_that_cannot_be_changed_is_told() {
+    for is_there in [None, Some(true)] {
+        let mut hub = start_menu(true);
+        assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(false)]);
+        assert_eq!(hub.start_menu_is(Some(false), is_there, 2), []);
+        assert_eq!(hub.notice(), Some("Windows 不允許變更這項設定"));
+        assert!(hub.settings().start_menu);
+        assert_eq!(row_of(&hub, &START_MENU).trailing, if is_there == Some(true) { "開" } else { "關" });
+    }
+    let mut hub = start_menu(false);
+    assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(true)]);
+    hub.closed();
+    let words = "Windows 不允許變更這項設定".into();
+    assert_eq!(hub.start_menu_is(Some(true), None, 2), [Act::Tell(words)]);
+}
+
+#[test]
+fn the_look_at_the_start_menu_says_and_saves_nothing() {
+    for is_there in [None, Some(false), Some(true)] {
+        let mut hub = open(Mode::Settings);
+        assert_eq!(hub.start_menu_is(None, is_there, 1), []);
+        assert_eq!(hub.notice(), None);
+        assert!(hub.settings().start_menu);
+        assert_eq!(row_of(&hub, &START_MENU).trailing, if is_there == Some(true) { "開" } else { "關" });
+        hub.closed();
+        assert_eq!(hub.start_menu_is(None, is_there, 2), []);
+    }
+}

@@ -18,6 +18,7 @@ use windows::{
     Win32::{
         Foundation::{HGLOBAL, HWND, LPARAM, RECT, WPARAM},
         System::{
+            Com::CoTaskMemFree,
             DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
             Memory::{GlobalLock, GlobalSize, GlobalUnlock},
         },
@@ -25,8 +26,9 @@ use windows::{
             Input::KeyboardAndMouse::{
                 SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
                 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE,
-                VK_F1, VK_F2, VK_F3, VK_MENU, VK_RETURN, VK_SPACE,
+                VK_F1, VK_F2, VK_F3, VK_MENU, VK_NEXT, VK_RETURN, VK_SPACE, VK_UP,
             },
+            Shell::{FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
             WindowsAndMessaging::{
                 FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsWindowVisible,
                 SendMessageW, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, WM_GETTEXT, WM_SETTEXT,
@@ -176,6 +178,18 @@ fn lay_out() -> Folder {
     folder
 }
 
+/// Where the entry of FastHub in the start menu goes.
+fn entry_in_start_menu() -> PathBuf {
+    // SAFETY: the text ends with zero and is freed once it was copied.
+    let programs = unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).unwrap();
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        PathBuf::from(text.unwrap())
+    };
+    programs.join("FastHub.lnk")
+}
+
 /// The picture on the clipboard, as another program gets it.
 fn copied_picture() -> Option<Image> {
     // SAFETY: the clipboard is closed again, and the memory is locked while it is read and as long as is said.
@@ -202,6 +216,8 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[test]
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
+    let link = entry_in_start_menu();
+    assert!(!link.exists(), "{} is there already", link.display());
     let folder = lay_out();
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
@@ -343,6 +359,25 @@ fn like_a_user() {
     assert!(!note("opened.txt").exists());
     press(&[VK_RETURN]);
     soon("FastSetup is opened", || note("opened.txt").exists());
+    soon("the window closes", || is_gone(HUB));
+
+    // A program that was not installed makes no entry in the start menu by itself, but does when it is switched on.
+    assert!(!link.exists());
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"update".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    sleep(Duration::from_millis(500));
+    // To the last row, and from there up past the six tools.
+    (0..5).for_each(|_| press(&[VK_NEXT]));
+    (0..6).for_each(|_| press(&[VK_UP]));
+    press(&[VK_RETURN]);
+    soon("the entry is made", || link.exists());
+    // Until FastHub has heard that it was, another press does nothing.
+    sleep(Duration::from_millis(500));
+    press(&[VK_RETURN]);
+    soon("the entry is gone", || !link.exists());
+    press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
 
     // Starting it again only shows the one that runs.

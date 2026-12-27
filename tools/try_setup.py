@@ -330,6 +330,34 @@ assert sorted(rule.split("|")[0] for rule in about["rules"]) == ["BUILTIN\\Admin
 expect(0, "remove", "FastPdf", says="已移除")
 assert not PDF.exists() and not (programs / "_incoming").exists()
 expect(1, "remove", "FastSetup")
+
+# With FastHub go the shortcut in the start menu and the start at sign-in of the user who removes it, but only those
+# that lead to the installed program.
+RUN_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+link = pathlib.Path(powershell("[Environment]::GetFolderPath('Programs')")) / "FastHub.lnk"
+
+
+def left():
+    """Whether the shortcut is there, and what starts at sign-in."""
+    return link.exists(), powershell(f"(Get-Item '{RUN_KEY}').GetValue('FastHub')")
+
+
+assert left() == (False, ""), f"there is a FastHub of this user already: {left()}"
+release("FastHub", "1.0.0", {"FastHub.exe": "hub"})
+installed = programs / "FastHub" / "FastHub.exe"
+for target, stays in ((installed, False), (pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe"), True)):
+    expect(0, "install", releases, "FastHub", says="已安裝")
+    powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{target}'; "
+               f"$s.Save(); $q = [char]34; "
+               f"Set-ItemProperty -Path '{RUN_KEY}' -Name FastHub -Value ($q + '{target}' + $q + ' --background')")
+    before = left()
+    assert before == (True, f'"{target}" --background'), before
+    expect(0, "remove", "FastHub", says="已移除")
+    assert not installed.exists()
+    assert left() == (before if stays else (False, "")), left()
+link.unlink()
+powershell(f"Remove-ItemProperty -Path '{RUN_KEY}' -Name FastHub")
+
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")
 

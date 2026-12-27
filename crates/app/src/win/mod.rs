@@ -2,6 +2,7 @@
 mod draw;
 mod files;
 mod overlay;
+mod shortcut;
 mod tools;
 mod tray;
 
@@ -56,7 +57,7 @@ use windows::{
             },
         },
         System::{
-            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
             LibraryLoader::GetModuleHandleW,
             RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
         },
@@ -111,6 +112,11 @@ pub enum Letter {
     News(News),
     Clipboard(clipboard::Event),
     Show,
+    /// What the start menu holds now, see `Hub::start_menu_is`.
+    StartMenu {
+        asked: Option<bool>,
+        is_there: Option<bool>,
+    },
 }
 
 impl From<News> for Letter {
@@ -483,6 +489,7 @@ impl App {
                     }
                 }
             }
+            Act::StartMenu(is_on) => start_menu(self.mail.clone(), Some(is_on), false),
             Act::Locate(tool) => self.later.push(Later::Locate(tool)),
             Act::LookForUpdates => self.tools.look_for_updates(),
             Act::OpenSetup => self.tools.open_setup(),
@@ -612,6 +619,9 @@ impl App {
                     self.focus();
                 }
                 Letter::Show => acts.extend(self.show(Mode::Search)),
+                Letter::StartMenu { asked, is_there } => {
+                    acts.extend(self.hub.start_menu_is(asked, is_there, now()));
+                }
             }
         }
         acts
@@ -994,6 +1004,8 @@ pub fn run(is_hidden: bool) -> Result<()> {
         if loaded.are_lost {
             app.hub.settings_are_lost();
         }
+        // Not made anew when it is not known whether the user wanted it.
+        start_menu(app.mail.clone(), None, app.hub.settings().start_menu && !loaded.are_lost);
         app.follow_settings(false)
     });
     update(App::watch_session);
@@ -1020,6 +1032,29 @@ pub fn run(is_hidden: bool) -> Result<()> {
     drop(server);
     APP.with(|slot| slot.borrow_mut().take());
     Ok(())
+}
+
+/// Changes the entry in the start menu as the user `asked`, or only looks what is there. With `may_make`, the installed
+/// program puts it there at its start. On a thread of its own, which is never waited for: the start menu may lie on a
+/// server that does not answer.
+fn start_menu(mail: Mail, asked: Option<bool>, may_make: bool) {
+    std::thread::spawn(move || {
+        // SAFETY: nothing is passed but the kind of the apartment.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let result = std::env::current_exe().and_then(|program| {
+            let wish = asked.or((may_make && shortcut::is_installed(&program)).then_some(true));
+            if let Some(is_on) = wish {
+                shortcut::set(&program, is_on)?;
+            }
+            Ok(shortcut::is_ours(&program))
+        });
+        let is_there = result.map_err(|error| fast_log::error("StartMenu", &error)).ok();
+        if com.is_ok() {
+            // SAFETY: balances the call above, and every object made since is gone.
+            unsafe { CoUninitialize() };
+        }
+        mail.tell(Letter::StartMenu { asked, is_there });
+    });
 }
 
 fn read_pins(file: &Path) -> (Option<PinFile>, Option<Pins>) {

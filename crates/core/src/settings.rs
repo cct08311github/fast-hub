@@ -117,6 +117,8 @@ pub struct Settings {
     pub capture: Option<Hotkey>,
     /// Whether copies are remembered.
     pub records: bool,
+    /// Whether the start menu holds an entry for FastHub.
+    pub start_menu: bool,
     /// File names of programs whose copies are not remembered, besides those that never are.
     pub never_from: Vec<String>,
     /// Where a tool is that does not lie beside FastHub.
@@ -130,6 +132,7 @@ impl Default for Settings {
             clipboard: None,
             capture: None,
             records: true,
+            start_menu: true,
             never_from: Vec::new(),
             tools: BTreeMap::new(),
         }
@@ -155,6 +158,7 @@ impl Settings {
             "clipboard": key(&self.clipboard),
             "capture": key(&self.capture),
             "records": self.records,
+            "start_menu": self.start_menu,
             "never_from": self.never_from,
             "tools": self.tools,
         });
@@ -174,6 +178,11 @@ impl Settings {
             clipboard: key("clipboard")?,
             capture: key("capture")?,
             records: all.get("records")?.as_bool()?,
+            // Settings from before there was this one do not have it.
+            start_menu: match all.get("start_menu") {
+                None => true,
+                Some(value) => value.as_bool()?,
+            },
             ..Self::default()
         };
         for name in all.get("never_from")?.as_array()? {
