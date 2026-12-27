@@ -11,11 +11,20 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders, System.Drawing
+# What knows the controls of Win32. Left to find it by itself, UI Automation finds nothing when called from PowerShell,
+# and every control is a Pane. It looks for the type <name>.UIAutomationClientSideProviders, so the case of the name
+# counts (ProxyManager.cs of UIAutomationClient). Registered before anything of UI Automation is used.
+$providers = ([AppDomain]::CurrentDomain.GetAssemblies() |
+    Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1).GetName()
+$providers.Name = 'UIAutomationClientsideProviders'
+[System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers)
+Write-Host "client-side providers of UI Automation are registered: $($providers.FullName)"
 Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint message, IntPtr wparam, IntPtr lparam);
+[DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr w, uint message, IntPtr wparam, IntPtr lparam);
 '@
 # So that the screenshots are of the whole window at any scaling.
 [void][FastTry.Native]::SetProcessDPIAware()
@@ -31,6 +40,11 @@ $AgainId = 102
 $RemoveId = 103
 $CloseId = 105
 $MainId = 106
+
+# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
+# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
+$script:isBlind = $false
+$rowAt = @{ FastSetup = 0; FastPdf = 1 }
 
 $programs = Join-Path $env:ProgramFiles 'Fast'
 $pdf = Join-Path $programs 'FastPdf\FastPdf.exe'
@@ -94,7 +108,34 @@ function Get-Row([string] $name) {
     Get-Rows | Where-Object { $_.Text.Contains($name) } | Select-Object -First 1
 }
 
+function Post-Key([int] $key) {
+    # WM_KEYDOWN to the list.
+    $list = [IntPtr] (By-Id $ListId).Current.NativeWindowHandle
+    [void][FastTry.Native]::PostMessageW($list, 0x100, [IntPtr] $key, [IntPtr]::Zero)
+}
+
+function Count-Rows {
+    if (-not $script:isBlind) { return @(Get-Rows).Count }
+    # LVM_GETITEMCOUNT, which needs no memory in the other process.
+    $list = [IntPtr] (By-Id $ListId).Current.NativeWindowHandle
+    [int] [FastTry.Native]::SendMessageW($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
+function Select-Row([string] $name) {
+    if (-not $script:isBlind) {
+        (Get-Row $name).Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        return
+    }
+    # Home, then down to the row.
+    Post-Key 0x24
+    for ($at = 0; $at -lt $rowAt[$name]; $at++) { Post-Key 0x28 }
+}
+
 function Wait-Row([string] $name, [string] $state) {
+    if ($script:isBlind) {
+        Write-Host "not looked at without UI Automation: the row of $name should say '$state'"
+        return
+    }
     [void](Wait-For "the row of $name to say '$state'" {
             $row = Get-Row $name
             $row -and $row.Text.Contains($state)
@@ -129,6 +170,12 @@ function Press($id, [string] $words = '') {
 
 # The check box of a row, which is offered by the row itself or by a part of it.
 function Switch-Row([string] $name) {
+    if ($script:isBlind) {
+        # Space toggles the row that has the focus.
+        Select-Row $name
+        Post-Key 0x20
+        return
+    }
     $row = Get-Row $name
     foreach ($part in @($row.Item) + @($row.Item.FindAll($Descendants, $Every))) {
         $toggle = $null
@@ -149,7 +196,17 @@ function Start-Window {
     $ofClass = New-Object System.Windows.Automation.PropertyCondition($Element::ClassNameProperty, 'FastSetup')
     $both = [System.Windows.Automation.AndCondition]::new($ofProcess, $ofClass)
     $script:window = Wait-For 'the window' { $Element::RootElement.FindFirst($Children, $both) }
-    [void](Wait-For 'the list' { (By-Id $AgainId).Current.IsEnabled -and @(Get-Rows).Count -ge 2 })
+    # Without the providers every control is a Pane, and waiting would not help. 101 is the first button.
+    $button = (By-Id 101).Current.ControlType
+    $list = (By-Id $ListId).Current.ControlType
+    $types = [System.Windows.Automation.ControlType]::List, [System.Windows.Automation.ControlType]::DataGrid
+    if ($button -ne [System.Windows.Automation.ControlType]::Button -or $types -notcontains $list) {
+        $script:isBlind = $true
+        Write-Host ("FAILED: UI Automation takes control 101 for $($button.ProgrammaticName), not a Button, or 100 for " +
+            "$($list.ProgrammaticName), not a List or DataGrid. Going on with window messages.")
+        Show-Windows
+    }
+    [void](Wait-For 'the list' { (By-Id $AgainId).Current.IsEnabled -and (Count-Rows) -ge 2 })
 }
 
 function Close-Window {
@@ -166,9 +223,19 @@ function Save-Screenshot([string] $name) {
     $picture = New-Object System.Drawing.Bitmap([int] $area.Width, [int] $area.Height)
     $drawing = [System.Drawing.Graphics]::FromImage($picture)
     $drawing.CopyFromScreen([int] $area.X, [int] $area.Y, 0, 0, $picture.Size)
-    $picture.Save((Join-Path $Shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $file = Join-Path $Shots "$name.png"
+    $picture.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
     $drawing.Dispose()
     $picture.Dispose()
+    # Also into the log, for whoever can read that but not download the files.
+    $text = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file))
+    Write-Host "::group::screenshot $name"
+    Write-Host "picture $name"
+    for ($at = 0; $at -lt $text.Length; $at += 4000) {
+        Write-Host $text.Substring($at, [Math]::Min(4000, $text.Length - $at))
+    }
+    Write-Host 'end of picture'
+    Write-Host '::endgroup::'
 }
 
 # All that the windows of the running FastSetup show, to be read in the log of a failed run.
@@ -241,7 +308,7 @@ try {
     Assert ($blocker.WaitForExit(10000)) 'the program that was run has ended'
 
     # Removal needs a second press.
-    (Get-Row 'FastPdf').Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-Row 'FastPdf'
     Press $RemoveId
     Wait-Sentence '要移除 FastPdf 嗎？'
     [void](Wait-Button $MainId '移除 FastPdf')
@@ -257,7 +324,11 @@ try {
     Start-Window
     Save-Screenshot 'dark'
     Close-Window
-    Write-Host ("the window did as expected, in {0:N0} s" -f $clock.Elapsed.TotalSeconds)
+    if ($script:isBlind) {
+        Write-Host 'FAILED: UI Automation does not know the controls (see above); the rest was done with window messages.'
+        $code = 1
+    }
+    else { Write-Host ("the window did as expected, in {0:N0} s" -f $clock.Elapsed.TotalSeconds) }
 }
 catch {
     Write-Host "FAILED: $_"
