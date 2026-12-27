@@ -163,8 +163,14 @@ impl Place {
         if !exists(&path)? {
             return Ok(());
         }
-        let installed = read_small(&path)
-            .ok()
+        let bytes = match read_small(&path) {
+            // Trouble with reading, such as another program holding the file, is not damage. Too long a note is.
+            Err(error) if !matches!(error.kind(), io::ErrorKind::FileTooLarge | io::ErrorKind::NotFound) => {
+                return Err(error.into());
+            }
+            read => read.ok(),
+        };
+        let installed = bytes
             .and_then(|bytes| Release::read_own(bytes).ok())
             .filter(|installed| installed.product == release.product)
             .ok_or(Refusal::StateDamaged(release.product))?;

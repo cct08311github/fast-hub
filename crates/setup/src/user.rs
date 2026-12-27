@@ -1,14 +1,17 @@
 //! The part with the rights of the user: finds releases, shows them, hands them over and reports the result.
 //! What it finds out is only for showing. The raised part checks everything again.
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use fastsetup_core::{
     copy_small, read_small, Place, Product, Refusal, Release, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES,
 };
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use crate::{keys, raised, win};
 
@@ -106,6 +109,13 @@ fn find(folder: &Path) -> Result<Vec<Found>> {
 }
 
 pub fn install(folder: &Path, products: &[&str]) -> Result<bool> {
+    // Raised through UAC, an administrator would make the copies in a folder that the user controls. Refused also
+    // when Windows does not tell.
+    if !matches!(win::is_raised_by_uac(), Ok(false)) {
+        return Err(
+            io::Error::other("請從一般的命令列執行，不要用系統管理員身分；需要權限時 FastSetup 會自己詢問。").into()
+        );
+    }
     let products = known(products)?;
     let found = find(folder)?;
     // Raised, network drives may be missing and the user may be another one. So the files are copied here first.
@@ -154,26 +164,39 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
     // The installed FastSetup does the work, because nobody but an administrator can have changed it. While it is
     // replaced it can be missing, and then the one before is there.
     let installed = place.program(Product::FastSetup);
-    let program = ["FastSetup.exe", "FastSetup.old.exe"]
-        .into_iter()
-        .map(|name| installed.join(name))
-        .find(|path| path.is_file())
-        .map_or_else(std::env::current_exe, Ok)?;
+    let installed =
+        ["FastSetup.exe", "FastSetup.old.exe"].into_iter().map(|name| installed.join(name)).find(|path| path.is_file());
+    // This program can lie where the user can write. Held so that others may only read it until it has been started,
+    // which narrows the time in which it can be exchanged; a file that was exchanged before is not noticed. The
+    // installed one is not held, because an update of itself has to rename it.
+    let (program, _held) = match installed {
+        Some(program) => (program, None),
+        None => {
+            let program = std::env::current_exe()?;
+            let held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&program)?;
+            (program, Some(held))
+        }
+    };
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
+    let started = SystemTime::now();
     let (code, writer) = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
     if code > raised::REFUSED {
         fast_log::error("Raised", code as i32);
     }
-    let read = fs::read_to_string(raised::report(&place));
-    let text = read.as_deref().ok().filter(|_| raised::has_report(code));
-    match text.and_then(|text| raised::report_of(text, writer)) {
+    // None inside: the file is from before this run, so this run has no report.
+    let read = raised::report(&place, writer).map(|path| -> io::Result<Option<String>> {
+        let changed = fs::metadata(&path)?.modified().ok();
+        raised::is_of_this_run(changed, started).then(|| fs::read_to_string(&path)).transpose()
+    });
+    let text = read.as_ref().and_then(|read| read.as_ref().ok()?.as_deref());
+    match text.filter(|text| raised::has_report(code) && !text.is_empty()) {
         Some(report) => print!("{report}"),
         None => {
             // Only a code that promises a report makes its absence an error.
             if raised::has_report(code) {
                 match read {
-                    Err(error) => note_error(&error),
-                    Ok(_) => fast_log::error("Setup", "NoReport"),
+                    Some(Err(error)) => note_error(&error),
+                    _ => fast_log::error("Setup", "NoReport"),
                 }
             }
             println!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請用 list 確認目前的版本，再試一次。");

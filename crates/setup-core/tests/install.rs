@@ -176,6 +176,26 @@ fn refuses_older_versions_even_after_removal() {
 }
 
 #[test]
+fn trouble_reading_the_note_is_not_damage() {
+    let bench = Bench::new();
+    bench.run(PDF, "1.0.0", &[("FastPdf.exe", "one")], None).unwrap();
+    let note = bench.place.root().join("_state/FastPdf.fastsig");
+    // A folder of that name cannot be read as a file.
+    fs::remove_file(&note).unwrap();
+    fs::create_dir(&note).unwrap();
+    let update = bench.run(PDF, "2.0.0", &[("FastPdf.exe", "two")], None);
+    assert!(matches!(update, Err(Refusal::Files(_))), "{update:?}");
+    assert_eq!(bench.read("FastPdf/FastPdf.exe").unwrap(), "one");
+
+    // Longer than any list may be.
+    fs::remove_dir(&note).unwrap();
+    let too_long = usize::try_from(fastsetup_core::MOST_RELEASE_BYTES).unwrap() + 1;
+    fs::write(&note, vec![b'x'; too_long]).unwrap();
+    let update = bench.run(PDF, "2.0.0", &[("FastPdf.exe", "two")], None);
+    assert!(matches!(update, Err(Refusal::StateDamaged(PDF))), "{update:?}");
+}
+
+#[test]
 fn a_cut_at_any_point_leaves_one_whole_version() {
     for product in [PDF, Product::FastSetup] {
         let exe = format!("{product}.exe");

@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the check of the older one. On main every commit is checked: each has a
+# group of its own, because a group also drops the run that waits in it.
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -30,6 +32,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release
+      - run: python tools/test_release.py
       - if: runner.os == 'Windows'
         run: python tools/check_exe.py target/release/FastHub.exe
       # To try on other computers, and to name the calls that a log from this very build has in it.
@@ -73,7 +76,9 @@ jobs:
           openssl ecparam -name prime256v1 -genkey -noout -out target/test.pem
           export FASTSETUP_TEST_KEY=$(openssl ec -in target/test.pem -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -v -tx1 | tr -d ' \n')
           cargo build --locked --release -p fastsetup --features test-key --target-dir target/test
-          if python tools/check_exe.py target/test/release/FastSetup.exe; then echo "the test key was not noticed"; exit 1; fi
+          if found=$(python tools/check_exe.py target/test/release/FastSetup.exe 2>&1); then echo "the test key was not noticed"; exit 1; fi
+          echo "$found"
+          grep -q 'takes releases signed with a test key' <<< "$found"
       - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
 
   supply-chain:

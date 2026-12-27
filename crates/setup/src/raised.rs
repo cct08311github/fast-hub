@@ -1,15 +1,16 @@
 //! The part that runs as administrator. Its arguments come from a program that anyone may have started, so a name
 //! only selects a known program, and a file is only believed after it was copied out of reach and checked there.
 use std::{
-    fmt::Write,
+    fmt::Write as _,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write as _},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use fastsetup_core::{copy_small, Place, Product, Refusal, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
-use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+use windows_sys::Win32::{Foundation::ERROR_INVALID_DATA, Storage::FileSystem::FILE_SHARE_READ};
 
 use crate::{keys, win};
 
@@ -37,16 +38,31 @@ fn exit_code(refusal: &Refusal) -> u32 {
     FAILED | code.map_or(ERROR_INVALID_DATA, |code| code as u32 & 0xFFFF)
 }
 
-/// What the last run did, for the other part to show.
-pub fn report(place: &Place) -> PathBuf {
-    place.root().join("_state").join("report.txt")
+/// What the run of the process `writer` did, for the other part to show. Each run has a file of its own, so that
+/// whoever holds an earlier one open holds up nothing. None for 0, which stands for a number Windows did not tell.
+pub fn report(place: &Place, writer: u32) -> Option<PathBuf> {
+    (writer != 0).then(|| place.root().join("_state").join(format!("report-{writer}.txt")))
 }
 
-/// The content of the report, if the process `writer` wrote it. Its first line is the number of that process, so
-/// that what another run left behind is not taken for the result of this one.
-pub fn report_of(text: &str, writer: u32) -> Option<&str> {
-    let (first, content) = text.split_once('\n')?;
-    (first == writer.to_string() && !content.is_empty()).then_some(content)
+/// Whether a report that was last changed at `changed` can be of a run that was started at `started`. An earlier one
+/// can be what another run with the same process number left. The times of files are coarser than the clock, so one
+/// second is allowed. A report whose time cannot be told is not taken.
+pub fn is_of_this_run(changed: Option<SystemTime>, started: SystemTime) -> bool {
+    changed.and_then(|changed| changed.checked_add(Duration::from_secs(1))).is_some_and(|latest| latest >= started)
+}
+
+/// Deletes the reports of earlier runs as far as it can, and makes the empty one of this run. Kept open and shared
+/// only for reading, so that nobody else can claim it before it is written. None when it cannot be made, which
+/// changes nothing about the work.
+fn new_report(place: &Place, writer: u32) -> Option<File> {
+    let path = report(place, writer)?;
+    for entry in fs::read_dir(path.parent()?).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| name.starts_with("report") && name.ends_with(".txt")) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ).open(path).ok()
 }
 
 pub fn install(handed: &str, products: &[&str]) -> io::Result<u32> {
@@ -86,9 +102,9 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
         win::make_private_folder(&private)?;
     }
     let _lock = OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(private.join("lock"))?;
-    // When this run is ended by force, no earlier report may stand for it.
-    let mut text = format!("{}\n", std::process::id());
-    fs::write(report(&place), &text)?;
+    // Empty until the end, so that no earlier report stands for a run that is ended by force.
+    let report = new_report(&place, std::process::id());
+    let mut text = String::new();
 
     let mut code = 0;
     for product in products {
@@ -99,7 +115,10 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
             Err(refusal) => writeln!(text, "{product}　{refusal}"),
         };
     }
-    fs::write(report(&place), text)?;
+    // What was done stays done, and its code stays, also when it cannot be told.
+    if let Some(mut report) = report {
+        let _ = report.write_all(text.as_bytes());
+    }
     Ok(code)
 }
 
@@ -108,15 +127,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_report_of_this_run() {
-        assert_eq!(report_of("12\nFastPdf　已安裝\n", 12), Some("FastPdf　已安裝\n"));
-        assert_eq!(report_of("13\nFastPdf　已安裝\n", 12), None);
-        // One number that begins another.
-        assert_eq!(report_of("123\nFastPdf　已安裝\n", 12), None);
-        assert_eq!(report_of("12\nFastPdf　已安裝\n", 123), None);
-        for text in ["12\n", "12", "", "FastPdf　已安裝\n"] {
-            assert_eq!(report_of(text, 12), None, "{text:?}");
-        }
+    fn each_run_has_its_own_report() {
+        let place = Place::new("Fast");
+        assert_eq!(report(&place, 12), Some(Path::new("Fast").join("_state").join("report-12.txt")));
+        assert_eq!(report(&place, 0), None);
+    }
+
+    #[test]
+    fn a_report_from_before_the_run_is_not_taken() {
+        let started = SystemTime::now();
+        let second = Duration::from_secs(1);
+        assert!(!is_of_this_run(Some(started - 2 * second), started));
+        assert!(is_of_this_run(Some(started), started));
+        assert!(is_of_this_run(Some(started + second), started));
+        assert!(!is_of_this_run(None, started));
+    }
+
+    #[test]
+    fn a_held_report_is_in_nobodys_way() {
+        // Beside the test program, which lies in the folder of the build.
+        let root = std::env::current_exe().unwrap().with_extension(format!("reports-{}", std::process::id()));
+        let place = Place::new(&root);
+        let state = root.join("_state");
+        fs::create_dir_all(&state).unwrap();
+        let earlier = [state.join("report.txt"), state.join("report-7.txt")];
+        let held: Vec<File> = earlier
+            .iter()
+            .map(|path| OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(path).unwrap())
+            .collect();
+        let other = state.join("FastPdf.fastsig");
+        fs::write(&other, "kept").unwrap();
+
+        let mut own = new_report(&place, 12).unwrap();
+        own.write_all(b"done").unwrap();
+        let path = report(&place, 12).unwrap();
+        // Others may read it while it is open, but not claim it.
+        assert!(OpenOptions::new().read(true).share_mode(0).open(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "done");
+        assert!(earlier.iter().all(|path| path.exists()));
+        drop(own);
+
+        // One of the same number that is held: no report, and nothing else goes wrong.
+        let claimed = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(new_report(&place, 12).is_none());
+        drop((claimed, held));
+
+        assert!(new_report(&place, 14).is_some());
+        assert!(!path.exists() && earlier.iter().all(|path| !path.exists()));
+        assert!(other.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -12,12 +12,12 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, HANDLE},
+    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-        CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenOwner,
-        WinBuiltinAdministratorsSid, SECURITY_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ELEVATION, TOKEN_OWNER,
-        TOKEN_QUERY,
+        CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenElevationType,
+        TokenElevationTypeFull, TokenOwner, WinBuiltinAdministratorsSid, SECURITY_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_OWNER, TOKEN_QUERY,
     },
     Storage::FileSystem::{
         CreateDirectoryW, GetDriveTypeW, GetFileType, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -83,6 +83,21 @@ fn known_folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
         });
         CoTaskMemFree(text.cast());
         path.ok_or_else(|| io::Error::from_raw_os_error(result))
+    }
+}
+
+/// Whether UAC has raised this process above the user's ordinary rights. Not so where UAC does not split the rights
+/// of an administrator.
+pub fn is_raised_by_uac() -> io::Result<bool> {
+    // SAFETY: Windows writes one number of the given size; the handle is closed.
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+        let mut kind: TOKEN_ELEVATION_TYPE = 0;
+        let size = size_of::<TOKEN_ELEVATION_TYPE>() as u32;
+        let result = check(GetTokenInformation(token, TokenElevationType, (&raw mut kind).cast(), size, &mut 0));
+        CloseHandle(token);
+        result.map(|()| kind == TokenElevationTypeFull)
     }
 }
 
@@ -238,12 +253,31 @@ pub fn run_raised(program: &Path, arguments: &str) -> io::Result<(u32, u32)> {
                 _ => io::Error::last_os_error(),
             });
         }
+        let process = started(info.hProcess)?;
         let mut code = 0;
-        let id = GetProcessId(info.hProcess);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let result = check(GetExitCodeProcess(info.hProcess, &mut code));
-        CloseHandle(info.hProcess);
+        let id = GetProcessId(process);
+        let result =
+            waited(WaitForSingleObject(process, INFINITE)).and_then(|()| check(GetExitCodeProcess(process, &mut code)));
+        CloseHandle(process);
         result.map(|()| (code, id))
+    }
+}
+
+/// The shell can say that it worked and yet give no process to wait for.
+fn started(process: HANDLE) -> io::Result<HANDLE> {
+    if process.is_null() {
+        Err(io::Error::other("Windows 沒有交回提升後的程序，無法得知結果。請用 list 確認目前的版本。"))
+    } else {
+        Ok(process)
+    }
+}
+
+/// Only a process that has ended has an exit code. To be called right after the wait, whose error it takes.
+fn waited(result: u32) -> io::Result<()> {
+    if result == WAIT_OBJECT_0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -252,4 +286,22 @@ pub fn real_path(path: &Path) -> io::Result<PathBuf> {
     let path = fs::canonicalize(path)?;
     let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
     Ok(plain.map_or_else(|| path.clone(), PathBuf::from))
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_FAILED, WAIT_TIMEOUT};
+
+    use super::*;
+
+    #[test]
+    fn only_an_ended_process_has_a_result() {
+        assert!(started(null_mut()).is_err());
+        // SAFETY: no conditions.
+        assert!(started(unsafe { GetCurrentProcess() }).is_ok());
+        assert!(waited(WAIT_OBJECT_0).is_ok());
+        for result in [WAIT_ABANDONED, WAIT_TIMEOUT, WAIT_FAILED] {
+            assert!(waited(result).is_err(), "{result:#x}");
+        }
+    }
 }

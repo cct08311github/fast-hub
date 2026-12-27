@@ -4,9 +4,12 @@
 
 Must run raised, on a computer that may be thrown away: it writes to Program Files\\Fast.
 """
+import contextlib
+import ctypes
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +19,7 @@ programs = pathlib.Path(os.environ["ProgramFiles"]) / "Fast"
 releases = work / "releases"
 here = pathlib.Path(__file__).parent
 PDF = programs / "FastPdf"
-report = programs / "_state" / "report.txt"
+state_folder = programs / "_state"
 
 
 def release(product, version, files):
@@ -27,7 +30,7 @@ def release(product, version, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content if isinstance(content, bytes) else content.encode())
     shutil.rmtree(releases, ignore_errors=True)
-    subprocess.run([sys.executable, here / "make_release.py", product, version, source, releases, "--",
+    subprocess.run([sys.executable, here / "make_release.py", "--test", product, version, source, releases, "--",
                     "openssl", "dgst", "-sha256", "-sign", key], check=True)
 
 
@@ -48,6 +51,31 @@ def powershell(command):
                           check=True).stdout.strip()
 
 
+def report():
+    """The one report there is: each run has its own and deletes the earlier ones."""
+    found = list(state_folder.glob("report*.txt"))
+    assert len(found) == 1 and re.fullmatch(r"report-[1-9][0-9]*\.txt", found[0].name), found
+    return found[0].read_text("utf-8")
+
+
+@contextlib.contextmanager
+def held(path):
+    """Open without sharing, as any user who may read the file can do."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                   ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    # To read, shared with nobody, only an existing file.
+    handle = kernel.CreateFileW(str(path), 0x8000_0000, 0, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def acl(path):
     return json.loads(powershell(
         f"$a = Get-Acl -LiteralPath '{path}'; @{{owner=$a.Owner; closed=$a.AreAccessRulesProtected; "
@@ -61,9 +89,8 @@ release("FastPdf", "1.9.0", {"FastPdf.exe": "nine", "ocr/data.bin": b"\0" * 300_
 expect(0, "list", releases, says="FastPdf 1.9.0")
 code, text = run("install", releases, "FastPdf")
 assert code == 0 and "已安裝" in text
-# The report begins with the number of the process that wrote it, which the user does not see.
-writer = report.read_text("utf-8").split("\n")[0]
-assert writer.isdigit() and writer not in text.splitlines()
+# What the raised part wrote is what the user sees.
+assert report().strip() in text.replace("\r\n", "\n")
 assert (PDF / "ocr/data.bin").read_bytes() == b"\0" * 300_000
 for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bin", programs / "_state/FastPdf.fastsig"):
     about = acl(path)
@@ -166,7 +193,7 @@ handed = work / "handed"
 
 def hand_over(folder, expected=0x8007000D):
     code, _ = run("raised-install", folder, "FastPdf")
-    assert code == expected and "已安裝" not in report.read_text("utf-8")
+    assert code == expected and "已安裝" not in report()
     assert (PDF / "FastPdf.exe").read_text() == "eleven"
 
 
@@ -198,16 +225,40 @@ lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
     failed = noted(1, "remove", "FastPdf", says="沒有回報結果（代碼 0x00000002）")
-    # A report of another run stays as it is and is not shown, because code 2 promises none. That the number has to be
-    # the right one is held to a test of raised.rs.
-    stale = "1\nFastPdf　已安裝\n".encode()
-    report.write_bytes(stale)
+    # Reports of other runs stay as they are and are not shown. 4 is the process of Windows itself, so that no run
+    # of FastSetup has it.
+    stale = "FastPdf　已安裝\n".encode()
+    others = [state_folder / "report.txt", state_folder / "report-4.txt"]
+    for other in others:
+        other.write_bytes(stale)
     code, text = run("remove", "FastPdf")
     assert code == 1 and "沒有回報結果" in text and "已安裝" not in text
-    assert report.read_bytes() == stale
+    assert all(other.read_bytes() == stale for other in others)
     unlogged(2, "raised-remove", "FastPdf")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x00000002" in failed
 assert PDF.exists()
+
+# Whoever holds an earlier report open holds up nothing.
+release("FastPdf", "1.14.0", {"FastPdf.exe": "fourteen"})
+others = [state_folder / "report.txt", state_folder / "report-4.txt"]
+for other in others:
+    other.write_text("an earlier result\n", "utf-8")
+with held(others[0]), held(others[1]):
+    code, text = run("install", releases, "FastPdf")
+    assert code == 0 and "已安裝" in text and "an earlier result" not in text
+    assert all(other.exists() for other in others)
+assert (PDF / "FastPdf.exe").read_text() == "fourteen"
+# Let go, the next run clears them away.
+expect(0, "install", releases, "FastPdf", says="已安裝")
+assert not any(other.exists() for other in others)
+report()
+
+# A note that cannot be read is not a damaged one.
+release("FastPdf", "1.15.0", {"FastPdf.exe": "fifteen"})
+with held(state_folder / "FastPdf.fastsig"):
+    code, text = run("install", releases, "FastPdf")
+    assert code == 0x80070020 and "讀寫檔案失敗" in text and "損壞" not in text
+assert (PDF / "FastPdf.exe").read_text() == "fourteen"
 
 # What is damaged is told and noted.
 state = programs / "_state" / "FastPdf.fastsig"

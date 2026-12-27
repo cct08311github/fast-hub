@@ -1,8 +1,13 @@
-"""Packs a folder and signs it:  make_release.py <product> <version> <folder> <where to> -- <command that signs>
+"""Packs a folder and signs it:
+  make_release.py [--test] <product> <version> <folder> <where to> -- <command that signs>
 
 The command gets the bytes to sign on its standard input and gives the ECDSA signature (DER) on its standard output.
 The private key stays wherever that command has it. The fingerprints are always taken from the files packed here, so
 nothing is ever signed that was not seen. The format is described in crates/setup-core/src/release.rs.
+
+Files with symbols (.pdb) are left out. The programs and libraries of FastSetup and FastHub must pass check_exe.py,
+with their .pdb beside them in the folder; the other products are checked where they are built. Nothing that takes
+releases signed with a test key is signed. --test leaves out these checks, for releases that only tests use.
 """
 import hashlib
 import json
@@ -12,7 +17,11 @@ import subprocess
 import sys
 import zipfile
 
+sys.dont_write_bytecode = True  # no __pycache__ in the source folder
+import check_exe
+
 FIRST_LINE = b"fast-release-1\n"
+CHECKED_HERE = {"FastSetup", "FastHub"}
 # The same rules as in crates/setup-core/src/release.rs, so that nothing is signed that would be refused.
 PRODUCTS = {"FastSetup", "FastHub", "FastPdf", "FastEdit", "FastFiles", "FastRemote", "FastNotes", "FastVault"}
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}")
@@ -37,6 +46,9 @@ def check(product, version, archive, files):
 def pack(folder, path):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for file in sorted(p for p in folder.rglob("*") if p.is_file()):
+            if file.suffix.lower() == ".pdb":
+                print("left out:", file.relative_to(folder).as_posix())
+                continue
             # A fixed date, so that the same files always give the same archive.
             info = zipfile.ZipInfo(file.relative_to(folder).as_posix(), (2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -58,6 +70,25 @@ def describe(path):
     return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, files
 
 
+def unfit(product, folder, path):
+    """Why the packed files must not be released. Looks at the bytes in the archive, which are what is signed."""
+    reasons = []
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            name, data = info.filename, archive.read(info)
+            if b"FASTSETUP-TEST-KEY" in data:
+                reasons.append(f"{name}: takes releases signed with a test key")
+            if product not in CHECKED_HERE or not name.lower().endswith((".exe", ".dll")):
+                continue
+            has_symbols = (folder / name).with_suffix(".pdb").is_file()
+            try:
+                found = check_exe.problems(data, pathlib.PurePosixPath(name).name, has_symbols)
+            except (Exception, SystemExit) as error:
+                found = [f"could not be checked ({error!r})"]
+            reasons += [f"{name}: {problem}" for problem in found]
+    return reasons
+
+
 def plain(der):
     """r and s, 32 bytes each, out of SEQUENCE { INTEGER r, INTEGER s }."""
     assert der[0] == 0x30 and der[1] == len(der) - 2, "not an ECDSA P-256 signature"
@@ -71,16 +102,25 @@ def plain(der):
 
 
 def main():
-    split = sys.argv.index("--")
-    product, version, folder, to = sys.argv[1:split]
-    to = pathlib.Path(to)
+    arguments = sys.argv[1:]
+    is_test = arguments[:1] == ["--test"]
+    if is_test:
+        del arguments[0]
+    split = arguments.index("--")
+    product, version, folder, to = arguments[:split]
+    folder, to = pathlib.Path(folder), pathlib.Path(to)
     to.mkdir(parents=True, exist_ok=True)
     archive = to / f"{product}-{version}.zip"
-    pack(pathlib.Path(folder), archive)
+    pack(folder, archive)
     about, files = describe(archive)
     check(product, version, about, files)
+    if is_test:
+        print("TEST RELEASE: the programs were not checked", file=sys.stderr)
+    elif reasons := unfit(product, folder, archive):
+        archive.unlink()
+        sys.exit("not signed because of " + "; ".join(reasons))
     text = json.dumps({"product": product, "version": version, "archive": about, "files": files}, separators=(",", ":")).encode()
-    signature = subprocess.run(sys.argv[split + 1:], input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
+    signature = subprocess.run(arguments[split + 1:], input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
     (to / f"{product}-{version}.fastsig").write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)
     print(f"{archive.name}  {about['sha256']}")
 
