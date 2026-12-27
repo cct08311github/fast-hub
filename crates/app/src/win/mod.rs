@@ -49,7 +49,7 @@ use windows::{
             },
             Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND},
             Gdi::{
-                GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect, HDC, MONITORINFO,
+                GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ValidateRect, HDC, MONITORINFO,
                 MONITOR_DEFAULTTONEAREST,
             },
         },
@@ -61,6 +61,7 @@ use windows::{
         UI::{
             Controls::{EM_EMPTYUNDOBUFFER, EM_LIMITTEXT, WM_MOUSELEAVE},
             HiDpi::GetDpiForWindow,
+            Input::Ime::{ImmAssociateContext, HIMC},
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
                 VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_LWIN, VK_MENU, VK_NEXT,
@@ -88,8 +89,9 @@ use crate::{
 const WM_MAIL: u32 = WM_APP + 1;
 /// Sent by the window to itself, for what has to wait until the present message is done.
 const WM_LEFT: u32 = WM_APP + 2;
-/// Of the session, see `WM_WTSSESSION_CHANGE`.
-const SESSION_LOCKED: usize = 7;
+/// Nobody sits before the session any more: switched to another user, disconnected from afar, or locked. See
+/// `WM_WTSSESSION_CHANGE`.
+const SESSION_LEFT: [usize; 3] = [2, 4, 7];
 const TIMER: usize = 1;
 /// Free between the window and the panel of FastNotes.
 const BESIDE: f32 = 8.0;
@@ -326,7 +328,7 @@ fn captured(end: End) {
 impl App {
     fn show(&mut self, mode: Mode) -> Vec<Act> {
         if !self.hub.is_open() {
-            self.before = keys::window_in_front();
+            self.before = keys::window_to_paste_into();
         }
         self.tools.look(self.hub.settings());
         let acts = self.hub.open(mode, now(), local_time(utc_now()));
@@ -391,6 +393,7 @@ impl App {
                 if !self.copy(&content, is_secret) {
                     return self.hub.say("剪貼簿被別的程式占用，請再試一次");
                 }
+                keys::wait_for_enter();
                 self.hide();
                 self.later.push(Later::Paste);
                 return self.hub.closed();
@@ -543,6 +546,12 @@ impl App {
                 }
                 Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
                 Letter::Show if overlay::is_open() || self.is_asking => {}
+                // Another program may ask for it at any time, so what the user is doing there stays.
+                Letter::Show if self.hub.is_open() => {
+                    // SAFETY: a window of this thread.
+                    _ = unsafe { SetForegroundWindow(self.window) };
+                    self.focus();
+                }
                 Letter::Show => acts.extend(self.show(Mode::Search)),
             }
         }
@@ -644,6 +653,7 @@ impl App {
             if target.EndDraw(None, None).is_err() {
                 (self.target, self.slide) = (None, None);
                 _ = InvalidateRect(Some(self.window), None, false);
+                return Ok(());
             }
             drawn
         }
@@ -798,9 +808,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_CAPTURECHANGED => mouse(|_, _| Event::CaptureLost),
         WM_MOUSEWHEEL => update(|app| {
             let notches = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
-            let mut at = POINT { x: i32::from(lparam.0 as u16 as i16), y: i32::from((lparam.0 >> 16) as u16 as i16) };
-            // SAFETY: `at` outlives the call.
-            _ = unsafe { ScreenToClient(window, &mut at) };
             app.hub.mouse(Event::Wheel(notches), now())
         }),
         WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => update(|app| {
@@ -808,9 +815,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             app.place = RECT::default();
             Vec::new()
         }),
-        WM_WTSSESSION_CHANGE if wparam.0 == SESSION_LOCKED => {
+        WM_WTSSESSION_CHANGE if SESSION_LEFT.contains(&wparam.0) => {
             overlay::close(End::Nothing);
-            update(|app| app.hub.session_locked());
+            if with(|_| ()).is_some() {
+                update(|app| app.hub.session_locked());
+            } else {
+                // Busy just now, but this must not be forgotten.
+                // SAFETY: only numbers are posted.
+                _ = unsafe { PostMessageW(Some(window), message, wparam, lparam) };
+            }
         }
         // Windows ends the program right after this.
         WM_ENDSESSION if wparam.0 != 0 => fast_log::end(),
@@ -901,10 +914,15 @@ pub fn run(is_hidden: bool) -> Result<()> {
         app.take_hotkeys();
         let file = std::env::current_exe().unwrap_or_default();
         app.hub.set_autostart(is_autostart(&file));
+        if loaded.are_lost {
+            app.hub.settings_are_lost();
+        }
         app.follow_settings(false)
     });
-    if loaded.is_new_start {
-        say("設定檔讀不出來，已改用預設值。原來的檔案保留在旁邊");
+    if loaded.are_lost {
+        say("設定讀不出來，所以先不記錄剪貼簿，請到設定檢查。原來的檔案還在");
+    } else if with(|app| !app.taken.contains(&Slot::Search)) == Some(true) {
+        say("開啟搜尋的快速鍵被另一個程式占用，請到設定換一組");
     } else if !has_pins {
         say("釘選檔讀不出來，請到設定處理。原來的檔案沒有變動");
     }
@@ -957,6 +975,8 @@ unsafe fn make_windows() -> Result<(HWND, HWND)> {
         let style = WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
         let kind = Default::default();
         let edit = CreateWindowExW(kind, w!("EDIT"), None, style, 0, 0, 0, 0, Some(window), None, Some(module), None)?;
+        // Only the text box takes text. Elsewhere, letters are commands.
+        ImmAssociateContext(window, HIMC::default());
         SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(400)), None);
         // Only Windows 11 knows this.
         let round = DWMWCP_ROUND;
@@ -983,6 +1003,7 @@ fn show_the_other() {
             _ => return,
         }
     }
+    refuse("FastHub 正在執行，但是沒有回應。請重新登入 Windows 後再試一次。");
 }
 
 /// The whole program. Returns its exit code.

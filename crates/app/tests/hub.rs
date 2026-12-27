@@ -193,8 +193,11 @@ fn pins_come_and_go() {
     go_to(&mut hub, |entry| matches!(entry, Entry::Pin(_)));
     assert_eq!(hub.press(Press::Delete, 200), [], "Delete alone does not lose a pinned text");
     assert_eq!(hub.pins().unwrap().texts().len(), 1);
+    hub.lock_all();
+    go_to(&mut hub, |entry| matches!(entry, Entry::Pin(_)));
     assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
     assert!(hub.pins().unwrap().texts().is_empty());
+    assert_eq!(hub.press(Press::Enter, 200), [Act::Paste { content: text("often used"), is_secret: false }]);
 }
 
 #[test]
@@ -238,7 +241,7 @@ fn locking_empties_the_list_and_tells_who_did_not_lock() {
     assert!(errands.iter().all(|errand| !errand.is_starting));
     assert_eq!(hub.ended(&errands[0], Outcome::NotRunning, 200), []);
     let Act::Tell(words) = &hub.ended(&errands[1], Outcome::NoAnswer, 300)[0] else { panic!() };
-    assert!(words.contains("FastVault 沒有回應") && !words.contains("FastNotes"), "{words}");
+    assert_eq!(words, "已清空剪貼簿清單，FastNotes 已鎖定。FastVault 沒有回應，請自己確認它已經鎖定");
     hub.open(Mode::Clipboard, 400, TODAY);
     assert_eq!(hub.press(Press::Enter, 400), []);
 }
@@ -339,4 +342,45 @@ fn hints_can_be_clicked() {
     assert_eq!(found, [Press::Enter, Press::F1, Press::F2, Press::F3, Press::Escape]);
     view.mouse(&Event::Down(20.0, height - 20.0));
     assert_eq!(view.mouse(&Event::Up(width - 5.0, height - 20.0)), None, "let go elsewhere");
+}
+
+#[test]
+fn locking_is_told_whatever_else_is_running() {
+    let mut hub = open(Mode::Search);
+    let note = errand(&hub.press(Press::F3, 0));
+    let locks: Vec<_> = hub
+        .lock_all()
+        .into_iter()
+        .filter_map(|act| if let Act::Run(errand) = act { Some(errand) } else { None })
+        .collect();
+    hub.ended(&locks[0], Outcome::Taken, 10);
+    hub.ended(&locks[1], Outcome::NoAnswer, 20);
+    assert!(hub.notice().unwrap().contains("FastVault 沒有回應"));
+    hub.ended(&note, Outcome::Taken, 30);
+
+    // Nothing is said about tools that are not there.
+    let mut hub = Hub::new(Settings::default(), None, TODAY, |time| time);
+    let words = Act::Tell("已清空剪貼簿清單".into());
+    assert!(hub.lock_all().contains(&words));
+}
+
+#[test]
+fn a_slow_tool_does_not_close_what_was_opened_since() {
+    let mut hub = open(Mode::Search);
+    let note = errand(&hub.press(Press::F3, 0));
+    hub.press(Press::F1, 10);
+    assert_eq!(hub.ended(&note, Outcome::Taken, 9000), []);
+}
+
+#[test]
+fn nothing_is_recorded_after_the_settings_were_lost() {
+    let mut hub = hub();
+    hub.settings_are_lost();
+    hub.copied(text("one"), None, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    assert_eq!(hub.press(Press::Enter, 200), []);
+    hub.open(Mode::Settings, 300, TODAY);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
+    assert_eq!(hub.press(Press::Enter, 300), [Act::Save]);
+    assert!(hub.settings().records);
 }

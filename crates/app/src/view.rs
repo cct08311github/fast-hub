@@ -1,4 +1,5 @@
 //! Where everything in the window is, and how it is drawn. In DIPs from the upper left corner of the window.
+#![forbid(unsafe_code)]
 use fast_ui::{
     icons::{self, Icon},
     input::Event,

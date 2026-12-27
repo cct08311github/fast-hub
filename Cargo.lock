@@ -77,7 +77,6 @@ dependencies = [
  "fasthub-win",
  "serde_json",
  "windows",
- "windows-numerics",
  "zeroize",
 ]
 

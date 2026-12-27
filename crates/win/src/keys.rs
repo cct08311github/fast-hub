@@ -2,13 +2,19 @@
 use std::{io, thread, time::Duration};
 
 use fasthub_core::settings::Hotkey;
-use windows_sys::Win32::UI::{
-    Input::KeyboardAndMouse::{
-        GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-        VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+use windows_sys::Win32::{
+    System::Threading::GetCurrentProcessId,
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+            VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+        },
+        WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, SetForegroundWindow,
+            GUITHREADINFO,
+        },
     },
-    WindowsAndMessaging::{GetForegroundWindow, GetGUIThreadInfo, SetForegroundWindow, GUITHREADINFO},
 };
 
 use crate::Window;
@@ -27,6 +33,36 @@ pub fn take(window: Window, id: i32, hotkey: Hotkey) -> io::Result<()> {
 pub fn give_back(window: Window, id: i32) {
     // SAFETY: a window of this thread. One that was not taken is only an error.
     unsafe { UnregisterHotKey(window.raw(), id) };
+}
+
+/// The window to paste into later: the one in front, unless it belongs to this program or to the taskbar, which are in
+/// front only because the user went there to open FastHub.
+pub fn window_to_paste_into() -> Window {
+    let window = window_in_front();
+    let mut class = [0u16; 32];
+    // SAFETY: the length goes with the buffer, and a window that is gone only gives an error.
+    let is_other = unsafe {
+        let mut process = 0;
+        GetWindowThreadProcessId(window.raw(), &mut process);
+        let length = GetClassNameW(window.raw(), class.as_mut_ptr(), class.len() as i32);
+        let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+        let is_taskbar = class.starts_with("Shell_")
+            || class == "NotifyIconOverflowWindow"
+            || class.starts_with("TopLevelWindowForOverflow");
+        process != GetCurrentProcessId() && !is_taskbar
+    };
+    if is_other {
+        window
+    } else {
+        Window(0)
+    }
+}
+
+/// Waits until Enter is let go, but not forever: held down, it would come again in the window that is pasted into.
+pub fn wait_for_enter() {
+    // SAFETY: no conditions.
+    let is_held = || unsafe { GetAsyncKeyState(VK_RETURN.into()) } < 0;
+    _ = (0..4).any(|_| soon(|| !is_held()));
 }
 
 /// Brings a window back to the front and presses Ctrl+V in it. False when it does not come to the front: then nothing

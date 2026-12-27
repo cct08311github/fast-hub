@@ -1,4 +1,5 @@
 //! Taking a screenshot: choosing the part, covering and framing. Positions are real pixels of the whole desktop.
+#![forbid(unsafe_code)]
 use fast_ui::{
     icons::Icon,
     input::Event,

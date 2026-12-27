@@ -38,7 +38,7 @@ pub fn folder() -> Option<PathBuf> {
 pub struct Loaded {
     pub settings: Settings,
     /// They could not be read, and these are the first ones.
-    pub is_new_start: bool,
+    pub are_lost: bool,
     /// Writing them down destroys nothing that is still needed.
     pub may_be_saved: bool,
 }
@@ -46,19 +46,24 @@ pub struct Loaded {
 /// Reads the settings. A damaged file is kept under another name.
 pub fn read_settings(folder: &Path) -> Loaded {
     let file = folder.join("settings.json");
-    let error = match fs::read_to_string(&file) {
-        Ok(text) => match Settings::from_text(&text) {
-            Some(settings) => return Loaded { settings, is_new_start: false, may_be_saved: true },
-            None => io::ErrorKind::InvalidData.into(),
+    let lost = |may_be_saved| Loaded { settings: Settings::default(), are_lost: true, may_be_saved };
+    match fs::read(&file) {
+        Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(Settings::from_text) {
+            Some(settings) => Loaded { settings, are_lost: false, may_be_saved: true },
+            None => {
+                fast_log::error("ReadSettings", &io::Error::from(io::ErrorKind::InvalidData));
+                lost(set_aside(&file).is_ok())
+            }
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Loaded { settings: Settings::default(), is_new_start: false, may_be_saved: true };
+            Loaded { settings: Settings::default(), are_lost: false, may_be_saved: true }
         }
-        Err(error) => error,
-    };
-    fast_log::error("ReadSettings", &error);
-    let is_aside = set_aside(&file).is_ok();
-    Loaded { settings: Settings::default(), is_new_start: true, may_be_saved: is_aside }
+        // It may be whole, and only in use by another program.
+        Err(error) => {
+            fast_log::error("ReadSettings", &error);
+            lost(false)
+        }
+    }
 }
 
 pub fn save_settings(folder: &Path, settings: &Settings) -> io::Result<()> {

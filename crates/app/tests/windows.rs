@@ -1,6 +1,6 @@
 //! Runs the real program like a user does, with pretended tools beside it. It takes over the keyboard, the mouse and
 //! the clipboard and uses the real folder of FastHub, so it is only run when asked for:
-//! `cargo test -p fasthub --test windows -- --ignored`
+//! `cargo build -p fasthub --example pretend` and then `cargo test -p fasthub --test windows -- --ignored`
 #![cfg(windows)]
 use std::{
     fs::{self, File},

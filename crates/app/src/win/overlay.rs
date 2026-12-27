@@ -27,6 +27,7 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
+            Input::Ime::{ImmAssociateContext, HIMC},
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
                 VK_SHIFT, VK_UP,
@@ -113,6 +114,8 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
     OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
     // SAFETY: a window of this thread.
     unsafe {
+        // Its keys are commands and not text.
+        ImmAssociateContext(window, HIMC::default());
         _ = ShowWindow(window, SW_SHOW);
         _ = UpdateWindow(window);
         _ = SetForegroundWindow(window);
@@ -238,10 +241,11 @@ impl Overlay {
             }
             target.SetDpi(96.0 * scale, 96.0 * scale);
             let drawn = self.renderer.draw(&target, &shapes);
-            // A lost device: the next drawing makes everything anew.
+            // A lost device: everything is made anew, and only when that fails too is there an error.
             if target.EndDraw(None, None).is_err() {
                 (self.target, self.pictures) = (None, Vec::new());
                 self.redraw();
+                return Ok(());
             }
             drawn
         }
