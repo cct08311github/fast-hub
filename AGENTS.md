@@ -2,7 +2,7 @@
 
 Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只改這裡，不要在 `CLAUDE.md` 另外寫規則。
 
-> 這是私人儲存庫，內容不可轉貼到公開的 fast-pdf、fast-common、fast-files、fast-edit。
+> **這是公開儲存庫。** 程式、提交、PR、測試輸出與文件任何人都看得到。不可出現公司名稱、個人資料、使用者電腦的細節或內部路徑，也不可寫出未修正的安全問題。
 
 啟動中心：共用搜尋、剪貼簿與截圖；另含負責安裝與更新的 FastSetup。Rust：`crates/core`（規則，不含畫面）、`crates/win`（Windows 呼叫）、`crates/setup-core` 與 `crates/setup`（FastSetup）。設計的唯一版本是工作分支的 `docs/design.md`。
 
@@ -87,9 +87,9 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 | fast-files | 檔案管理 | C# | 是 |
 | fast-edit | 文字編輯，含大型表格檢視 | Rust | 是 |
 | fast-common | 溝通格式、外觀、隔離讀取程式、共用畫面元件 | Rust、C# | 是 |
-| fast-remote | 遠端桌面管理 | C# | 否 |
-| fast-notes | 離線筆記與部門工作管理 | Rust | 否 |
-| fast-hub | 啟動中心與安裝程式 FastSetup | Rust | 否 |
-| fast-vault | 離線密碼保險箱 | Rust | 否 |
+| fast-remote | 遠端桌面管理 | C# | 是 |
+| fast-notes | 離線筆記與部門工作管理 | Rust | 是 |
+| fast-hub | 啟動中心與安裝程式 FastSetup | Rust | 是 |
+| fast-vault | 離線密碼保險箱 | Rust | 是 |
 
-整體設計與各工具的完整計畫在私人儲存庫 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。看不到時，依本儲存庫的文件進行。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。
+整體設計與各工具的完整計畫在 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。
