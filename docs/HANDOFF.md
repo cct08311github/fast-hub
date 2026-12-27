@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 可接手。工作分支：claude/project-thread-u2b89o。
+**接力棒：** 進行中，Claude，2026-12-27 22:00（UTC+8）。主題：FastSetup 的畫面與更新清單。工作分支：claude/project-thread-u2b89o；這一段在 claude/project-thread-xzxf6v，PR 的目標是工作分支。
 
 最後更新：2026-12-27，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
