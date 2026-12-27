@@ -66,7 +66,9 @@ pub enum Stage {
 /// How an installation or a removal ended.
 #[derive(Debug)]
 pub struct Ended {
+    /// Everything that was asked for was done.
     pub is_done: bool,
+    /// What is shown when not everything was done: a report line for each program, or what went wrong.
     pub text: String,
 }
 
@@ -416,13 +418,18 @@ impl Panel {
     }
 
     pub fn ended(&mut self, ended: Ended) -> Vec<Act> {
-        if ended.is_done {
+        let (text, tone) = if ended.is_done {
             // Done with, also a repair that the user chose.
             self.choices.retain(|choice| !self.asked.contains(&choice.product));
-        }
-        let lines: Vec<String> = ended.text.lines().take(MOST_REPORT_LINES).map(clean).collect();
-        let tone = if ended.is_done { Tone::Good } else { Tone::Warning };
-        self.notice = Some(Notice::Said(lines.join("\n"), tone));
+            // One sentence says it all, so the report is not repeated.
+            let names: Vec<&str> = self.asked.iter().map(|product| product.name()).collect();
+            let did = if self.is_removing { "移除" } else { "安裝" };
+            (format!("已{did} {}。", names.join("、")), Tone::Good)
+        } else {
+            let lines: Vec<String> = ended.text.lines().take(MOST_REPORT_LINES).map(clean).collect();
+            (lines.join("\n"), Tone::Warning)
+        };
+        self.notice = Some(Notice::Said(text, tone));
         self.stage = Stage::Looking;
         self.show();
         vec![Act::Look]

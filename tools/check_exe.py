@@ -7,7 +7,10 @@ def problems(data: bytes, name: str, has_symbols: bool) -> list[str]:
     ALLOWED = {
         "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "combase.dll", "shell32.dll",
     }
-    # Only FastHub has windows of its own. FastSetup, which gets administrator rights, must not.
+    # FastSetup has a window in the part with the rights of the user. The part with administrator rights is the same
+    # program, so it links the same libraries; that it shows nothing is up to its code (raised.rs).
+    if name == "FastSetup.exe":
+        ALLOWED |= {"user32.dll", "gdi32.dll", "comctl32.dll", "uxtheme.dll", "dwmapi.dll", "oleaut32.dll"}
     if name == "FastHub.exe":
         ALLOWED |= {
             "user32.dll", "gdi32.dll", "d2d1.dll", "dwrite.dll", "dwmapi.dll", "wtsapi32.dll", "version.dll", "crypt32.dll",

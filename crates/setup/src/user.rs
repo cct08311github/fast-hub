@@ -16,7 +16,7 @@ use crate::{keys, raised, win};
 
 /// Said when the user was raised through UAC: an administrator would make the copies in a folder that the user
 /// controls.
-pub const RAISED_BY_UAC: &str = "請從一般的命令列執行，不要用系統管理員身分；需要權限時 FastSetup 會自己詢問。";
+pub const RAISED_BY_UAC: &str = "請不要用系統管理員身分執行；需要權限時 FastSetup 會自己詢問。";
 const CANCELLED: &str = "已取消，沒有變更任何東西。";
 /// How much is copied before `stop` is looked at again.
 const PART: usize = 1 << 20;
@@ -109,6 +109,13 @@ pub struct Ended {
     /// Whether the text is the report of the raised part, and not that there is none.
     pub is_reported: bool,
     pub text: String,
+}
+
+impl Ended {
+    /// Everything that was asked for was done, and the raised part said so.
+    pub fn is_done(&self) -> bool {
+        self.code == 0 && self.is_reported
+    }
 }
 
 /// Raised, network drives may be missing and the user may be another one. So the files are copied here first. Setting
@@ -272,7 +279,7 @@ fn raise(order: &str, products: &[Product], owner: isize) -> Result<Ended> {
                     _ => fast_log::error("Setup", "NoReport"),
                 }
             }
-            format!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請用 list 確認目前的版本，再試一次。\n")
+            format!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請確認目前的版本，再試一次。\n")
         }
     };
     Ok(Ended { code, is_reported, text })

@@ -77,7 +77,21 @@ fn install(folder: &Path, names: &[&str]) -> user::Result<bool> {
     let look = user::look_into(folder)?;
     user::note_troubles(&look, false);
     print_unusable(&look, folder);
-    ended(user::install(&look, &products, 0, &|_| {}, &AtomicBool::new(false))?)
+    let result = user::install(&look, &products, 0, &|_| {}, &AtomicBool::new(false))?;
+    if result.is_done() {
+        remember_first(folder);
+    }
+    ended(result)
+}
+
+/// So that `updates` knows where to look. A folder that is remembered already stays: it was chosen in the window, or
+/// it is where an earlier installation came from.
+fn remember_first(folder: &Path) {
+    let Some(own) = user::own_folder().filter(|own| user::remembered(own).is_none()) else { return };
+    // Only an absolute path is read again. Noted by itself; the installation is done all the same.
+    if let Ok(folder) = std::path::absolute(folder) {
+        _ = user::remember(&own, &folder);
+    }
 }
 
 fn remove(names: &[&str]) -> user::Result<bool> {

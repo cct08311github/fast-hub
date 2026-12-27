@@ -7,7 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     io,
     os::windows::ffi::OsStringExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -272,7 +272,7 @@ fn start_look(app: &mut App) {
 
 fn ended(result: user::Result<user::Ended>) -> Ended {
     match result {
-        Ok(ended) => Ended { is_done: ended.code == 0 && ended.is_reported, text: ended.text },
+        Ok(ended) => Ended { is_done: ended.is_done(), text: ended.text },
         Err(user::Noted(error)) if error.kind() == io::ErrorKind::Other => {
             Ended { is_done: false, text: error.to_string() }
         }
@@ -285,6 +285,7 @@ fn start_install(app: &mut App, products: Vec<Product>) {
     app.stop = Arc::default();
     app.is_cancelled = false;
     let (look, stop, mail) = (app.look.clone(), app.stop.clone(), app.mail.clone());
+    let folder = app.folder.clone();
     work(move || {
         let in_use = running(&products);
         if !in_use.is_empty() {
@@ -297,6 +298,10 @@ fn start_install(app: &mut App, products: Vec<Product>) {
             user::Progress::Raising => mail.tell(Letter::Raising(is_in_front(mail.window))),
         };
         let result = user::install(&look, &products, mail.window, &tell, &stop);
+        // Also when it was never chosen, so that `updates` looks where the programs came from.
+        if let (true, Some(folder)) = (result.as_ref().is_ok_and(user::Ended::is_done), folder) {
+            remember(&folder);
+        }
         mail.tell(Letter::Ended(ended(result)));
     });
 }
@@ -371,6 +376,13 @@ fn open(product: Product) {
     }
 }
 
+fn remember(folder: &Path) {
+    if let Some(own) = user::own_folder() {
+        // Noted by itself; the folder is used all the same.
+        _ = user::remember(&own, folder);
+    }
+}
+
 fn choose_folder(owner: HWND) {
     let Some(current) = with(|app| app.folder.clone()) else { return };
     // SAFETY: the texts live through the calls, and the one that Windows gives is freed once it was copied.
@@ -396,10 +408,7 @@ fn choose_folder(owner: HWND) {
     };
     match chosen {
         Ok(folder) => {
-            if let Some(own) = user::own_folder() {
-                // Noted by itself; the folder is used all the same.
-                _ = user::remember(&own, &folder);
-            }
+            remember(&folder);
             update(|app| {
                 app.panel.set_folder(Some(folder.display().to_string()));
                 app.folder = Some(folder);

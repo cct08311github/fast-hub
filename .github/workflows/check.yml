@@ -80,6 +80,13 @@ jobs:
           echo "$found"
           grep -q 'takes releases signed with a test key' <<< "$found"
       - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
+      # What the window looked like, also when a step on it failed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: window
+          path: target/try/shots
+          retention-days: 7
 
   supply-chain:
     runs-on: ubuntu-latest

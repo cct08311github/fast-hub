@@ -23,6 +23,7 @@ state_folder = programs / "_state"
 
 
 def release(product, version, files):
+    """Signs a release, which is then the only one in `releases`."""
     source = work / "source"
     shutil.rmtree(source, ignore_errors=True)
     for name, content in files.items():
@@ -49,6 +50,23 @@ def expect(code, *arguments, says="", program=setup):
 def powershell(command):
     return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True,
                           check=True).stdout.strip()
+
+
+def updates(expected):
+    """What FastHub reads: exactly one line of JSON on the standard output."""
+    done = subprocess.run([setup, "updates"], capture_output=True, timeout=120)
+    text = done.stdout.decode("utf-8")
+    print(f"> updates: {done.returncode}\n{text}{done.stderr.decode('utf-8', 'replace')}", flush=True)
+    assert done.returncode == 0 and text.endswith("\n") and text.count("\n") == 1 and json.loads(text) == expected, expected
+
+
+def update_of_pdf(old, new):
+    return {"format": 1, "updates": [{"product": "FastPdf", "from": old, "to": new}]}
+
+
+NOTHING_NEWER = {"format": 1, "updates": []}
+# Where FastSetup remembers the folder with the releases.
+setting = pathlib.Path(os.environ["LOCALAPPDATA"]) / "FastSetup" / "folder.txt"
 
 
 def report():
@@ -83,6 +101,8 @@ def acl(path):
 
 
 assert not programs.exists(), f"{programs} is there already"
+assert not setting.exists(), f"{setting} is there already"
+updates({"format": 1, "problem": "no-folder"})
 
 # Install, and see who owns the result and who may change it.
 release("FastPdf", "1.9.0", {"FastPdf.exe": "nine", "ocr/data.bin": b"\0" * 300_000})
@@ -101,6 +121,12 @@ for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bi
     if path != programs / "_state/FastPdf.fastsig":
         assert any("ALL APPLICATION PACKAGES" in rule for rule in about["rules"])
 assert not (programs / "_incoming").exists()
+# The first installation remembers its folder, and one from elsewhere does not change that.
+assert pathlib.Path(setting.read_text("utf-8")) == releases
+updates(NOTHING_NEWER)
+shutil.copytree(releases, work / "elsewhere")
+expect(0, "install", work / "elsewhere", "FastPdf", says="已安裝")
+assert pathlib.Path(setting.read_text("utf-8")) == releases
 
 # What went wrong is in the log of the user, by a number and without the folder.
 log = pathlib.Path(os.environ["LOCALAPPDATA"]) / "FastSetup" / "Logs" / "errors.log"
@@ -157,6 +183,7 @@ assert unread.count("\n") == 1 and "stage=Setup at=setup/user.rs:" in unread and
 # A program that is running is not replaced, and nothing is changed.
 program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
 release("FastPdf", "1.10.0", {"FastPdf.exe": program})
+updates(update_of_pdf("1.9.0", "1.10.0"))
 expect(0, "install", releases, "FastPdf")
 running = subprocess.Popen([PDF / "FastPdf.exe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
@@ -305,4 +332,17 @@ assert not PDF.exists() and not (programs / "_incoming").exists()
 expect(1, "remove", "FastSetup")
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")
+
+# The window, used as a screen reader would use it. The folder is remembered beforehand; the program of the first
+# release is one that can be left running.
+release("FastPdf", "1.17.0", {"FastPdf.exe": "seventeen"})
+newer = work / "newer"
+releases.rename(newer)
+release("FastPdf", "1.16.0", {"FastPdf.exe": program})
+setting.write_bytes(str(releases).encode())
+sys.stdout.flush()
+subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
+                "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
+               check=True, timeout=180)
+assert not PDF.exists()
 print("everything as expected")

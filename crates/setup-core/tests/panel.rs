@@ -184,13 +184,13 @@ fn an_installation_from_start_to_end() {
     assert!(!panel.may_close() && !panel.face(Button::Close).is_enabled && !panel.face(Button::Cancel).is_shown);
     assert!(panel.escape().is_empty() && panel.press(Button::Close).is_empty());
 
-    let ended = Ended { is_done: true, text: "FastPdf　已安裝\r\nFastHub　已\u{202e}安裝\n".to_owned() };
+    let ended = Ended { is_done: true, text: "FastPdf　已安裝\r\nFastHub　已安裝\n".to_owned() };
     assert_eq!(panel.ended(ended), [Act::Look]);
     assert_eq!(panel.stage(), Stage::Looking);
     let after =
         look(vec![offer(HUB, is("1.0.0"), "1.0.0", Kind::Repair), offer(PDF, is("1.9.0"), "1.9.0", Kind::Repair)]);
     panel.looked(&after, &[]);
-    assert_eq!(panel.status(), ("FastPdf　已安裝\nFastHub　已\u{fffd}安裝", Tone::Good));
+    assert_eq!(panel.status(), ("已安裝 FastSetup、FastHub、FastPdf、FastEdit。", Tone::Good));
     // The repair that was asked for is done, so it is not chosen any more.
     assert_eq!(chosen(&panel), []);
     assert_eq!(main_words(&panel), ("開啟 FastHub".to_owned(), true));
@@ -200,6 +200,27 @@ fn an_installation_from_start_to_end() {
     // The next thing the user does ends the report.
     panel.toggle(0);
     assert_eq!(panel.status(), ("已安裝的工具都是最新的。", Tone::Plain));
+}
+
+#[test]
+fn the_report_stays_when_not_everything_was_done() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.press(Button::Main);
+    let text = "FastPdf　已安裝\r\nFastEdit　簽章\u{202e}不符\n".to_owned();
+    panel.ended(Ended { is_done: false, text });
+    panel.looked(&mixed(), &[]);
+    assert_eq!(panel.status(), ("FastPdf　已安裝\nFastEdit　簽章\u{fffd}不符", Tone::Warning));
+}
+
+#[test]
+fn a_removal_that_was_done_says_so_in_one_sentence() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.select(Some(row(&panel, PDF)));
+    panel.press(Button::Remove);
+    panel.press(Button::Main);
+    assert_eq!(panel.ended(Ended { is_done: true, text: "FastPdf　已移除\n".to_owned() }), [Act::Look]);
+    panel.looked(&mixed(), &[]);
+    assert_eq!(panel.status(), ("已移除 FastPdf。", Tone::Good));
 }
 
 #[test]

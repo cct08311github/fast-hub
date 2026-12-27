@@ -360,7 +360,7 @@ pub fn run_raised(program: &Path, arguments: &str, owner: isize) -> io::Result<(
 /// The shell can say that it worked and yet give no process to wait for.
 fn started(process: HANDLE) -> io::Result<HANDLE> {
     if process.is_null() {
-        Err(io::Error::other("Windows 沒有交回提升後的程序，無法得知結果。請用 list 確認目前的版本。"))
+        Err(io::Error::other("Windows 沒有交回提升後的程序，無法得知結果。請確認目前的版本。"))
     } else {
         Ok(process)
     }
