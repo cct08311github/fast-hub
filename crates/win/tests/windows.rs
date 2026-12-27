@@ -4,7 +4,7 @@ use std::{
     fs,
     path::PathBuf,
     ptr::{null, null_mut},
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -15,7 +15,7 @@ use fasthub_core::{
     pins::Pins,
 };
 use fasthub_win::{
-    clipboard::{put, Event, Watcher},
+    clipboard::{put, sequence, Event, Watcher},
     now,
     pins::{set_aside, PinFile},
     screen,
@@ -95,7 +95,8 @@ fn clipboard() {
     let own_name = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
     for (format, content) in [(13, &text), (15, &files), (8, &image)] {
         copy(window, &[(format, &content.to_memory())]);
-        let Event::Copied { content: heard, program } = next() else { panic!() };
+        let Event::Copied { content: heard, program, state } = next() else { panic!() };
+        assert_ne!(state, 0);
         assert_eq!(&heard, content);
         assert_eq!(program.as_ref(), Some(&own_name));
     }
@@ -114,14 +115,24 @@ fn clipboard() {
     assert!(matches!(next(), Event::Copied { .. }));
 
     also_not.lock().unwrap().push(own_name);
+    // Also after a thread ended while it held the list.
+    let held = also_not.clone();
+    assert!(std::thread::spawn(move || {
+        let _names = held.lock().unwrap();
+        panic!("on purpose");
+    })
+    .join()
+    .is_err());
     copy(window, &[(13, &text.to_memory())]);
     assert_eq!(next(), Event::Skipped(Skipped::Program));
-    also_not.lock().unwrap().clear();
+    also_not.lock().unwrap_or_else(PoisonError::into_inner).clear();
     copy(window, &[(13, &vec![b'x'; 9 << 20])]);
     assert_eq!(next(), Event::Skipped(Skipped::TooLarge));
 
     // What FastHub puts there itself is not recorded, and a password is marked for others.
-    put(fasthub_win::Window(window as isize), &text, false).unwrap();
+    let before = sequence();
+    let with_it = put(fasthub_win::Window(window as isize), &text, false).unwrap();
+    assert!(with_it > before && sequence() >= with_it);
     nothing();
     let marks = || {
         ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]

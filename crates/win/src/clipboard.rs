@@ -3,7 +3,7 @@
 use std::{
     io,
     ptr::{null, null_mut},
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -48,7 +48,12 @@ const WM_STOP: u32 = WM_APP + 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
-    Copied { content: Content, program: Option<String> },
+    /// `state` is the number Windows gave the clipboard with this on it.
+    Copied {
+        content: Content,
+        program: Option<String>,
+        state: u32,
+    },
     Skipped(Skipped),
 }
 
@@ -130,7 +135,8 @@ fn run(window: HWND, also_not: &Mutex<Vec<String>>, tell: &impl Fn(Event)) {
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             match message.message {
                 WM_READ => {
-                    let also_not = also_not.lock().map(|list| list.clone()).unwrap_or_default();
+                    // A list of names is whole also after a panic elsewhere.
+                    let also_not = also_not.lock().unwrap_or_else(PoisonError::into_inner).clone();
                     if let Some(event) = read(window, &also_not, &mut last) {
                         tell(event);
                     }
@@ -150,8 +156,9 @@ fn run(window: HWND, also_not: &Mutex<Vec<String>>, tell: &impl Fn(Event)) {
 fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
     // Open from the first look at the marks to the last byte, so both belong to the same copy.
     let open = Open::new(window)?;
-    let state = open.state();
-    if state == *last {
+    let state = sequence();
+    // Without a number, a copy cannot be told to be from before or after a lock, so it is left.
+    if state == 0 || state == *last {
         return None;
     }
     *last = state;
@@ -180,14 +187,21 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
         return None;
     };
     match content {
-        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program }),
+        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program, state }),
         Err(skipped) => Some(Event::Skipped(skipped)),
     }
 }
 
+/// The number Windows gives the present state of the clipboard. It goes up with every change. 0 when Windows does not
+/// tell.
+pub fn sequence() -> u32 {
+    // SAFETY: no conditions.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 /// Puts something on the clipboard, for pasting an entry. `owner` is a window of the calling thread. What is secret
-/// is marked, so that neither Windows nor other programs record it.
-pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<()> {
+/// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
+pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32> {
     let open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
     // SAFETY: the clipboard is open.
     if unsafe { EmptyClipboard() } == 0 {
@@ -205,7 +219,8 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<()> 
         Content::Files(_) => CF_HDROP,
         Content::Image(_) => CF_DIB,
     };
-    open.set(format, &content.to_memory())
+    open.set(format, &content.to_memory())?;
+    Ok(sequence())
 }
 
 /// The open clipboard. It is closed when this is dropped.
@@ -224,11 +239,6 @@ impl Open {
             }
         }
         None
-    }
-
-    fn state(&self) -> u32 {
-        // SAFETY: no conditions.
-        unsafe { GetClipboardSequenceNumber() }
     }
 
     fn named(&self, name: &str) -> u32 {

@@ -7,15 +7,15 @@ use std::{
     ptr::{null, null_mut},
 };
 
-use fasthub_core::when::Time;
+use fasthub_core::{is_above, when::Time};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_SUCCESS,
         HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME,
     },
     Security::{
-        GetTokenInformation, TokenElevation, TokenElevationType, TokenElevationTypeFull, TOKEN_ELEVATION,
-        TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, TokenElevationType,
+        TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     },
     Storage::FileSystem::{
         GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
@@ -171,9 +171,9 @@ pub fn program_of(window: Window) -> Option<String> {
 /// saying so. What cannot be found out counts as yes.
 pub fn is_above_us(window: Window) -> bool {
     // SAFETY: a handle that needs no closing.
-    let own = unsafe { is_elevated(GetCurrentProcess()) };
-    let other = process_of(window).and_then(|process| is_elevated(process.0));
-    other.unwrap_or(true) && own != Some(true)
+    let own = integrity_of(unsafe { GetCurrentProcess() });
+    let other = process_of(window).and_then(|process| integrity_of(process.0));
+    is_above(other, own)
 }
 
 /// Whether this program was given more rights by User Account Control than the others of this user. Where that is
@@ -203,22 +203,48 @@ fn process_of(window: Window) -> Option<Handle> {
     }
 }
 
-fn is_elevated(process: HANDLE) -> Option<bool> {
-    let mut about = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    ask_token(process, TokenElevation, &mut about).then_some(about.TokenIsElevated != 0)
+fn token_of(process: HANDLE) -> Option<Handle> {
+    let mut token = null_mut();
+    // SAFETY: only fills the value. A handle that is not valid gives an error.
+    (unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } != 0).then(|| Handle(token))
 }
 
 /// Asks what rights a process has. False when Windows does not say.
 fn ask_token<T>(process: HANDLE, what: TOKEN_INFORMATION_CLASS, about: &mut T) -> bool {
+    let Some(token) = token_of(process) else { return false };
+    let mut size = size_of::<T>() as u32;
     // SAFETY: the size is that of the value.
+    unsafe { GetTokenInformation(token.0, what, (&raw mut *about).cast(), size, &mut size) != 0 }
+}
+
+/// The integrity level of a process: the last part of the identifier that its token carries for it.
+fn integrity_of(process: HANDLE) -> Option<u32> {
+    let token = token_of(process)?;
+    let mut size = 0;
+    // SAFETY: with no buffer, only the size that is needed is told.
+    unsafe { GetTokenInformation(token.0, TokenIntegrityLevel, null_mut(), 0, &mut size) };
+    if (size as usize) < size_of::<TOKEN_MANDATORY_LABEL>() {
+        return None;
+    }
+    // Numbers of 64 bits, so that the buffer is aligned for the pointer at its start.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: the buffer is at least as long as the size that is passed.
+    let is_told =
+        unsafe { GetTokenInformation(token.0, TokenIntegrityLevel, buffer.as_mut_ptr().cast(), size, &mut size) != 0 };
+    if !is_told {
+        return None;
+    }
+    // SAFETY: Windows filled the aligned buffer with this structure, whose identifier lies in the same buffer, which
+    // lives until the end of this function. It is checked before its parts are asked for, and it then has as many
+    // parts as it says, so the last one is there.
     unsafe {
-        let mut token = null_mut();
-        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-            return false;
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        if IsValidSid(sid) == 0 {
+            return None;
         }
-        let token = Handle(token);
-        let mut size = size_of::<T>() as u32;
-        GetTokenInformation(token.0, what, (&raw mut *about).cast(), size, &mut size) != 0
+        let count = *GetSidSubAuthorityCount(sid);
+        let last = count.checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, last.into()))
     }
 }
 

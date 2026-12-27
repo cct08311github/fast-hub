@@ -1,13 +1,14 @@
 //! Where the other tools are, and handing them something. Everything here may take seconds, so it runs on threads of
 //! its own and the window only gets the news.
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc, Mutex,
+        Arc,
     },
     thread,
 };
@@ -20,7 +21,10 @@ use fasthub_core::{
 use fasthub_win::system::{is_on_network, is_running, version_of};
 
 use super::Mail;
-use crate::hub::{Errand, Outcome};
+use crate::{
+    hub::{Errand, Outcome},
+    latest::{newest, Rounds},
+};
 
 pub enum News {
     Answered { source: Source, number: u64, reply: Reply },
@@ -29,7 +33,10 @@ pub enum News {
 }
 
 /// The program files of the tools that are there, by name.
-type Files = Arc<Mutex<BTreeMap<&'static str, PathBuf>>>;
+type Files = Arc<Rounds<BTreeMap<&'static str, PathBuf>>>;
+
+/// What the panel of FastNotes is to do, and who waits until that is done: it is told by the sender being dropped.
+type Wish = (Option<Beside>, Option<Sender<()>>);
 
 /// The panel of FastNotes beside the window.
 pub struct Beside {
@@ -44,7 +51,9 @@ pub struct Tools {
     files: Files,
     mail: Mail,
     askers: [Sender<Ask>; 2],
-    notes: Sender<Option<Beside>>,
+    notes: Sender<Wish>,
+    /// Whether the panel was ever wished for, so there may be one on the screen.
+    is_wished: Cell<bool>,
 }
 
 impl Tools {
@@ -60,12 +69,14 @@ impl Tools {
         let (notes, wishes) = mpsc::channel();
         let known = files.clone();
         thread::spawn(move || show_notes(&wishes, &known));
-        Self { files, mail, askers, notes }
+        Self { files, mail, askers, notes, is_wished: Cell::new(false) }
     }
 
     /// Looks for the program files anew. A drive that sleeps may take its time.
     pub fn look(&self, settings: &Settings) {
         let (own, files, mail) = (settings.tools.clone(), self.files.clone(), self.mail.clone());
+        // A look that is slow must not undo what a later one found.
+        let round = files.begin();
         thread::spawn(move || {
             let found: BTreeMap<_, _> = TOOLS
                 .into_iter()
@@ -75,10 +86,7 @@ impl Tools {
                 // Nothing is started from the network. Asked first, so that a server is not waited for.
                 .filter(|(_, file)| !is_on_network(file) && file.is_file())
                 .collect();
-            if let Ok(mut files) = files.lock() {
-                files.clone_from(&found);
-            }
-            mail.tell(News::Found(found).into());
+            files.finish(round, found, |found| mail.tell(News::Found(found.clone()).into()));
         });
     }
 
@@ -108,7 +116,18 @@ impl Tools {
 
     /// Lets FastNotes show what it finds beside the window, or close that again.
     pub fn show_notes(&self, wish: Option<Beside>) {
-        _ = self.notes.send(wish);
+        self.is_wished.set(self.is_wished.get() || wish.is_some());
+        _ = self.notes.send((wish, None));
+    }
+
+    /// Closes the panel, and gives what ends once FastNotes has answered. None when there never was one.
+    pub fn hide_notes(&self) -> Option<Receiver<()>> {
+        if !self.is_wished.get() {
+            return None;
+        }
+        let (done, gone) = mpsc::channel();
+        _ = self.notes.send((None, Some(done)));
+        Some(gone)
     }
 }
 
@@ -119,7 +138,7 @@ fn beside(tool: Program) -> Option<PathBuf> {
 }
 
 fn file_of(files: &Files, tool: Program) -> Option<PathBuf> {
-    files.lock().ok()?.get(tool.name()).cloned()
+    files.read().get(tool.name()).cloned()
 }
 
 fn request(action: Action) -> Request {
@@ -197,11 +216,11 @@ fn start(errand: &Errand, file: &Path) -> Outcome {
 
 /// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
 /// again until the window opens anew.
-fn show_notes(wishes: &Receiver<Option<Beside>>, files: &Files) {
+fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
     let (mut is_shown, mut is_known) = (false, true);
     while let Ok(first) = wishes.recv() {
-        // Only the latest wish counts.
-        let wish = wishes.try_iter().last().unwrap_or(first);
+        // Only the latest wish counts. Whoever waits is let go at the end of the round.
+        let (wish, _waiting) = newest(first, wishes.try_iter());
         let Some(file) = file_of(files, Program::FastNotes) else { continue };
         let tell = |action| ask(Program::FastNotes, &file, &request(action));
         match wish {

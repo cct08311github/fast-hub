@@ -4,6 +4,7 @@ use fasthub_core::{
     capture::{cut, window_at, Mark, Point, Rect, Screen, Shot, FRAME_COLOR},
     clipboard::{Content, History, Offer, Skipped, MOST_TEXT_BYTES},
     image::Image,
+    is_above,
     pins::{NotPinned, Pins},
     search::{Reply, Search, Source},
     settings::{Hotkey, Settings},
@@ -413,4 +414,14 @@ fn nothing_copied_is_in_the_output_of_a_test() {
     pins.add(item).unwrap();
     let said = format!("{:?} {item:?} {history:?} {pins:?}", item.content);
     assert!(!said.contains("private") && said.starts_with("Text "), "{said}");
+}
+
+#[test]
+fn a_program_has_more_rights_when_its_level_is_higher_or_unknown() {
+    let (medium, high) = (0x2000, 0x3000);
+    assert!(is_above(Some(high), Some(medium)));
+    assert!(!is_above(Some(medium), Some(medium)));
+    assert!(!is_above(Some(medium), Some(high)));
+    assert!(is_above(None, Some(medium)));
+    assert!(is_above(Some(medium), None));
 }

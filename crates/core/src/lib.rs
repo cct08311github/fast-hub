@@ -14,3 +14,12 @@ pub mod when;
 
 /// Milliseconds since Windows started.
 pub type Millis = u64;
+
+/// Whether a program whose integrity level is `other` has more rights than one of level `own`. What cannot be found
+/// out counts as more.
+pub fn is_above(other: Option<u32>, own: Option<u32>) -> bool {
+    match (other, own) {
+        (Some(other), Some(own)) => other > own,
+        _ => true,
+    }
+}

@@ -10,8 +10,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
     },
+    time::Duration,
 };
 
 use fast_protocol::{Action, Answer, Code, Program, Receiver as Listener, Server};
@@ -28,12 +29,12 @@ use fasthub_core::{
 };
 use fasthub_win::{
     clipboard::{self, put, Watcher},
-    keys, now,
+    keys::{self, Target},
+    now,
     pins::{set_aside, PinFile},
     screen,
     system::{
-        are_we_elevated, is_above_us, is_autostart, is_dark, is_first, is_on_network, local_time, program_of,
-        set_autostart, utc_now,
+        are_we_elevated, is_autostart, is_dark, is_first, is_on_network, local_time, program_of, set_autostart, utc_now,
     },
     Window,
 };
@@ -81,7 +82,7 @@ use self::{
     tray::{Pick, Tray, WM_TRAY},
 };
 use crate::{
-    hub::{Act, Hub, Mode, Press, Slot, SLOTS},
+    hub::{Act, Hub, Mode, Press, Registration, SessionWatch, Slot, SLOTS},
     shot::{End, Picker},
     view::{pixels, AfterLoss, Losses, View},
 };
@@ -94,6 +95,11 @@ const WM_LEFT: u32 = WM_APP + 2;
 /// `WM_WTSSESSION_CHANGE`.
 const SESSION_LEFT: [usize; 3] = [2, 4, 7];
 const TIMER: usize = 1;
+/// Tries again to be told when Windows is locked.
+const SESSION_TIMER: usize = 2;
+const SESSION_AGAIN: u32 = 3000;
+/// How long a screenshot waits for the panel of FastNotes to go.
+const PANEL_GOES: Duration = Duration::from_millis(600);
 /// Free between the window and the panel of FastNotes.
 const BESIDE: f32 = 8.0;
 /// How wide that panel is at least, or else it is left out, and at most.
@@ -179,7 +185,7 @@ struct App {
     /// Where the window is now, to move it only when something changes.
     place: RECT,
     /// The window the user worked in before.
-    before: Window,
+    before: Target,
     folder: PathBuf,
     may_save_settings: bool,
     pin_file: Option<PinFile>,
@@ -189,6 +195,7 @@ struct App {
     later: Vec<Later>,
     /// Another window of FastHub is in front.
     is_asking: bool,
+    session: SessionWatch,
 }
 
 thread_local! {
@@ -219,8 +226,7 @@ fn do_later(what: Later) {
     match what {
         Later::Paste => {
             let Some(before) = with(|app| app.before) else { return };
-            let is_told = !is_above_us(before) && keys::paste_into(before);
-            if !is_told {
+            if !keys::paste_into(before) {
                 say("已複製。請到要貼上的視窗按 Ctrl+V");
             }
         }
@@ -255,7 +261,7 @@ fn do_later(what: Later) {
                 Pick::Settings => show(Mode::Settings),
                 Pick::Capture => capture(),
                 Pick::Records => update(|app| app.hub.set_records(!is_recording)),
-                Pick::LockAll => update(|app| app.hub.lock_all()),
+                Pick::LockAll => update(|app| app.hub.lock_all(lock_state(), now())),
             }
         }
     }
@@ -282,6 +288,15 @@ fn show(mode: Mode) {
     update(|app| app.show(mode));
 }
 
+/// The number of the clipboard at a lock. What is done without it is said by the hub.
+fn lock_state() -> u32 {
+    let state = clipboard::sequence();
+    if state == 0 {
+        fast_log::error("ClipboardState", "Unknown");
+    }
+    state
+}
+
 fn capture() {
     if is_elsewhere() {
         return;
@@ -290,6 +305,10 @@ fn capture() {
         app.hide();
         app.hub.closed()
     });
+    // Waited for while the app is not borrowed. After the time, the picture is taken anyway.
+    if let Some(gone) = with(|app| app.tools.hide_notes()).flatten() {
+        _ = gone.recv_timeout(PANEL_GOES);
+    }
     // Until the window is really gone from the screen.
     for _ in 0..2 {
         // SAFETY: no conditions.
@@ -316,13 +335,13 @@ fn capture() {
 fn captured(end: End) {
     match end {
         End::Copy(image) => update(|app| match app.copy(&Content::Image(image.clone()), false) {
-            true => {
+            Some(state) => {
                 // Everything else that FastHub copies is in the list already.
-                let acts = app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), now());
+                let acts = app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), state, now());
                 app.tray.tell("截圖已複製");
                 acts
             }
-            false => app.hub.say("剪貼簿被別的程式占用，請再試一次"),
+            None => app.hub.say("剪貼簿被別的程式占用，請再試一次"),
         }),
         End::Note(image) => update(|app| app.hub.send_shot(&image, now())),
         End::Save(_) | End::Nothing => {}
@@ -394,21 +413,25 @@ impl App {
             }
             Act::Run(errand) => self.tools.run(errand),
             Act::Paste { content, is_secret } => {
-                if !self.copy(&content, is_secret) {
+                if self.copy(&content, is_secret).is_none() {
                     return self.hub.say("剪貼簿被別的程式占用，請再試一次");
                 }
-                keys::wait_for_enter();
+                let is_let_go = keys::wait_for_enter();
                 self.hide();
+                if !is_let_go {
+                    return self.hub.enter_stayed_down();
+                }
                 self.later.push(Later::Paste);
                 return self.hub.closed();
             }
             Act::Copy { content, is_secret } => {
                 return match self.copy(&content, is_secret) {
-                    true => vec![Act::Close],
-                    false => self.hub.say("剪貼簿被別的程式占用，請再試一次"),
+                    Some(_) => vec![Act::Close],
+                    None => self.hub.say("剪貼簿被別的程式占用，請再試一次"),
                 };
             }
             Act::Capture => self.later.push(Later::Capture),
+            Act::LockAll => return self.hub.lock_all(lock_state(), now()),
             Act::Close => {
                 self.hide();
                 return self.hub.closed();
@@ -479,20 +502,28 @@ impl App {
         program.is_some_and(|name| name.eq_ignore_ascii_case(&format!("{}.exe", Program::FastNotes.name())))
     }
 
-    fn copy(&self, content: &Content, is_secret: bool) -> bool {
+    /// The number of the clipboard with the content on it, or nothing when it did not get there.
+    fn copy(&self, content: &Content, is_secret: bool) -> Option<u32> {
         let done = put(Window(self.window.0 as isize), content, is_secret);
         if let Err(error) = &done {
             fast_log::error("Copy", error.raw_os_error().unwrap_or_default());
         }
-        done.is_ok()
+        done.ok()
     }
 
-    /// Does as the settings say, and writes them down.
+    /// Writes the settings down, and does as they say.
     fn follow_settings(&mut self, is_new: bool) -> Vec<Act> {
         let settings = self.hub.settings().clone();
-        if let Ok(mut never) = self.never.lock() {
-            never.clone_from(&settings.never_from);
+        let mut failed = Vec::new();
+        if is_new && !self.may_save_settings {
+            failed.push("設定檔讀不出來，也不能改名，所以這次的變更不會保留");
+        } else if is_new {
+            if let Err(error) = save_settings(&self.folder, &settings) {
+                fast_log::error("SaveSettings", &error);
+                failed.push("設定存不進磁碟，結束 FastHub 之後就會消失");
+            }
         }
+        self.never.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&settings.never_from);
         self.tools.look(&settings);
         if !settings.records {
             self.watcher = None;
@@ -502,20 +533,36 @@ impl App {
                 Ok(watcher) => self.watcher = Some(watcher),
                 Err(error) => {
                     fast_log::error("Watch", &error);
-                    return self.hub.say("Windows 不允許監看剪貼簿，所以沒有記錄");
+                    failed.push("Windows 不允許監看剪貼簿，所以沒有記錄");
                 }
             }
         }
-        if is_new && !self.may_save_settings {
-            return self.hub.say("設定檔讀不出來，也不能改名，所以這次的變更不會保留");
+        if failed.is_empty() {
+            Vec::new()
+        } else {
+            self.hub.say(&failed.join("。"))
         }
-        if is_new {
-            if let Err(error) = save_settings(&self.folder, &settings) {
-                fast_log::error("SaveSettings", &error);
-                return self.hub.say("設定存不進磁碟，結束 FastHub 之後就會消失");
+    }
+
+    /// Asks Windows to tell when it is locked, and again after a while when it does not take that.
+    fn watch_session(&mut self) -> Vec<Act> {
+        // SAFETY: a window of this thread.
+        let result = unsafe { WTSRegisterSessionNotification(self.window, NOTIFY_FOR_THIS_SESSION) };
+        let next = self.session.tried(result.is_ok());
+        // SAFETY: a window of this thread.
+        unsafe {
+            match next {
+                Registration::Again => _ = SetTimer(Some(self.window), SESSION_TIMER, SESSION_AGAIN, None),
+                Registration::Done | Registration::GivenUp => _ = KillTimer(Some(self.window), SESSION_TIMER),
             }
         }
-        Vec::new()
+        match result {
+            Err(error) if next == Registration::GivenUp => {
+                fast_log::error("Session", error.code().0);
+                self.hub.say("Windows 沒有告知何時鎖定，鎖定時不會自動清除像密碼的內容")
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn take_hotkeys(&mut self) {
@@ -545,8 +592,8 @@ impl App {
                     let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
                     self.hub.set_installed(there.collect());
                 }
-                Letter::Clipboard(clipboard::Event::Copied { content, program }) => {
-                    acts.extend(self.hub.copied(content, program, now()));
+                Letter::Clipboard(clipboard::Event::Copied { content, program, state }) => {
+                    acts.extend(self.hub.copied(content, program, state, now()));
                 }
                 Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
                 Letter::Show if overlay::is_open() || self.is_asking => {}
@@ -761,7 +808,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(0);
         }
         WM_MAIL => update(App::read_mail),
-        WM_TIMER => update(|app| app.hub.tick(now())),
+        WM_TIMER if wparam.0 == TIMER => update(|app| app.hub.tick(now())),
+        WM_TIMER if wparam.0 == SESSION_TIMER => update(App::watch_session),
         WM_HOTKEY => match SLOTS.into_iter().find(|slot| *slot as usize == wparam.0) {
             Some(Slot::Search) => toggle(Mode::Search),
             Some(Slot::Clipboard) => toggle(Mode::Clipboard),
@@ -837,7 +885,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_WTSSESSION_CHANGE if SESSION_LEFT.contains(&wparam.0) => {
             overlay::close(End::Nothing);
             if with(|_| ()).is_some() {
-                update(|app| app.hub.session_locked());
+                update(|app| app.hub.session_locked(lock_state(), now()));
             } else {
                 // Busy just now, but this must not be forgotten.
                 // SAFETY: only numbers are posted.
@@ -913,7 +961,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         letters,
         work: RECT::default(),
         place: RECT::default(),
-        before: Window(0),
+        before: Target::default(),
         folder,
         may_save_settings: loaded.may_be_saved,
         pin_file,
@@ -922,6 +970,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         taken: Vec::new(),
         later: Vec::new(),
         is_asking: false,
+        session: SessionWatch::default(),
     };
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     // Without it the others cannot call this one, but everything else works.
@@ -939,6 +988,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         }
         app.follow_settings(false)
     });
+    update(App::watch_session);
     if loaded.are_lost {
         say("設定讀不出來，所以先不記錄剪貼簿，請到設定檢查。原來的檔案還在");
     } else if with(|app| !app.taken.contains(&Slot::Search)) == Some(true) {
@@ -1002,7 +1052,6 @@ unsafe fn make_windows() -> Result<(HWND, HWND)> {
         let round = DWMWCP_ROUND;
         let size = size_of_val(&round) as u32;
         _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size);
-        _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         Ok((window, edit))
     }
 }
@@ -1037,6 +1086,11 @@ pub fn main() -> i32 {
         }
         Some("--request") => match fast_protocol::from_input(Program::FastHub, |action| OFFERED.contains(&action)) {
             fast_protocol::Incoming::Done(code) => return code,
+            // With more rights than the caller, nothing is taken over: this run ends here.
+            fast_protocol::Incoming::Mine(_, reply) if are_we_elevated() => {
+                reply.send(&Code::ACTION.into());
+                return 0;
+            }
             fast_protocol::Incoming::Mine(_, reply) => reply.send(&Code::TAKEN.into()),
         },
         Some("--background") | None => {}

@@ -257,7 +257,7 @@ report()
 release("FastPdf", "1.15.0", {"FastPdf.exe": "fifteen"})
 with held(state_folder / "FastPdf.fastsig"):
     code, text = run("install", releases, "FastPdf")
-    assert code == 0x80070020 and "讀寫檔案失敗" in text and "損壞" not in text
+    assert code == 1 and "讀寫檔案失敗" in text and "損壞" not in text
 assert (PDF / "FastPdf.exe").read_text() == "fourteen"
 
 # What is damaged is told and noted.

@@ -176,6 +176,13 @@ impl Picker {
     }
 
     pub fn act(&mut self, what: Do) -> Option<End> {
+        // While the button is down, the picture is not finished. Back lets go of what is being dragged.
+        if self.from.is_some() {
+            if what == Do::Back {
+                self.from = None;
+            }
+            return None;
+        }
         if what == Do::Enter && self.edit.is_none() {
             let area = self.under_pointer()?;
             self.take(area);

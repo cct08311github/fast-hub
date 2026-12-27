@@ -12,7 +12,7 @@ use fasthub_core::Millis;
 use windows_sys::Win32::{Foundation::HWND, System::SystemInformation::GetTickCount64};
 
 /// A window of any program. Windows checks it at every call, so it may be gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Window(pub isize);
 
 impl Window {

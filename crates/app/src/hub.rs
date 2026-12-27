@@ -15,6 +15,7 @@ use fasthub_core::{
     image::Image,
     pins::{NotPinned, Pins},
     search::{Ask, Command, Line, Reply, Search, Source},
+    secret::looks_secret,
     settings::{Hotkey, Settings, TOOLS},
     text::{lower, shown},
     when::{ago, Time},
@@ -26,6 +27,9 @@ use zeroize::Zeroizing;
 const MOST_LINES: usize = 12;
 /// How long a message stays.
 const NOTICE: Millis = 6000;
+/// How long nothing is recorded after a lock at which Windows did not give the number of the clipboard.
+const UNPLACED: Millis = 30_000;
+const UNPLACED_WORDS: &str = "Windows 沒有告知剪貼簿的狀態，接下來 30 秒複製的內容可能不會記錄";
 const NO_KEY: &str = "沒有設定";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +86,8 @@ pub enum Act {
         is_secret: bool,
     },
     Capture,
+    /// To be answered with `lock_all`, which needs the number of the clipboard.
+    LockAll,
     Close,
     /// What the input box is to hold now.
     SetText(String),
@@ -242,6 +248,59 @@ enum Locked {
     Unknown,
 }
 
+/// Where a lock came between the copies. One that is read after it may be from before.
+#[derive(Default)]
+struct Boundary {
+    /// The number of the clipboard at the latest lock.
+    state: Option<u32>,
+    /// Without a number, only time tells: everything until then counts as before.
+    until: Millis,
+}
+
+impl Boundary {
+    fn set(&mut self, state: u32, now: Millis) {
+        match state {
+            0 => self.until = now + UNPLACED,
+            _ => self.state = Some(state),
+        }
+    }
+
+    /// The numbers go up and begin anew after the largest one. 0 is no number.
+    fn is_after(&self, state: u32, now: Millis) -> bool {
+        let is_older = |lock: u32| state != 0 && state.wrapping_sub(lock) as i32 <= 0;
+        now < self.until || self.state.is_some_and(is_older)
+    }
+}
+
+/// How often Windows is asked anew to tell when it is locked.
+const MOST_RETRIES: u32 = 10;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Registration {
+    Done,
+    Again,
+    GivenUp,
+}
+
+/// Counts the tries to be told when Windows is locked.
+#[derive(Default)]
+pub struct SessionWatch {
+    retries: u32,
+}
+
+impl SessionWatch {
+    pub fn tried(&mut self, is_done: bool) -> Registration {
+        if is_done {
+            Registration::Done
+        } else if self.retries < MOST_RETRIES {
+            self.retries += 1;
+            Registration::Again
+        } else {
+            Registration::GivenUp
+        }
+    }
+}
+
 struct Notice {
     words: String,
     until: Millis,
@@ -268,6 +327,12 @@ pub struct Hub {
     running: usize,
     /// While everything is being locked: how many tools have not told yet, and how the others ended.
     locking: Option<(usize, Vec<(Program, Locked)>)>,
+    /// Everything from before this was locked away.
+    locked_all: Boundary,
+    /// What looks like a password from before this was.
+    locked_session: Boundary,
+    /// The number of the clipboard was not known at the lock that is under way.
+    is_lock_unplaced: bool,
     /// Goes up whenever the window opens, closes or shows something else.
     page: u64,
     /// The settings could not be read. Nothing is recorded until the user says so, because they may have wished that.
@@ -302,6 +367,9 @@ impl Hub {
             notice: None,
             running: 0,
             locking: None,
+            locked_all: Boundary::default(),
+            locked_session: Boundary::default(),
+            is_lock_unplaced: false,
             page: 0,
             is_reset: false,
             recording: None,
@@ -562,31 +630,27 @@ impl Hub {
 
     pub fn press(&mut self, press: Press, now: Millis) -> Vec<Act> {
         self.now = now;
-        // The entry this key is about: with a number that one, otherwise the chosen one.
-        let meant = |hub: &Self| match press {
-            Press::Digit(number) => hub.numbered(number),
-            _ => hub.list.selected(),
+        // The entry this key is about, when it is about one: with a number that one, otherwise the chosen one.
+        let meant = |hub: &Self| {
+            let at = match press {
+                _ if hub.recording.is_some() || hub.is_adding => return None,
+                Press::Digit(number) => hub.numbered(number),
+                Press::Enter | Press::ShiftEnter | Press::CtrlEnter => hub.list.selected(),
+                Press::Delete | Press::Pin | Press::Note => hub.list.selected(),
+                Press::Move(_) | Press::Escape | Press::F1 | Press::F2 | Press::F3 => return None,
+            };
+            Some(at.and_then(|at| hub.rows.0.get(at)).map(|(_, entry, _)| entry.clone()))
         };
-        self.after_expiry(now, meant, |hub| hub.pressed(press, now))
-    }
-
-    /// Lets what is too old go first, also when the timer has not yet come. When the entry that was meant went with
-    /// it, nothing else is done: otherwise the one that moved up would be taken for it.
-    fn after_expiry(
-        &mut self,
-        now: Millis,
-        meant: impl Fn(&Self) -> Option<usize>,
-        then: impl FnOnce(&mut Self) -> Vec<Act>,
-    ) -> Vec<Act> {
-        let entry = |hub: &Self| meant(hub).and_then(|at| hub.rows.0.get(at)).map(|(_, entry, _)| entry.clone());
-        let before = entry(self);
+        let before = meant(self);
+        // What is too old goes first, also when the timer has not yet come.
         if !self.history.expire(now) {
-            return then(self);
+            return self.pressed(press, now);
         }
         self.refresh();
         let mut acts = vec![Act::Forget];
-        if entry(self) == before {
-            acts.extend(then(self));
+        // When the entry that was meant went, the one that moved up must not be taken for it.
+        if meant(self) == before {
+            acts.extend(self.pressed(press, now));
         }
         acts
     }
@@ -636,7 +700,16 @@ impl Hub {
     /// The mouse, in the coordinates of the window.
     pub fn mouse(&mut self, event: Event, now: Millis) -> Vec<Act> {
         self.now = now;
-        self.after_expiry(now, |hub| hub.list.selected(), |hub| hub.moused(event))
+        if !self.history.expire(now) {
+            return self.moused(event);
+        }
+        self.refresh();
+        let mut acts = vec![Act::Forget];
+        // The rows may have moved under the pointer.
+        if !matches!(event, Event::Down(..) | Event::DoubleClick(..)) {
+            acts.extend(self.moused(event));
+        }
+        acts
     }
 
     fn moused(&mut self, event: Event) -> Vec<Act> {
@@ -707,7 +780,7 @@ impl Hub {
             Command::Capture => vec![Act::Capture],
             Command::Note => self.run(Program::FastNotes, Action::QuickNote {}, true),
             Command::OpenVault => self.run(Program::FastVault, Action::Show {}, true),
-            Command::LockAll => self.lock_all(),
+            Command::LockAll => vec![Act::LockAll],
         }
     }
 
@@ -720,8 +793,12 @@ impl Hub {
         vec![Act::Run(Errand { tool, action, is_starting, page: self.page })]
     }
 
-    /// Empties everything here, and locks the tools that keep secrets. It works without the window too.
-    pub fn lock_all(&mut self) -> Vec<Act> {
+    /// Empties everything here, and locks the tools that keep secrets. It works without the window too. `state` is the
+    /// number of the clipboard now.
+    pub fn lock_all(&mut self, state: u32, now: Millis) -> Vec<Act> {
+        self.now = now;
+        self.locked_all.set(state, now);
+        self.is_lock_unplaced |= state == 0;
         self.history.clear();
         self.was_too_large = false;
         self.search.close();
@@ -756,8 +833,12 @@ impl Hub {
         if !failed.is_empty() {
             words += &format!("。無法確認 {failed} 已鎖定，請到它的視窗確認");
         }
+        let is_unplaced = std::mem::take(&mut self.is_lock_unplaced);
+        if is_unplaced {
+            words += &format!("。{UNPLACED_WORDS}");
+        }
         let mut acts = self.say(&words);
-        if !failed.is_empty() && acts.is_empty() {
+        if (!failed.is_empty() || is_unplaced) && acts.is_empty() {
             // Said where it stays, too: the window may close at any moment.
             acts.push(Act::Tell(words));
         }
@@ -859,9 +940,13 @@ impl Hub {
 
     // The clipboard.
 
-    pub fn copied(&mut self, content: Content, program: Option<String>, now: Millis) -> Vec<Act> {
+    /// `state` is the number of the clipboard that this was on.
+    pub fn copied(&mut self, content: Content, program: Option<String>, state: u32, now: Millis) -> Vec<Act> {
         self.now = now;
-        if !self.settings.records {
+        let is_secret = matches!(&content, Content::Text(text) if looks_secret(text));
+        let is_locked_away =
+            self.locked_all.is_after(state, now) || (is_secret && self.locked_session.is_after(state, now));
+        if !self.settings.records || is_locked_away {
             return Vec::new();
         }
         self.was_too_large = self.history.add(content, program, now) == Err(Skipped::TooLarge);
@@ -886,12 +971,22 @@ impl Hub {
         }
     }
 
-    /// Windows was locked.
-    pub fn session_locked(&mut self) -> Vec<Act> {
+    /// Windows was locked. `state` is the number of the clipboard now.
+    pub fn session_locked(&mut self, state: u32, now: Millis) -> Vec<Act> {
+        self.now = now;
+        self.locked_session.set(state, now);
         self.history.clear_secrets();
         self.refresh();
         let mut acts = self.close_if_open();
         acts.push(Act::Forget);
+        acts.extend((state == 0).then(|| Act::Tell(UNPLACED_WORDS.into())));
+        acts
+    }
+
+    /// Enter did not come up, so nothing is pasted: it would come again in the window that is pasted into.
+    pub fn enter_stayed_down(&mut self) -> Vec<Act> {
+        let mut acts = self.closed();
+        acts.extend(self.say("已複製。請放開 Enter，再到要貼上的視窗按 Ctrl+V"));
         acts
     }
 

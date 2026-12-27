@@ -4,17 +4,23 @@
 #![cfg(windows)]
 use std::{
     fs::{self, File},
+    io::Read,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
 
+use fasthub_core::image::Image;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Foundation::{HGLOBAL, HWND, LPARAM, RECT, WPARAM},
+        System::{
+            DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
         UI::{
             Input::KeyboardAndMouse::{
                 SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
@@ -32,10 +38,29 @@ use windows::{
 /// Ends the program when the test ends, however it does.
 struct Running(Child);
 
+impl Running {
+    /// Waits for it to end by itself, but not forever.
+    #[track_caller]
+    fn ended(&mut self, what: &str) -> ExitStatus {
+        let mut status = None;
+        soon(what, || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         _ = self.0.kill();
-        _ = self.0.wait();
+        // A test that has failed already must not fail here once more.
+        for _ in 0..1000 {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -61,7 +86,7 @@ impl Folder {
 
 /// Waits until it is so, and says how long that took.
 #[track_caller]
-fn soon(what: &str, is_so: impl Fn() -> bool) -> Duration {
+fn soon(what: &str, mut is_so: impl FnMut() -> bool) -> Duration {
     let start = Instant::now();
     while !is_so() {
         assert!(start.elapsed() < Duration::from_secs(10), "waited in vain: {what}");
@@ -147,6 +172,25 @@ fn lay_out() -> Folder {
     folder
 }
 
+/// The picture on the clipboard, as another program gets it.
+fn copied_picture() -> Option<Image> {
+    // SAFETY: the clipboard is closed again, and the memory is locked while it is read and as long as is said.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let memory = GetClipboardData(8).ok().map(|handle| HGLOBAL(handle.0));
+        let image = memory.and_then(|memory| {
+            let bytes = GlobalLock(memory);
+            let image = (!bytes.is_null())
+                .then(|| Image::from_dib(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory))))
+                .flatten();
+            _ = GlobalUnlock(memory);
+            image
+        });
+        _ = CloseClipboard();
+        image
+    }
+}
+
 const HUB: PCWSTR = w!("FastHub");
 const CAPTURE: PCWSTR = w!("FastHubCapture");
 const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
@@ -155,8 +199,12 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
     let folder = lay_out();
-    let told = Command::new(folder.file("FastHub")).arg("--capabilities").output().unwrap();
-    assert!(String::from_utf8(told.stdout).unwrap().contains(r#""actions":["show"]"#));
+    let mut asked = Command::new(folder.file("FastHub"));
+    let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
+    assert!(asked.ended("the capabilities").success());
+    let mut told = String::new();
+    asked.0.stdout.take().unwrap().read_to_string(&mut told).unwrap();
+    assert!(told.contains(r#""actions":["show"]"#));
 
     let _tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| folder.start(tool));
     let mut notepad = Running(Command::new("notepad.exe").spawn().unwrap());
@@ -231,6 +279,27 @@ fn like_a_user() {
     soon("it is gone", || is_gone(CAPTURE));
     soon("the picture arrives", || folder.asked("FastNotes").contains("Capture(Capture"));
 
+    // And one that is copied: what is covered is gone from what other programs get.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F2]);
+    soon("the picture of the screen", || is_in_front(CAPTURE));
+    drag((100, 100), (300, 200));
+    drag((120, 120), (180, 140));
+    press(&[VK_CONTROL, letter(b'c')]);
+    soon("it is gone", || is_gone(CAPTURE));
+    let mut copied = None;
+    soon("the picture is on the clipboard", || {
+        copied = copied_picture();
+        copied.is_some()
+    });
+    let copied = copied.unwrap();
+    assert_eq!((copied.width(), copied.height()), (201, 101));
+    for y in 20..=40 {
+        let row = &copied.pixels()[(y * copied.width() + 20) * 3..][..61 * 3];
+        assert!(row.iter().all(|byte| *byte == 0), "row {y} is not covered");
+    }
+
     // And one that is left again.
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
@@ -261,8 +330,7 @@ fn like_a_user() {
     // Starting it again only shows the one that runs.
     let mut second = folder.start("FastHub");
     soon("the first one shows itself", || is_in_front(HUB));
-    soon("the second one ends", || true);
-    assert!(second.0.wait().unwrap().success());
+    assert!(second.ended("the second one ends").success());
     assert!(hub.0.try_wait().unwrap().is_none(), "the first one still runs");
     assert!(notepad.0.try_wait().unwrap().is_none());
 }

@@ -1,6 +1,6 @@
 //! The files of FastHub: settings, pinned texts, and pictures the user saves.
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -8,14 +8,17 @@ use fast_protocol::Program;
 use fasthub_core::{image::Image, settings::Settings};
 use fasthub_win::{pins::set_aside, system::write_whole};
 use windows::{
-    core::{w, Interface, Result, GUID, HSTRING, PCWSTR},
+    core::{w, Interface, Result, GUID, HSTRING},
     Win32::{
-        Foundation::{E_FAIL, GENERIC_WRITE, HWND},
+        Foundation::{E_FAIL, HGLOBAL, HWND},
         Graphics::Imaging::{
             CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, IWICImagingFactory,
             WICBitmapEncoderNoCache,
         },
-        System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
+        System::Com::{
+            CoCreateInstance, CoTaskMemFree, StructuredStorage::CreateStreamOnHGlobal, CLSCTX_INPROC_SERVER,
+            STREAM_SEEK_END, STREAM_SEEK_SET,
+        },
         UI::Shell::{
             Common::COMDLG_FILTERSPEC, FOLDERID_LocalAppData, FileOpenDialog, FileSaveDialog, IFileDialog,
             IFileOpenDialog, IFileSaveDialog, SHGetKnownFolderPath, FOS_FORCEFILESYSTEM, KF_FLAG_DEFAULT,
@@ -23,6 +26,8 @@ use windows::{
         },
     },
 };
+
+use crate::store::{self, Loaded};
 
 /// `%LOCALAPPDATA%\FastHub`, asked of Windows and not of the environment.
 pub fn folder() -> Option<PathBuf> {
@@ -35,35 +40,13 @@ pub fn folder() -> Option<PathBuf> {
     }
 }
 
-pub struct Loaded {
-    pub settings: Settings,
-    /// They could not be read, and these are the first ones.
-    pub are_lost: bool,
-    /// Writing them down destroys nothing that is still needed.
-    pub may_be_saved: bool,
-}
-
 /// Reads the settings. A damaged file is kept under another name.
 pub fn read_settings(folder: &Path) -> Loaded {
-    let file = folder.join("settings.json");
-    let lost = |may_be_saved| Loaded { settings: Settings::default(), are_lost: true, may_be_saved };
-    match fs::read(&file) {
-        Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(Settings::from_text) {
-            Some(settings) => Loaded { settings, are_lost: false, may_be_saved: true },
-            None => {
-                fast_log::error("ReadSettings", &io::Error::from(io::ErrorKind::InvalidData));
-                lost(set_aside(&file).is_ok())
-            }
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Loaded { settings: Settings::default(), are_lost: false, may_be_saved: true }
-        }
-        // It may be whole, and only in use by another program.
-        Err(error) => {
-            fast_log::error("ReadSettings", &error);
-            lost(false)
-        }
+    let loaded = store::read_settings(folder, set_aside, write_whole);
+    for error in &loaded.problems {
+        fast_log::error("ReadSettings", error);
     }
+    loaded
 }
 
 pub fn save_settings(folder: &Path, settings: &Settings) -> io::Result<()> {
@@ -114,14 +97,20 @@ fn ask(dialog: &IFileDialog, owner: HWND) -> Option<String> {
     }
 }
 
+/// The file is only replaced once the whole picture is there.
 fn write_png(image: &Image, file: &str) -> Result<()> {
+    store::replace_file(Path::new(file), &png(image)?)?;
+    Ok(())
+}
+
+fn png(image: &Image) -> Result<Vec<u8>> {
     let (width, height, stride) = (image.width() as u32, image.height() as u32, image.width() as u32 * 3);
-    let name = HSTRING::from(file);
-    // SAFETY: every value outlives its call, and the pixels are as many as the size says.
+    // SAFETY: every value outlives its call, the pixels are as many as the size says, and the bytes read fit into the
+    // buffer whose length is passed.
     unsafe {
         let wic: IWICImagingFactory = create(&CLSID_WICImagingFactory)?;
-        let stream = wic.CreateStream()?;
-        stream.InitializeFromFilename(PCWSTR(name.as_ptr()), GENERIC_WRITE.0)?;
+        // In memory that goes with the stream.
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
         let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let (mut frame, mut options) = (None, None);
@@ -137,6 +126,16 @@ fn write_png(image: &Image, file: &str) -> Result<()> {
         }
         frame.WritePixels(height, stride, image.pixels())?;
         frame.Commit()?;
-        encoder.Commit()
+        encoder.Commit()?;
+        let mut size = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0; u32::try_from(size).map_err(|_| E_FAIL)? as usize];
+        let mut read = 0;
+        stream.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut read)).ok()?;
+        if read as usize != bytes.len() {
+            return Err(E_FAIL.into());
+        }
+        Ok(bytes)
     }
 }

@@ -348,7 +348,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             _ = unsafe { ReleaseCapture() };
         }
         WM_CAPTURECHANGED => {
-            with(|overlay| overlay.picker.capture_lost());
+            with(|overlay| {
+                overlay.picker.capture_lost();
+                overlay.redraw();
+            });
         }
         WM_RBUTTONUP => act(Do::Back),
         WM_KEYDOWN => key(wparam.0 as u16),

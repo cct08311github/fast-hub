@@ -17,7 +17,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::Window;
+use crate::{system::is_above_us, Window};
 
 /// Takes a combination from all programs. `window` of this thread gets `WM_HOTKEY` with the id.
 pub fn take(window: Window, id: i32, hotkey: Hotkey) -> io::Result<()> {
@@ -35,39 +35,57 @@ pub fn give_back(window: Window, id: i32) {
     unsafe { UnregisterHotKey(window.raw(), id) };
 }
 
+/// A window to paste into, with whose it is. Windows gives the number of a window that is gone to another one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub window: Window,
+    process: u32,
+    thread: u32,
+}
+
+impl Target {
+    fn of(window: Window) -> Self {
+        let mut process = 0;
+        // SAFETY: only fills the value. A window that is gone gives 0.
+        let thread = unsafe { GetWindowThreadProcessId(window.raw(), &mut process) };
+        Self { window, process, thread }
+    }
+}
+
 /// The window to paste into later: the one in front, unless it belongs to this program or to the taskbar, which are in
 /// front only because the user went there to open FastHub.
-pub fn window_to_paste_into() -> Window {
-    let window = window_in_front();
+pub fn window_to_paste_into() -> Target {
+    let target = Target::of(window_in_front());
+    let window = target.window;
     let mut class = [0u16; 32];
     // SAFETY: the length goes with the buffer, and a window that is gone only gives an error.
     let is_other = unsafe {
-        let mut process = 0;
-        GetWindowThreadProcessId(window.raw(), &mut process);
         let length = GetClassNameW(window.raw(), class.as_mut_ptr(), class.len() as i32);
         let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
         let is_taskbar = class.starts_with("Shell_")
             || class == "NotifyIconOverflowWindow"
             || class.starts_with("TopLevelWindowForOverflow");
-        process != GetCurrentProcessId() && !is_taskbar
+        target.process != GetCurrentProcessId() && !is_taskbar
     };
     if is_other {
-        window
+        target
     } else {
-        Window(0)
+        Target::of(Window(0))
     }
 }
 
-/// Waits until Enter is let go, but not forever: held down, it would come again in the window that is pasted into.
-pub fn wait_for_enter() {
+/// Waits until Enter is let go, but not forever. False when it is still held: then nothing may be pasted, because it
+/// would come again in the window that is pasted into.
+pub fn wait_for_enter() -> bool {
     // SAFETY: no conditions.
     let is_held = || unsafe { GetAsyncKeyState(VK_RETURN.into()) } < 0;
-    _ = (0..4).any(|_| soon(|| !is_held()));
+    (0..4).any(|_| soon(|| !is_held()))
 }
 
-/// Brings a window back to the front and presses Ctrl+V in it. False when it does not come to the front: then nothing
-/// is pressed, because the keys would go to some other program.
-pub fn paste_into(window: Window) -> bool {
+/// Brings a window back to the front and presses Ctrl+V in it. False when the user has to do that: the window does not
+/// come to the front or is not the one it was, it has more rights, or Windows does not take all the keys.
+pub fn paste_into(target: Target) -> bool {
+    let window = target.window;
     // SAFETY: a window that is gone only gives an error.
     unsafe { SetForegroundWindow(window.raw()) };
     if window.0 == 0 || !soon(|| window_in_front() == window) {
@@ -84,8 +102,23 @@ pub fn paste_into(window: Window) -> bool {
     let held = held.into_iter().filter(|key| unsafe { GetAsyncKeyState((*key).into()) } < 0);
     let presses = [(VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true)];
     let inputs: Vec<INPUT> = held.map(|key| (key, true)).chain(presses).map(|(key, is_up)| input(key, is_up)).collect();
+    // Asked right before sending. These are calls of their own, so a very short gap remains in which the window in
+    // front can still change; nothing can close it.
+    if is_above_us(window) || window_in_front() != window || Target::of(window) != target {
+        return false;
+    }
+    let sent = send(&inputs);
+    if sent > 0 && sent < inputs.len() {
+        // Nothing must stay held down.
+        send(&[input(VK_V, true), input(VK_CONTROL, true)]);
+    }
+    sent == inputs.len()
+}
+
+/// How many of them Windows took.
+fn send(inputs: &[INPUT]) -> usize {
     // SAFETY: the length is that of the list, and the size that of its entries.
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == inputs.len() as u32 }
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) as usize }
 }
 
 /// Waits up to a quarter of a second.
