@@ -132,45 +132,75 @@ pub fn cut(screens: &[Screen], area: &Rect) -> Option<Image> {
     Some(image)
 }
 
+/// What is drawn onto a screenshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Nothing below it is left.
+    Cover(Rect),
+    /// A red frame that points something out.
+    Frame(Rect),
+}
+
+/// Blue, green, red.
+pub const FRAME_COLOR: [u8; 3] = [0x1E, 0x26, 0xE5];
+
 /// A screenshot while it is being worked on. Only `result` gives a picture away, and in that one the covered pixels
 /// are gone.
 pub struct Shot {
     image: Image,
-    covers: Vec<Rect>,
+    marks: Vec<Mark>,
 }
 
 impl Shot {
     pub fn new(image: Image) -> Self {
-        Self { image, covers: Vec::new() }
+        Self { image, marks: Vec::new() }
     }
 
-    /// The picture without covers, only for drawing it on the screen.
-    pub fn original(&self) -> &Image {
-        &self.image
-    }
-
-    pub fn covers(&self) -> &[Rect] {
-        &self.covers
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
     }
 
     /// Positions count from the upper left corner of the picture. False when nothing of the picture is touched.
-    pub fn cover(&mut self, area: Rect) -> bool {
+    pub fn add(&mut self, mark: Mark) -> bool {
         let whole = Rect::new(0, 0, self.image.width() as i32, self.image.height() as i32);
-        let part = whole.and_then(|whole| whole.common(&area));
-        self.covers.extend(part);
-        part.is_some()
+        let within = |area: Rect| whole.and_then(|whole| whole.common(&area));
+        let mark = match mark {
+            Mark::Cover(area) => within(area).map(Mark::Cover),
+            Mark::Frame(area) => within(area).map(Mark::Frame),
+        };
+        self.marks.extend(mark);
+        mark.is_some()
     }
 
-    pub fn uncover_last(&mut self) {
-        self.covers.pop();
+    /// Takes the last mark back. False when there is none.
+    pub fn undo(&mut self) -> bool {
+        self.marks.pop().is_some()
     }
 
-    /// The picture with every covered pixel overwritten in black.
+    /// How wide the lines of a frame are: visible also on a large picture.
+    pub fn line(&self) -> usize {
+        (self.image.width().max(self.image.height()) / 400).clamp(2, 6)
+    }
+
+    /// The picture with its marks, in the order they were made. Every covered pixel is overwritten.
     pub fn result(&self) -> Image {
         let mut image = self.image.clone();
-        for area in &self.covers {
-            for y in area.top..area.bottom {
-                image.row_mut(y as usize, area.left as usize, area.width()).fill(0);
+        let line = self.line();
+        for mark in &self.marks {
+            let (Mark::Cover(area) | Mark::Frame(area)) = mark;
+            let (width, height) = (area.width(), area.height());
+            for y in 0..height {
+                let row = image.row_mut(area.top as usize + y, area.left as usize, width);
+                match mark {
+                    Mark::Cover(_) => row.fill(0),
+                    Mark::Frame(_) => {
+                        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+                            if y.min(height - 1 - y) < line || x.min(width - 1 - x) < line {
+                                pixel.copy_from_slice(&FRAME_COLOR);
+                            }
+                        }
+                    }
+                }
             }
         }
         image

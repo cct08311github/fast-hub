@@ -1,4 +1,5 @@
 //! Runs the samples in `testcases/`, which another language could use as they are.
+use fast_protocol::Program;
 use fasthub_core::{
     search::{Item, Line, Reply, Search, Source},
     secret::looks_secret,
@@ -59,7 +60,7 @@ fn label(line: &Line) -> String {
     match line {
         Line::Command(_, name) => (*name).into(),
         Line::Item(_, item) => item.name.clone(),
-        Line::FindIn(source) => format!("find:{}", name(*source)),
+        Line::FindIn(tool) => format!("find:{}", tool.name()),
     }
 }
 
@@ -84,7 +85,11 @@ fn reply(step: &Value) -> Reply {
 #[test]
 fn searches() {
     for case in cases("search") {
-        let mut search = Search::new(8);
+        let is_finder =
+            |tool: &Program| case["finders"].as_array().is_some_and(|all| all.contains(&tool.name().into()));
+        let finders = [Program::FastFiles, Program::FastPdf].into_iter().filter(is_finder).collect();
+        let mut search = Search::new(8, finders);
+        let commands: Vec<Value> = search.lines().iter().map(|line| label(line).into()).collect();
         let mut sent = Vec::new();
         for step in case["steps"].as_array().unwrap() {
             let place = format!("{}: {step}", case["name"]);
@@ -118,7 +123,8 @@ fn searches() {
                 sent.extend(asks.into_iter().map(|ask| (ask.source, ask.text, ask.number)));
             }
             let lines = search.lines();
-            if let Some(expected) = step["lines"].as_array() {
+            let expected = if step["lines"] == "all commands" { Some(&commands) } else { step["lines"].as_array() };
+            if let Some(expected) = expected {
                 assert_eq!(&lines.iter().map(|l| label(l).into()).collect::<Vec<Value>>(), expected, "{place}");
             }
             if let Some(expected) = step.get("chosen") {

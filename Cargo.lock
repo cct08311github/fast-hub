@@ -36,7 +36,7 @@ dependencies = [
 [[package]]
 name = "fast-protocol"
 version = "0.1.0"
-source = "git+https://github.com/cct08311github/fast-common?rev=ecdac1a#ecdac1a55a0a501dcfd1429cd5376127699c0ca1"
+source = "git+https://github.com/cct08311github/fast-common?rev=e427e46250297fc8c85bba638f40404439ce7be1#e427e46250297fc8c85bba638f40404439ce7be1"
 dependencies = [
  "serde",
  "serde_json",

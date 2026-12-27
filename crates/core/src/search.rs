@@ -2,7 +2,7 @@
 //! happens elsewhere. Nothing is indexed or written down.
 //!
 //! There is no source for the password safe, so its entries cannot appear here even by mistake.
-use fast_protocol::{Answer, Code};
+use fast_protocol::{Answer, Code, Program};
 
 use crate::{text::shown, Millis};
 
@@ -31,14 +31,16 @@ pub enum Command {
     Note,
     LockAll,
     OpenVault,
+    Settings,
 }
 
-const COMMANDS: [(Command, &str, &[&str]); 5] = [
+const COMMANDS: [(Command, &str, &[&str]); 6] = [
     (Command::Clipboard, "開啟剪貼簿", &["剪貼簿", "貼上", "clipboard", "paste"]),
     (Command::Capture, "截圖", &["擷取", "螢幕", "capture", "screenshot"]),
     (Command::Note, "記一筆", &["筆記", "note"]),
     (Command::LockAll, "鎖定全部", &["鎖", "lock"]),
     (Command::OpenVault, "開啟保險箱", &["密碼", "密码", "帳號", "password", "vault"]),
+    (Command::Settings, "設定", &["设置", "快速鍵", "settings", "options"]),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,12 +118,12 @@ fn read_item(source: Source, item: &serde_json::Value) -> Option<Item> {
 pub enum Line {
     Command(Command, &'static str),
     Item(Source, Item),
-    /// "Find in this tool": for a tool that is not open.
-    FindIn(Source),
+    /// "Find in this tool", which looks into the files themselves or, for hosts, is not open.
+    FindIn(Program),
 }
 
 impl Line {
-    fn is_same(&self, other: &Self) -> bool {
+    pub fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Item(a, x), Self::Item(b, y)) => a == b && x.id == y.id,
             _ => self == other,
@@ -149,6 +151,8 @@ struct Group {
 pub struct Search {
     /// How many lines the window shows.
     most: usize,
+    /// The tools that can go on searching with the same text.
+    finders: Vec<Program>,
     text: String,
     /// Goes up with every change of the text.
     number: u64,
@@ -161,9 +165,20 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn new(most: usize) -> Self {
+    pub fn new(most: usize, finders: Vec<Program>) -> Self {
         let groups = SOURCES.map(|source| Group { source, waiting: None, answered: 0, reply: None });
-        Self { most, text: String::new(), number: 0, typed_at: 0, groups, chosen: None, is_settled: false }
+        let mut search = Self {
+            most,
+            finders,
+            text: String::new(),
+            number: 0,
+            typed_at: 0,
+            groups,
+            chosen: None,
+            is_settled: false,
+        };
+        search.choose_again();
+        search
     }
 
     pub fn set_text(&mut self, text: &str, now: Millis) {
@@ -187,8 +202,13 @@ impl Search {
         self.text.clear();
         self.number += 1;
         self.groups.iter_mut().for_each(|group| group.reply = None);
-        self.chosen = None;
         self.is_settled = false;
+        self.choose_again();
+    }
+
+    /// The text as it is asked for.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// The questions to send now. Each has to be ended with `answer`, also when it fails.
@@ -216,7 +236,8 @@ impl Search {
         group.answered = number;
         group.reply = Some(reply);
         self.choose_again();
-        self.is_settled = true;
+        // Not on the last resort: what is found may still come in above it.
+        self.is_settled = !matches!(self.chosen, None | Some(Line::FindIn(_)));
     }
 
     /// Whether a tool has not answered in time. Its old entries, which belong to an earlier text, are dropped.
@@ -245,11 +266,12 @@ impl Search {
         pause.into_iter().chain(patience).min()
     }
 
-    /// The lines to show: commands, then files, then hosts. Every group gets three lines before the
-    /// first ones may fill the rest, so a host is not pushed out by twenty files.
+    /// The lines to show: commands, then files, then hosts, then where to go on. Every group gets three lines before
+    /// the first ones may fill the rest, so a host is not pushed out by twenty files.
     pub fn lines(&self) -> Vec<Line> {
-        let groups = [self.commands(), self.lines_of(Source::Files), self.lines_of(Source::Hosts)];
-        let mut shares = [0; 3];
+        let finders = self.finders.iter().filter(|_| !self.text.is_empty()).map(|tool| Line::FindIn(*tool)).collect();
+        let groups = [self.commands(), self.lines_of(Source::Files), self.lines_of(Source::Hosts), finders];
+        let mut shares = [0; 4];
         let mut left = self.most;
         for limit in [LINES_FOR_ALL, usize::MAX] {
             for (share, group) in shares.iter_mut().zip(&groups) {
@@ -285,11 +307,11 @@ impl Search {
         self.chosen = kept.or(lines.first()).cloned();
     }
 
+    /// All of them while nothing is typed.
     fn commands(&self) -> Vec<Line> {
         let text = self.text.to_lowercase();
-        let fits = |name: &str, words: &[&str]| {
-            !text.is_empty() && (name.contains(&text) || words.iter().any(|word| word.starts_with(&text)))
-        };
+        let fits =
+            |name: &str, words: &[&str]| name.contains(&text) || words.iter().any(|word| word.starts_with(&text));
         COMMANDS
             .iter()
             .filter(|(_, name, words)| fits(name, words))
@@ -300,7 +322,8 @@ impl Search {
     fn lines_of(&self, source: Source) -> Vec<Line> {
         match &self.group(source).reply {
             Some(Reply::Items(items)) => items.iter().map(|item| Line::Item(source, item.clone())).collect(),
-            Some(Reply::NotRunning) => vec![Line::FindIn(source)],
+            // Files are always among the finders.
+            Some(Reply::NotRunning) if source == Source::Hosts => vec![Line::FindIn(Program::FastRemote)],
             _ => Vec::new(),
         }
     }

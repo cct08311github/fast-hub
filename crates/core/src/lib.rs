@@ -8,7 +8,9 @@ pub mod image;
 pub mod pins;
 pub mod search;
 pub mod secret;
+pub mod settings;
 pub mod text;
+pub mod when;
 
 /// Milliseconds since Windows started.
 pub type Millis = u64;

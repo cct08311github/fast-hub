@@ -125,4 +125,16 @@ impl Image {
         }
         dib
     }
+
+    /// The same picture for `capture`, the way the tools hand one over.
+    pub fn to_message(&self) -> fast_protocol::Image {
+        const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let digit = |bits: u32| char::from(DIGITS[(bits & 63) as usize]);
+        let mut pixels = String::with_capacity(self.pixels.len() / 3 * 4);
+        for pixel in self.pixels.chunks_exact(3) {
+            let bits = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
+            pixels.extend([digit(bits >> 18), digit(bits >> 12), digit(bits >> 6), digit(bits)]);
+        }
+        fast_protocol::Image { width: self.width as u64, height: self.height as u64, pixels }
+    }
 }

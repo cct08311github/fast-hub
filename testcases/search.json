@@ -1,5 +1,5 @@
 {
-  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines` and `chosen`. A line is a name, or `find:hosts` for the offer to search in a tool that is not open.",
+  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines` and `chosen`. A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them.",
   "cases": [
     {"name": "asks after a pause, shows who answers first", "steps": [
       {"at": 0, "type": "月結", "asks": []},
@@ -55,14 +55,14 @@
       {"at": 100, "type": "ab"},
       {"at": 160, "asks": ["hosts ab"]},
       {"at": 170, "answer": "hosts", "to": "ab", "items": []},
-      {"at": 200, "close": true, "lines": []},
+      {"at": 200, "close": true, "lines": "all commands"},
       {"at": 300, "type": "a"},
       {"at": 360, "asks": ["files a", "hosts a"]}
     ]},
     {"name": "a tool that is not open offers its own search", "steps": [
       {"at": 0, "type": "db"},
       {"at": 60, "asks": ["files db", "hosts db"]},
-      {"at": 70, "answer": "hosts", "to": "db", "reply": "not running", "lines": ["find:hosts"], "chosen": "find:hosts"}
+      {"at": 70, "answer": "hosts", "to": "db", "reply": "not running", "lines": ["find:FastRemote"], "chosen": "find:FastRemote"}
     ]},
     {"name": "many files leave room for hosts", "steps": [
       {"at": 0, "type": "a"},
@@ -83,9 +83,21 @@
       {"at": 0, "type": "密碼", "lines": ["開啟保險箱"], "chosen": "開啟保險箱"},
       {"at": 10, "type": "PASS", "lines": ["開啟保險箱"]}
     ]},
-    {"name": "an empty box asks and shows nothing", "steps": [
+    {"name": "an empty box asks nobody and shows the commands", "finders": ["FastFiles"], "steps": [
       {"at": 0, "type": "   "},
-      {"at": 100, "asks": [], "lines": [], "chosen": null}
+      {"at": 100, "asks": [], "lines": "all commands", "chosen": "開啟剪貼簿"}
+    ]},
+    {"name": "other tools go on with the same text, below everything found", "finders": ["FastFiles", "FastPdf"], "steps": [
+      {"at": 0, "type": "月結", "lines": ["find:FastFiles", "find:FastPdf"], "chosen": "find:FastFiles"},
+      {"at": 60, "asks": ["files 月結", "hosts 月結"]},
+      {"at": 70, "answer": "hosts", "to": "月結", "items": [], "chosen": "find:FastFiles"},
+      {"at": 80, "answer": "files", "to": "月結", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "f6", "find:FastFiles", "find:FastPdf"], "chosen": "f1"}
+    ]},
+    {"name": "files that are not open are only offered once", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "reply": "not running", "lines": ["find:FastFiles"]}
     ]}
   ]
 }

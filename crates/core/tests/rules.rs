@@ -1,11 +1,13 @@
 //! Rules that are easier to say in code than in a table.
 use fast_protocol::{Answer, Code};
 use fasthub_core::{
-    capture::{cut, window_at, Point, Rect, Screen, Shot},
+    capture::{cut, window_at, Mark, Point, Rect, Screen, Shot, FRAME_COLOR},
     clipboard::{Content, History, Offer, Skipped, MOST_TEXT_BYTES},
     image::Image,
     pins::{NotPinned, Pins},
     search::{Reply, Search, Source},
+    settings::{Hotkey, Settings},
+    when::{ago, Time},
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -233,9 +235,9 @@ fn covered_pixels_are_gone() {
     // Shown one and a half times as large; the edges fall inside pixels 2 and 5.
     let area = Rect::touched(8.8, 3.1, 3.1, 7.4, 1.5).unwrap();
     assert_eq!(area, rect(2, 2, 6, 5));
-    assert!(shot.cover(area));
-    assert!(shot.cover(Rect::touched(-1e30, 13.5, 1e30, 1e30, 1.5).unwrap()));
-    assert!(!shot.cover(rect(20, 0, 30, 10)));
+    assert!(shot.add(Mark::Cover(area)));
+    assert!(shot.add(Mark::Cover(Rect::touched(-1e30, 13.5, 1e30, 1e30, 1.5).unwrap())));
+    assert!(!shot.add(Mark::Cover(rect(20, 0, 30, 10))));
     let result = shot.result();
     for y in 0..10 {
         for x in 0..20 {
@@ -244,7 +246,12 @@ fn covered_pixels_are_gone() {
             assert_eq!(pixel(&result, x, y), expected, "{x} {y}");
         }
     }
-    shot.uncover_last();
+    // A frame leaves its inside as it was, also where that is covered.
+    assert!(shot.add(Mark::Frame(rect(0, 0, 10, 10))));
+    let framed = shot.result();
+    assert_eq!([(0, 5), (1, 5), (9, 5), (5, 0)].map(|(x, y)| pixel(&framed, x, y)), [FRAME_COLOR; 4]);
+    assert_eq!((pixel(&framed, 3, 3), pixel(&framed, 6, 6)), ([0; 3], [6, 6, 7]));
+    assert!(shot.undo() && shot.undo());
     assert_eq!(pixel(&shot.result(), 0, 9), [0, 9, 7]);
     assert_eq!(Rect::touched(0.0, 0.0, 1.0, 1.0, 0.0), None);
 }
@@ -286,7 +293,7 @@ fn answers_are_not_believed() {
 
 #[test]
 fn the_search_box_knows_when_to_wake_up() {
-    let mut search = Search::new(8);
+    let mut search = Search::new(8, Vec::new());
     assert_eq!(search.next_time(0), None);
     search.set_text("a", 100);
     assert_eq!(search.next_time(100), Some(160));
@@ -296,4 +303,73 @@ fn the_search_box_knows_when_to_wake_up() {
         search.answer(ask.source, ask.number, Reply::Failed);
     }
     assert_eq!(search.next_time(200), None);
+}
+
+#[test]
+fn keys_for_all_programs() {
+    let hotkey = |text: &str| Hotkey::from_text(text);
+    assert_eq!(hotkey("Ctrl+Alt+Space"), Some(Hotkey::SEARCH));
+    assert_eq!(Hotkey::SEARCH.label(), "Ctrl+Alt+空白鍵");
+    assert!(Hotkey::SEARCH.taken_from().is_none());
+    for text in ["Ctrl+Shift+F12", "Alt+Shift+2", "Ctrl+Alt+Shift+Z", "PrintScreen", "Ctrl+PrintScreen"] {
+        assert_eq!(hotkey(text).map(|hotkey| hotkey.to_text()).as_deref(), Some(text));
+    }
+    // One held key alone belongs to the other programs: copying, menus, switching the input method.
+    for text in
+        ["Ctrl+C", "Alt+Space", "Ctrl+Space", "F5", "", "Ctrl+Alt+", "Alt+Ctrl+A", "Ctrl+Alt+空白鍵", "Ctrl+Alt+a"]
+    {
+        assert_eq!(hotkey(text), None, "{text}");
+    }
+    assert!(hotkey("Ctrl+Alt+V").unwrap().taken_from().unwrap().contains("Excel"));
+}
+
+#[test]
+fn settings_are_read_whole_or_not_at_all() {
+    let mut settings = Settings { clipboard: Hotkey::from_text("Ctrl+Alt+C"), records: false, ..Settings::default() };
+    assert!(settings.add_program(" Bank.exe "));
+    for name in ["bank.EXE", "", ".exe", "a", r"C:\a.exe", "a/b.exe", "con.exe", "a.exe:b.exe"] {
+        assert!(!settings.add_program(name), "{name}");
+    }
+    settings.tools.insert("FastPdf", r"D:\工具\FastPdf.exe".into());
+    let text = settings.to_text();
+    assert_eq!(Settings::from_text(&text), Some(settings));
+    assert_eq!(Settings::from_text(&Settings::default().to_text()), Some(Settings::default()));
+    for (good, bad) in [
+        ("Ctrl+Alt+C", "Ctrl+C"),
+        ("Bank.exe", "Bank"),
+        ("FastPdf\"", "Other\""),
+        ("D:", "D"),
+        ("FastPdf.exe", "FastPdf.bat"),
+        (r"D:\\", r"\\\\server\\share\\"),
+        ("false", "0"),
+        ("never_from", "never"),
+        ("{", "["),
+    ] {
+        assert!(text.contains(good), "{good}");
+        assert_eq!(Settings::from_text(&text.replace(good, bad)), None, "{bad}");
+    }
+}
+
+#[test]
+fn times() {
+    let time = |text: &str| Time::from_text(text);
+    let now = time("2026-12-27T09:05:00Z").unwrap();
+    let label = |text: &str| time(text).unwrap().label(&now);
+    assert_eq!(label("2026-12-27T08:04:59.123Z"), "今天 08:04");
+    assert_eq!(label("2026-01-02T08:04:59Z"), "1/2");
+    assert_eq!(label("2025-12-27T08:04:59Z"), "2025/12/27");
+    for bad in ["", "Z", "2026-12-27", "2026-13-27T08:04:59Z", "2026-12-27T24:04:59Z", "+026-12-27T08:04:59Z"] {
+        assert_eq!(time(bad), None, "{bad}");
+    }
+    assert_eq!([59_999, 60_000, 3_599_999, 7_200_000].map(ago), ["剛剛", "1 分鐘前", "59 分鐘前", "2 小時前"]);
+}
+
+#[test]
+fn a_picture_is_handed_over_as_it_is() {
+    for (width, height) in [(1, 1), (7, 3), (300, 2)] {
+        let image = numbered(width, height);
+        let message = image.to_message();
+        assert_eq!((message.width, message.height), (width as u64, height as u64));
+        assert_eq!(message.bytes().as_deref(), Some(image.pixels()));
+    }
 }
