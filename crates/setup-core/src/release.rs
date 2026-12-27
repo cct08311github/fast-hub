@@ -12,8 +12,8 @@ use std::{
     collections::HashSet,
     fmt,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    path::Path,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
 };
 
 use flate2::read::DeflateDecoder;
@@ -191,6 +191,36 @@ impl Release {
         Ok(Self { product: list.product, version: list.version, list, bytes })
     }
 
+    /// The signed list as it was read, so that what was shown is what is handed over.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Whether the folder of the program holds what is listed: every file with its size, and the program file also
+    /// with its fingerprint. The others are not read, which would take long.
+    pub(crate) fn is_in(&self, folder: &Path) -> io::Result<bool> {
+        let name = format!("{}.exe", self.product);
+        let Some(program) = self.list.files.iter().find(|entry| entry.path == name) else { return Ok(false) };
+        let is_absent =
+            |error: &io::Error| matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
+        for entry in &self.list.files {
+            // A link is not what was installed, so it is not followed.
+            match fs::symlink_metadata(entry.place(folder)) {
+                Ok(about) if about.is_file() && about.len() == entry.size => {}
+                Err(error) if !is_absent(&error) => return Err(error),
+                _ => return Ok(false),
+            }
+        }
+        match File::open(program.place(folder)) {
+            Ok(file) => {
+                let read = copy(&mut file.take(program.size + 1), &mut io::sink())?;
+                Ok(read == (program.size, program.sha256.0.clone()))
+            }
+            Err(error) if is_absent(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether both list the same. The signatures may differ, because every signing gives another one.
     pub(crate) fn is_same_list(&self, other: &Self) -> bool {
         let list = |release: &Self| split(&release.bytes).map(|(_, list)| list.to_vec());
@@ -201,7 +231,7 @@ impl Release {
     pub fn unpack(&self, archive: &mut File, to: &Path) -> Result<(), Refusal> {
         self.check_archive(archive)?;
         for entry in &self.list.files {
-            let path = entry.path.split('/').fold(to.to_owned(), |path, part| path.join(part));
+            let path = entry.place(to);
             fs::create_dir_all(path.parent().unwrap_or(to))?;
             archive.seek(SeekFrom::Start(entry.offset))?;
             let mut unpacked = DeflateDecoder::new(Read::by_ref(archive).take(entry.packed));
@@ -225,6 +255,13 @@ impl Release {
         } else {
             Err(Refusal::Content)
         }
+    }
+}
+
+impl Entry {
+    /// Where the file lies in the folder of the program.
+    fn place(&self, folder: &Path) -> PathBuf {
+        self.path.split('/').fold(folder.to_owned(), |path, part| path.join(part))
     }
 }
 

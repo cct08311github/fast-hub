@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Key, Product, Refusal, Release, MOST_RELEASE_BYTES};
+use crate::{Key, Product, Refusal, Release, Version, MOST_RELEASE_BYTES};
 
 /// The points at which the tests cut an installation off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,18 @@ pub enum Step {
     StateWritten,
     OldMovedAway,
     NewInPlace,
+}
+
+/// What lies in the folder of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+    No,
+    /// This version: the note says so, the program file is the one on its list, and every other listed file is
+    /// there with its size.
+    Version(Version),
+    /// Something is there, but not what the note says. A run was cut off between the note and the change, or
+    /// something was changed by hand.
+    Unclear,
 }
 
 /// The folder that holds all programs.
@@ -157,11 +169,32 @@ impl Place {
         Ok(())
     }
 
+    /// What is there now, compared with the note. Only for showing.
+    pub fn installed(&self, product: Product) -> Result<Installed, Refusal> {
+        if !exists(&self.current(product))? {
+            return Ok(if exists(&self.old(product))? { Installed::Unclear } else { Installed::No });
+        }
+        let Some(noted) = self.noted(product)? else { return Ok(Installed::Unclear) };
+        let is_noted = noted.is_in(&self.program(product))?;
+        Ok(if is_noted { Installed::Version(noted.version) } else { Installed::Unclear })
+    }
+
     /// Whether this version may be installed over what was there. Used for the list before raising, too.
     pub fn check_version(&self, release: &Release) -> Result<(), Refusal> {
-        let path = self.state(release.product);
+        let Some(installed) = self.noted(release.product)? else { return Ok(()) };
+        match release.version.cmp(&installed.version) {
+            Ordering::Greater => Ok(()),
+            Ordering::Equal if release.is_same_list(&installed) => Ok(()),
+            Ordering::Equal => Err(Refusal::SameVersionDiffers),
+            Ordering::Less => Err(Refusal::Older { installed: installed.version, offered: release.version }),
+        }
+    }
+
+    /// The note about the highest version that was installed, if there is one.
+    fn noted(&self, product: Product) -> Result<Option<Release>, Refusal> {
+        let path = self.state(product);
         if !exists(&path)? {
-            return Ok(());
+            return Ok(None);
         }
         let bytes = match read_small(&path) {
             // Trouble with reading, such as another program holding the file, is not damage. Too long a note is.
@@ -170,16 +203,11 @@ impl Place {
             }
             read => read.ok(),
         };
-        let installed = bytes
+        bytes
             .and_then(|bytes| Release::read_own(bytes).ok())
-            .filter(|installed| installed.product == release.product)
-            .ok_or(Refusal::StateDamaged(release.product))?;
-        match release.version.cmp(&installed.version) {
-            Ordering::Greater => Ok(()),
-            Ordering::Equal if release.is_same_list(&installed) => Ok(()),
-            Ordering::Equal => Err(Refusal::SameVersionDiffers),
-            Ordering::Less => Err(Refusal::Older { installed: installed.version, offered: release.version }),
-        }
+            .filter(|noted| noted.product == product)
+            .map(Some)
+            .ok_or(Refusal::StateDamaged(product))
     }
 
     fn write_state(&self, release: &Release) -> io::Result<()> {

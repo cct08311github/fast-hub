@@ -4,10 +4,13 @@
 //! It starts where the files of a release already lie in a folder that only administrators can write.
 #![forbid(unsafe_code)]
 
+mod offers;
+pub mod panel;
 mod place;
 mod release;
 
-pub use place::{copy_small, read_small, Place, Step};
+pub use offers::{look, no_updates, updates, Found, Kind, Look, Offer};
+pub use place::{copy_small, read_small, Installed, Place, Step};
 pub use release::{Key, Product, Release, Version, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
 
 /// Why nothing was installed. The texts are shown to the user.
