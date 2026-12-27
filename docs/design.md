@@ -132,6 +132,8 @@ Windows 通知有變動後，在專用執行緒開啟剪貼簿，全程開著，
 
 ## 6. FastSetup
 
+> 使用者 2026-12-28 決定：第一個正式版只出免安裝版，FastSetup 擱置，程式保留。現在不建立正式金鑰。
+
 ### 發佈檔
 
 每個工具一個 `FastPdf-1.8.0.zip`，附同名的 `FastPdf-1.8.0.fastsig`：
@@ -156,7 +158,7 @@ fast-release-1
 - 第一個正式版就要同時寫入兩把公鑰：Mac mini 的，和一把在離線機器上產生、從不上網的備援金鑰。事後才加就來不及。
 - Secure Enclave 防匯出，不防 Mac 上的程式代簽。所以 `tools/make_release.py` 自己從成品計算指紋，不簽別人給的清單。
 - 清除或重灌 Mac mini 會毀掉那把金鑰。
-- 命令列用 `tools/sign_on_mac.swift` 簽，不要求每次同意，所以那台 Mac 上同一帳號的程式也能代簽。建立金鑰已試過可行，實際簽章還沒試；正式金鑰等使用者決定才建立。兩把金鑰的步驟在 [signing.md](signing.md)。
+- 命令列用 `tools/sign_on_mac.swift` 簽，不要求每次同意，所以那台 Mac 上同一帳號的程式也能代簽。建立金鑰已試過可行，實際簽章還沒試；恢復 FastSetup 前不建立正式金鑰。兩把金鑰的步驟在 [signing.md](signing.md)。
 
 正式公鑰建立前，正式版拒絕所有安裝。測試公鑰只在 `test-key` 建置裡，發佈檢查看到就擋下。
 
