@@ -3,34 +3,50 @@
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
     thread,
+    time::Duration,
 };
 
 use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Request, ShowResults};
 use fasthub_core::{
     search::{Ask, Reply, Source, LIMIT},
     settings::{Settings, TOOLS},
+    updates::Updates,
 };
 use fasthub_win::system::{is_on_network, is_running, version_of};
 
 use super::Mail;
 use crate::{
+    child::told,
     hub::{Errand, Outcome},
     latest::{newest, Rounds},
 };
 
 pub enum News {
-    Answered { source: Source, number: u64, reply: Reply },
+    Answered {
+        source: Source,
+        number: u64,
+        reply: Reply,
+    },
     Ended(Errand, Outcome),
     Found(BTreeMap<&'static str, PathBuf>),
+    Updates(Updates),
+    /// Whether FastSetup could be started.
+    SetupStarted(bool),
 }
+
+/// How long FastSetup may take to say what there is to update.
+const LOOK: Duration = Duration::from_secs(20);
+/// No console window for a program that is only asked something.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The program files of the tools that are there, by name.
 type Files = Arc<Rounds<BTreeMap<&'static str, PathBuf>>>;
@@ -54,6 +70,11 @@ pub struct Tools {
     notes: Sender<Wish>,
     /// Whether the panel was ever wished for, so there may be one on the screen.
     is_wished: Cell<bool>,
+    /// The thread that asks FastSetup, one question at a time.
+    updates: Option<(Sender<u64>, thread::JoinHandle<()>)>,
+    rounds: Arc<Rounds<()>>,
+    /// FastHub ends, so nothing is waited for any more.
+    is_ending: Arc<AtomicBool>,
 }
 
 impl Tools {
@@ -69,7 +90,34 @@ impl Tools {
         let (notes, wishes) = mpsc::channel();
         let known = files.clone();
         thread::spawn(move || show_notes(&wishes, &known));
-        Self { files, mail, askers, notes, is_wished: Cell::new(false) }
+        let rounds = Arc::new(Rounds::default());
+        let is_ending = Arc::new(AtomicBool::new(false));
+        let (sender, wished) = mpsc::channel();
+        let (latest, stop, news) = (rounds.clone(), is_ending.clone(), mail.clone());
+        let worker = thread::spawn(move || ask_setup(&wished, &latest, &stop, &news));
+        let updates = Some((sender, worker));
+        Self { files, mail, askers, notes, is_wished: Cell::new(false), updates, rounds, is_ending }
+    }
+
+    /// Asks FastSetup what there is to update. The answer to an earlier question is dropped.
+    pub fn look_for_updates(&self) {
+        if let Some((sender, _)) = &self.updates {
+            _ = sender.send(self.rounds.begin());
+        }
+    }
+
+    pub fn open_setup(&self) {
+        let mail = self.mail.clone();
+        thread::spawn(move || {
+            let is_started = setup().is_some_and(|mut command| match command.spawn() {
+                Ok(_) => true,
+                Err(error) => {
+                    fast_log::error("Start", &error);
+                    false
+                }
+            });
+            mail.tell(News::SetupStarted(is_started).into());
+        });
     }
 
     /// Looks for the program files anew. A drive that sleeps may take its time.
@@ -128,6 +176,49 @@ impl Tools {
         let (done, gone) = mpsc::channel();
         _ = self.notes.send((None, Some(done)));
         Some(gone)
+    }
+}
+
+/// So that FastSetup is not left running behind a FastHub that has ended.
+impl Drop for Tools {
+    fn drop(&mut self) {
+        self.is_ending.store(true, Ordering::SeqCst);
+        if let Some((sender, worker)) = self.updates.take() {
+            drop(sender);
+            _ = worker.join();
+        }
+    }
+}
+
+/// FastSetup, from the one place it may be started from: its folder beside that of FastHub, on this computer. No
+/// setting and no search path leads to it.
+fn setup() -> Option<Command> {
+    let own = std::env::current_exe().ok()?;
+    let programs = own.parent()?.parent()?;
+    let folder = programs.join("FastSetup");
+    let file = ["FastSetup.exe", "FastSetup.old.exe"]
+        .into_iter()
+        .map(|name| folder.join(name))
+        .find(|file| !is_on_network(file) && file.is_file())?;
+    let mut command = Command::new(file);
+    // A folder that a program works in cannot be renamed, and FastSetup renames those of the programs.
+    command.current_dir(programs).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(command)
+}
+
+fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mail: &Mail) {
+    while let Ok(first) = wished.recv() {
+        // Only the latest question counts.
+        let round = wished.try_iter().last().unwrap_or(first);
+        let updates = match setup() {
+            None => Updates::NoSetup,
+            Some(mut command) => {
+                command.arg("updates").creation_flags(CREATE_NO_WINDOW);
+                let said = told(&mut command, LOOK, stop).and_then(|bytes| String::from_utf8(bytes).ok());
+                said.map_or(Updates::Failed, |text| Updates::from_text(&text))
+            }
+        };
+        rounds.finish(round, (), |()| mail.tell(News::Updates(updates).into()));
     }
 }
 

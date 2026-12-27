@@ -32,15 +32,17 @@ pub enum Command {
     LockAll,
     OpenVault,
     Settings,
+    Updates,
 }
 
-const COMMANDS: [(Command, &str, &[&str]); 6] = [
+const COMMANDS: [(Command, &str, &[&str]); 7] = [
     (Command::Clipboard, "開啟剪貼簿", &["剪貼簿", "貼上", "clipboard", "paste"]),
     (Command::Capture, "截圖", &["擷取", "螢幕", "capture", "screenshot"]),
     (Command::Note, "記一筆", &["筆記", "note"]),
     (Command::LockAll, "鎖定全部", &["鎖", "lock"]),
     (Command::OpenVault, "開啟保險箱", &["密碼", "密码", "帳號", "password", "vault"]),
     (Command::Settings, "設定", &["设置", "快速鍵", "settings", "options"]),
+    (Command::Updates, "安裝與更新", &["更新", "安裝", "移除", "update", "install", "setup"]),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

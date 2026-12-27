@@ -484,6 +484,8 @@ impl App {
                 }
             }
             Act::Locate(tool) => self.later.push(Later::Locate(tool)),
+            Act::LookForUpdates => self.tools.look_for_updates(),
+            Act::OpenSetup => self.tools.open_setup(),
             Act::Tell(words) => self.tray.tell(&words),
             Act::Forget => {
                 self.renderer.clear_cache();
@@ -592,6 +594,8 @@ impl App {
                     let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
                     self.hub.set_installed(there.collect(), now());
                 }
+                Letter::News(News::Updates(updates)) => self.hub.set_updates(updates, now()),
+                Letter::News(News::SetupStarted(is_started)) => acts.extend(self.hub.setup_opened(is_started, now())),
                 Letter::Clipboard(clipboard::Event::Copied { content, program, state }) => {
                     acts.extend(self.hub.copied(content, program, state, now()));
                 }

@@ -163,9 +163,13 @@ fn lay_out() -> Folder {
     let folder = Folder(hub.with_file_name("try-hub"));
     _ = fs::remove_dir_all(&folder.0);
     let pretend = hub.with_file_name("examples").join("pretend.exe");
-    for (tool, program) in
-        [("FastHub", hub), ("FastFiles", &pretend), ("FastRemote", &pretend), ("FastNotes", &pretend)]
-    {
+    for (tool, program) in [
+        ("FastHub", hub),
+        ("FastFiles", &pretend),
+        ("FastRemote", &pretend),
+        ("FastNotes", &pretend),
+        ("FastSetup", &pretend),
+    ] {
         fs::create_dir_all(folder.0.join(tool)).unwrap();
         fs::copy(program, folder.file(tool)).unwrap();
     }
@@ -325,6 +329,20 @@ fn like_a_user() {
     press(&[VK_RETURN]);
     assert!(is_in_front(HUB), "there is nothing to paste");
     press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+
+    // FastSetup is asked for updates when the settings open, and started from its row.
+    let note = |name: &str| folder.0.join("FastSetup").join(name);
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"update".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    soon("FastSetup is asked", || fs::read_to_string(note("asked.txt")).is_ok_and(|asked| asked == "updates"));
+    // Its answer has come by then.
+    sleep(Duration::from_millis(500));
+    assert!(!note("opened.txt").exists());
+    press(&[VK_RETURN]);
+    soon("FastSetup is opened", || note("opened.txt").exists());
     soon("the window closes", || is_gone(HUB));
 
     // Starting it again only shows the one that runs.

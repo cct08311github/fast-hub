@@ -10,6 +10,7 @@ pub mod search;
 pub mod secret;
 pub mod settings;
 pub mod text;
+pub mod updates;
 pub mod when;
 
 /// Milliseconds since Windows started.

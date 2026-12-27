@@ -1,5 +1,6 @@
-//! FastHub. `hub`, `shot` and `view` decide and draw without calling Windows, and `latest` and `store` keep order among
-//! threads and files without it; `win` does the rest.
+//! FastHub. `hub`, `shot` and `view` decide and draw without calling Windows, and `child`, `latest` and `store` keep
+//! order among programs, threads and files without it; `win` does the rest.
+pub mod child;
 pub mod hub;
 pub mod latest;
 pub mod shot;

@@ -4,6 +4,7 @@ use fast_ui::{
     input::{Event, Key},
     paint::Painter,
     theme::LIGHT,
+    widgets::{Items, Row},
 };
 use fasthub::{
     hub::{Act, Entry, Errand, Hub, Mode, Outcome, Press, Preview, Registration, SessionWatch, Setting, Slot},
@@ -15,6 +16,7 @@ use fasthub_core::{
     pins::Pins,
     search::{Ask, Item, Reply, Source},
     settings::{Hotkey, Settings, TOOLS},
+    updates::{Update, Updates},
     when::Time,
 };
 use zeroize::Zeroizing;
@@ -268,6 +270,7 @@ fn keys_are_chosen_with_care() {
 #[test]
 fn leaving_the_choice_of_a_key_gives_the_old_ones_back() {
     let mut hub = open(Mode::Settings);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Key(Slot::Search)));
     hub.press(Press::Enter, 0);
     assert_eq!(hub.press(Press::Escape, 0), [Act::Hotkeys]);
     hub.press(Press::Enter, 0);
@@ -498,6 +501,7 @@ fn hub_with_a_secret_and_a_key_being_chosen() -> Hub {
     let mut hub = hub();
     hub.copied(text("aB3$xK9!qLm2"), None, 1, 100);
     hub.open(Mode::Settings, 200, TODAY);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Key(Slot::Search)));
     hub.press(Press::Enter, 200);
     assert!(hub.recording().is_some());
     hub
@@ -860,4 +864,148 @@ fn numbers_wait_a_moment_when_the_tools_change() {
     hub.set_installed(vec![Program::FastPdf, Program::FastNotes], 1000);
     assert_eq!(hub.press(Press::Digit(1), 1399), []);
     assert_eq!(errand(&hub.press(Press::Digit(1), 1400)).tool, Program::FastPdf);
+}
+
+/// The settings as they are opened from the search, with what was asked for on the way.
+fn settings() -> (Hub, Vec<Act>) {
+    let mut hub = hub();
+    let acts = hub.open(Mode::Settings, 0, TODAY);
+    (hub, acts)
+}
+
+fn row_of(hub: &Hub, entry: &Entry) -> Row {
+    let at = hub.rows.entries().position(|other| other == entry).expect("the entry is shown");
+    hub.rows.row(at)
+}
+
+fn setup_row(hub: &Hub) -> Row {
+    row_of(hub, &Entry::Setting(Setting::Setup))
+}
+
+fn update(name: &'static str, from: Option<&str>, to: &str) -> Update {
+    Update { name, from: from.map(Into::into), to: to.into() }
+}
+
+#[test]
+fn opening_the_settings_looks_for_updates() {
+    let (hub, acts) = settings();
+    assert!(acts.contains(&Act::LookForUpdates), "{acts:?}");
+    assert_eq!(hub.rows.entries().next(), Some(&Entry::Heading("安裝與更新")));
+    assert_eq!(hub.rows.entries().nth(1), Some(&Entry::Setting(Setting::Setup)));
+    assert_eq!(setup_row(&hub).text, "安裝與更新");
+    assert_eq!(setup_row(&hub).trailing, "正在查看…");
+
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "設定");
+    answer(&mut hub, &asks, Vec::new(), Vec::new());
+    assert!(hub.press(Press::Enter, 1600).contains(&Act::LookForUpdates), "also from the search");
+    for mode in [Mode::Search, Mode::Clipboard] {
+        assert!(!self::hub().open(mode, 0, TODAY).contains(&Act::LookForUpdates));
+    }
+    assert!(!hub.closed().contains(&Act::LookForUpdates));
+}
+
+#[test]
+fn the_command_for_updates_shows_them() {
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "update");
+    answer(&mut hub, &asks, Vec::new(), Vec::new());
+    assert!(hub.press(Press::Enter, 1600).contains(&Act::LookForUpdates));
+    assert_eq!(hub.mode(), Mode::Settings);
+    assert_eq!(hub.press(Press::Enter, 1601), [Act::OpenSetup]);
+}
+
+#[test]
+fn what_was_found_out_about_updates_is_told() {
+    let (mut hub, _) = settings();
+    let rows = hub.rows.entries().count();
+    for (updates, words) in [
+        (Updates::Known(Vec::new()), "沒有更新"),
+        (Updates::NoFolder, "還沒選資料夾"),
+        (Updates::NoSetup, "沒有找到"),
+        (Updates::Unreadable, "讀不到資料夾"),
+        (Updates::Failed, "無法查看"),
+        (Updates::Looking, "正在查看…"),
+    ] {
+        hub.set_updates(updates, 100);
+        assert_eq!(setup_row(&hub).trailing, words);
+        assert_eq!(hub.rows.entries().count(), rows);
+    }
+    let found = vec![update("FastPdf", Some("1.8.0"), "1.9.0"), update("FastHub", None, "1.9.0")];
+    hub.set_updates(Updates::Known(found), 100);
+    assert_eq!(setup_row(&hub).trailing, "2 項更新");
+    assert_eq!(hub.rows.entries().count(), rows + 2);
+    let pdf = row_of(&hub, &Entry::Setting(Setting::Update("FastPdf")));
+    assert_eq!((&*pdf.text, &*pdf.detail, &*pdf.trailing), ("FastPdf", "1.8.0 → 1.9.0", "可更新"));
+    assert_eq!(row_of(&hub, &Entry::Setting(Setting::Update("FastHub"))).detail, "重裝 1.9.0");
+    assert_eq!(hub.rows.entries().nth(2), Some(&Entry::Setting(Setting::Update("FastPdf"))));
+}
+
+#[test]
+fn enter_on_an_update_opens_fast_setup_once() {
+    for chosen in [Setting::Setup, Setting::Update("FastPdf")] {
+        let (mut hub, _) = settings();
+        hub.set_updates(Updates::Known(vec![update("FastPdf", Some("1.8.0"), "1.9.0")]), 0);
+        go_to(&mut hub, |entry| *entry == Entry::Setting(chosen.clone()));
+        assert_eq!(hub.hints().first(), Some(&("Enter", "開啟", Press::Enter)));
+        assert_eq!(hub.press(Press::Enter, 1000), [Act::OpenSetup]);
+        assert_eq!(hub.press(Press::Enter, 1001), [], "an impatient second Enter does nothing");
+        assert_eq!(hub.press(Press::Delete, 1002), []);
+        assert_eq!(hub.setup_opened(true, 1003), [Act::Close]);
+    }
+}
+
+#[test]
+fn a_fast_setup_that_does_not_start_is_told() {
+    let (mut hub, _) = settings();
+    assert_eq!(hub.press(Press::Enter, 0), [Act::OpenSetup], "it is the first row");
+    assert_eq!(hub.setup_opened(false, 10), []);
+    assert_eq!(hub.notice(), Some("無法開啟 FastSetup"));
+    assert_eq!(hub.press(Press::Enter, 20), [Act::OpenSetup], "and it can be tried again");
+    hub.closed();
+    assert_eq!(hub.setup_opened(false, 30), [Act::Tell("無法開啟 FastSetup".into())]);
+}
+
+#[test]
+fn a_slow_start_of_fast_setup_does_not_close_what_was_opened_since() {
+    let (mut hub, _) = settings();
+    assert_eq!(hub.press(Press::Enter, 0), [Act::OpenSetup]);
+    hub.closed();
+    hub.open(Mode::Clipboard, 10, TODAY);
+    assert_eq!(hub.setup_opened(true, 20), []);
+    assert_eq!(hub.setup_opened(true, 21), [], "nothing is waited for any more");
+}
+
+#[test]
+fn a_missing_fast_setup_is_told() {
+    let (mut hub, _) = settings();
+    hub.set_updates(Updates::NoSetup, 0);
+    assert_eq!(hub.press(Press::Enter, 1000), []);
+    assert_eq!(hub.notice(), Some("找不到 FastSetup。它要放在 FastHub 旁邊的資料夾。"));
+}
+
+#[test]
+fn the_choice_stays_when_updates_come_in() {
+    let (mut hub, _) = settings();
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
+    hub.set_updates(Updates::Known(vec![update("FastPdf", None, "1.9.0")]), 1000);
+    assert_eq!(hub.press(Press::Enter, 1001), [Act::Save], "still the same setting");
+    // The rows have moved under the pointer.
+    let view = View::new((1500.0, 900.0));
+    view.place(&mut hub);
+    hub.set_updates(Updates::Known(Vec::new()), 2000);
+    let at = hub.list.row_rect(1).unwrap();
+    let (x, y) = (at.x + 5.0, at.y + 5.0);
+    assert_eq!(hub.mouse(Event::Down(x, y), 2001), []);
+    assert_eq!(hub.mouse(Event::Up(x, y), 2002), []);
+}
+
+#[test]
+fn updates_that_come_elsewhere_are_kept_out_of_the_way() {
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    answer(&mut hub, &asks, vec![item("a", "report.xlsx")], Vec::new());
+    hub.set_updates(Updates::Known(vec![update("FastPdf", None, "1.9.0")]), 1600);
+    assert!(!hub.rows.entries().any(|entry| matches!(entry, Entry::Setting(_))));
+    assert_eq!(errand(&hub.press(Press::Enter, 1601)).tool, Program::FastFiles);
 }

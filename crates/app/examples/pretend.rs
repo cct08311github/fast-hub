@@ -1,5 +1,6 @@
 //! Pretends to be another tool, for trying FastHub without it: copied to `FastFiles.exe` or `FastRemote.exe` it
-//! answers searches, and under any name it takes everything else and writes down what it was. Never part of a release.
+//! answers searches, and under any name it takes everything else and writes down what it was. As `FastSetup.exe` it
+//! answers `updates`, and writes down that it was opened. Never part of a release.
 #[cfg(windows)]
 fn main() {
     use std::{io::Write, sync::Arc};
@@ -37,6 +38,15 @@ fn main() {
     }
 
     let own = std::env::current_exe().expect("a program has a file");
+    if own.file_stem().is_some_and(|name| name == "FastSetup") {
+        let asked = std::env::args().nth(1);
+        let note = own.with_file_name(if asked.is_some() { "asked.txt" } else { "opened.txt" });
+        std::fs::write(note, asked.as_deref().unwrap_or_default()).expect("the folder can be written");
+        if asked.as_deref() == Some("updates") {
+            println!(r#"{{"format":1,"updates":[{{"product":"FastPdf","from":"1.8.0","to":"1.9.0"}}]}}"#);
+        }
+        return;
+    }
     let is_own = |tool: &Program| own.file_stem().is_some_and(|name| name == tool.name());
     let tool = TOOLS.into_iter().find(is_own).expect("copy this to the name of a tool first");
     let _server = Server::start(tool, Arc::new(Pretend(tool))).expect("the tool runs already");

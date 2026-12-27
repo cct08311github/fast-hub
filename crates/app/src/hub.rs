@@ -18,6 +18,7 @@ use fasthub_core::{
     secret::looks_secret,
     settings::{Hotkey, Settings, TOOLS},
     text::{lower, shown},
+    updates::Updates,
     when::{ago, Time},
     Millis,
 };
@@ -103,6 +104,10 @@ pub enum Act {
     Autostart(bool),
     /// Let the user show where this tool is.
     Locate(Program),
+    /// Ask FastSetup what there is to update. To be answered with `set_updates`.
+    LookForUpdates,
+    /// Start FastSetup. To be answered with `setup_opened`.
+    OpenSetup,
     /// The window is closed, so this has to be said elsewhere.
     Tell(String),
     /// Forget what was drawn.
@@ -158,6 +163,10 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
+    /// Opens FastSetup.
+    Setup,
+    /// What FastSetup can update; opens it as well.
+    Update(&'static str),
     Key(Slot),
     Records,
     RenewPins,
@@ -328,6 +337,9 @@ pub struct Hub {
     settings: Settings,
     /// The tools that were found on this computer.
     installed: Vec<Program>,
+    updates: Updates,
+    /// FastSetup is being started, from the page with this number.
+    opening_setup: Option<u64>,
     is_autostart: bool,
     /// Keys that another program already has.
     refused: Vec<Slot>,
@@ -372,6 +384,8 @@ impl Hub {
             pins,
             settings,
             installed: Vec::new(),
+            updates: Updates::Unknown,
+            opening_setup: None,
             is_autostart: false,
             refused: Vec::new(),
             rows: Rows::default(),
@@ -460,6 +474,16 @@ impl Hub {
         }
     }
 
+    /// What FastSetup said. Rows come in above others, so the choice stays on its entry.
+    pub fn set_updates(&mut self, updates: Updates, now: Millis) {
+        self.unasked(now, |hub| {
+            hub.updates = updates;
+            if hub.mode == Mode::Settings {
+                hub.refresh();
+            }
+        });
+    }
+
     pub fn set_pins(&mut self, pins: Option<Pins>) {
         self.pins = pins;
         self.refresh();
@@ -532,6 +556,7 @@ impl Hub {
             (Mode::Settings, Some(Entry::Setting(setting))) => {
                 hints.push(enter("變更"));
                 match setting {
+                    Setting::Setup | Setting::Update(_) => hints = vec![enter("開啟")],
                     Setting::Key(slot) if *slot != Slot::Search && self.hotkey(*slot).is_some() => {
                         hints.push(("Del", "清除", Press::Delete))
                     }
@@ -610,9 +635,14 @@ impl Hub {
         });
         // Until the view says how high it is. With no room at all, it would scroll its first heading away.
         self.list.set_rect(Rect::new(0.0, 0.0, 1.0, f32::from(u16::MAX)));
+        // What was found the last time may not be so any more.
+        if mode == Mode::Settings {
+            self.updates = Updates::Looking;
+        }
         self.refresh();
         let mut acts = vec![Act::SetText(String::new())];
         acts.extend(was_recording.then_some(Act::Hotkeys));
+        acts.extend((mode == Mode::Settings).then_some(Act::LookForUpdates));
         acts
     }
 
@@ -818,7 +848,8 @@ impl Hub {
     fn run_command(&mut self, command: Command) -> Vec<Act> {
         match command {
             Command::Clipboard => self.go_to(Mode::Clipboard, self.now),
-            Command::Settings => self.go_to(Mode::Settings, self.now),
+            // The list of updates is at the top of the settings, with its first row chosen.
+            Command::Settings | Command::Updates => self.go_to(Mode::Settings, self.now),
             Command::Capture => vec![Act::Capture],
             Command::Note => self.run(Program::FastNotes, Action::QuickNote {}, true),
             Command::OpenVault => self.run(Program::FastVault, Action::Show {}, true),
@@ -1173,6 +1204,35 @@ impl Hub {
             Setting::Never(_) => Vec::new(),
             Setting::RenewPins => vec![Act::RenewPins],
             Setting::Tool(tool) => vec![Act::Locate(tool)],
+            Setting::Setup | Setting::Update(_) => self.open_setup(),
+        }
+    }
+
+    fn open_setup(&mut self) -> Vec<Act> {
+        if self.updates == Updates::NoSetup {
+            return self.say("找不到 FastSetup。它要放在 FastHub 旁邊的資料夾。");
+        }
+        // Nothing is started twice because of an impatient second Enter.
+        if self.opening_setup.is_some() {
+            return Vec::new();
+        }
+        self.opening_setup = Some(self.page);
+        self.notice = None;
+        vec![Act::OpenSetup]
+    }
+
+    /// Whether FastSetup could be started.
+    pub fn setup_opened(&mut self, is_started: bool, now: Millis) -> Vec<Act> {
+        self.now = now;
+        let Some(page) = self.opening_setup.take() else { return Vec::new() };
+        if !is_started {
+            return self.say("無法開啟 FastSetup");
+        }
+        // The user may have gone on to something else meanwhile.
+        if page == self.page {
+            self.close_if_open()
+        } else {
+            Vec::new()
         }
     }
 
@@ -1334,11 +1394,13 @@ impl Hub {
             Command::Note => Icon::Pencil,
             Command::LockAll | Command::OpenVault => Icon::Lock,
             Command::Settings => Icon::Settings,
+            Command::Updates => Icon::Info,
         });
         match command {
             Command::LockAll => row.detail("清空剪貼簿清單，並鎖定筆記與保險箱"),
             Command::OpenVault => row.detail("FastVault"),
             Command::Note => row.detail("FastNotes"),
+            Command::Updates => row.detail("FastSetup"),
             _ => row,
         }
     }
@@ -1385,6 +1447,28 @@ impl Hub {
         let on_or_off = |is_on| if is_on { "開" } else { "關" };
         let mut rows = Rows::default();
         let add = |rows: &mut Rows, setting, row| rows.add(Entry::Setting(setting), row);
+        rows.heading("安裝與更新");
+        let words = match &self.updates {
+            Updates::Unknown => String::new(),
+            Updates::Looking => "正在查看…".into(),
+            Updates::NoSetup => "沒有找到".into(),
+            Updates::NoFolder => "還沒選資料夾".into(),
+            Updates::Unreadable => "讀不到資料夾".into(),
+            Updates::Failed => "無法查看".into(),
+            Updates::Known(updates) if updates.is_empty() => "沒有更新".into(),
+            Updates::Known(updates) => format!("{} 項更新", updates.len()),
+        };
+        add(&mut rows, Setting::Setup, Row::new("安裝與更新").trailing(words));
+        if let Updates::Known(updates) = &self.updates {
+            for update in updates {
+                let detail = match &update.from {
+                    Some(from) => format!("{from} → {}", update.to),
+                    None => format!("重裝 {}", update.to),
+                };
+                let row = Row::new(update.name).detail(detail).trailing("可更新").icon(Icon::Info);
+                add(&mut rows, Setting::Update(update.name), row);
+            }
+        }
         rows.heading("快速鍵，在任何程式都有效");
         for (slot, name) in [(Slot::Search, "搜尋"), (Slot::Clipboard, "剪貼簿"), (Slot::Capture, "截圖")] {
             let hotkey = self.hotkey(slot);

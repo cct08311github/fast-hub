@@ -16,9 +16,10 @@ const INPUT: f32 = 56.0;
 const FOOTER: f32 = 40.0;
 /// Free around the list and at the sides.
 const EDGE: f32 = 2.0 * GAP;
-/// How many rows the clipboard shows, and the settings, which are all seen at once until something is added.
+/// How many rows the clipboard shows, and the settings, which are all seen at once until something is added or there
+/// are updates.
 const ROWS: usize = 15;
-const SETTINGS: usize = 17;
+const SETTINGS: usize = 19;
 const WIDTH: f32 = 660.0;
 /// The pane beside the list of the clipboard.
 const PANE: f32 = 320.0;

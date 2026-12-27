@@ -79,6 +79,15 @@
       {"at": 75, "choose": "f8", "chosen": "f8"},
       {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3"], "chosen": "f1"}
     ]},
+    {"name": "install and update is found by its words", "steps": [
+      {"at": 0, "type": "更新", "lines": ["安裝與更新"], "chosen": "安裝與更新"},
+      {"at": 1, "type": "安裝", "lines": ["安裝與更新"]},
+      {"at": 2, "type": "移除", "lines": ["安裝與更新"]},
+      {"at": 3, "type": "UPDATE", "lines": ["安裝與更新"]},
+      {"at": 4, "type": "install", "lines": ["安裝與更新"]},
+      {"at": 5, "type": "setup", "lines": ["安裝與更新"]},
+      {"at": 6, "type": "set", "lines": ["設定", "安裝與更新"], "chosen": "設定"}
+    ]},
     {"name": "passwords are never listed, only the way to them", "steps": [
       {"at": 0, "type": "密碼", "lines": ["開啟保險箱"], "chosen": "開啟保險箱"},
       {"at": 10, "type": "PASS", "lines": ["開啟保險箱"]}

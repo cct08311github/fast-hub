@@ -4,6 +4,7 @@ use fasthub_core::{
     search::{Item, Line, Reply, Search, Source},
     secret::looks_secret,
     text::shown,
+    updates::{Update, Updates, MOST_TEXT},
 };
 use serde_json::Value;
 
@@ -20,6 +21,36 @@ fn secrets() {
         .filter(|case| looks_secret(case["text"].as_str().unwrap()) != case["secret"].as_bool().unwrap())
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn reports_of_updates() {
+    for case in cases("updates") {
+        let update = |found: &Value| Update {
+            // Only a name of the list can be a `&'static str` of a result.
+            name: found[0].as_str().unwrap().to_owned().leak(),
+            from: found[1].as_str().map(Into::into),
+            to: found[2].as_str().unwrap().into(),
+        };
+        let expected = match case["state"].as_str() {
+            Some("NoFolder") => Updates::NoFolder,
+            Some("Unreadable") => Updates::Unreadable,
+            Some("Failed") => Updates::Failed,
+            Some(other) => panic!("{other}"),
+            None => Updates::Known(case["updates"].as_array().unwrap().iter().map(update).collect()),
+        };
+        assert_eq!(Updates::from_text(case["text"].as_str().unwrap()), expected, "{}", case["name"]);
+    }
+}
+
+#[test]
+fn a_report_of_updates_stays_small() {
+    let report = r#"{"format":1,"updates":[]}"#;
+    let filled = |length: usize| format!("{report}{}", " ".repeat(length - report.len()));
+    assert_eq!(Updates::from_text(&filled(MOST_TEXT)), Updates::Known(Vec::new()));
+    assert_eq!(Updates::from_text(&filled(MOST_TEXT + 1)), Updates::Failed);
+    let deep = "[".repeat(30_000) + &"]".repeat(30_000);
+    assert_eq!(Updates::from_text(&format!(r#"{{"format":1,"updates":[],"more":{deep}}}"#)), Updates::Failed);
 }
 
 #[test]
