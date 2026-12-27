@@ -156,7 +156,7 @@ fast-release-1
 - 第一個正式版就要同時寫入兩把公鑰：Mac mini 的，和一把在離線機器上產生、從不上網的備援金鑰。事後才加就來不及。
 - Secure Enclave 防匯出，不防 Mac 上的程式代簽。所以 `tools/make_release.py` 自己從成品計算指紋，不簽別人給的清單。
 - 清除或重灌 Mac mini 會毀掉那把金鑰。
-- 先在 Mac mini 上確認命令列工具能用 Secure Enclave，這點還沒驗證。
+- 命令列用 `tools/sign_on_mac.swift` 簽，每次都要使用者以密碼或 Touch ID 同意。它已能在簽章專用的 Mac 編譯並看到 Secure Enclave；建立金鑰與實際簽章要等使用者同意才試。兩把金鑰的步驟在 [signing.md](signing.md)。
 
 正式公鑰建立前，正式版拒絕所有安裝。測試公鑰只在 `test-key` 建置裡，發佈檢查看到就擋下。
 
