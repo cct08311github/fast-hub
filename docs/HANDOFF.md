@@ -2,19 +2,19 @@
 
 **接力棒：** 進行中。Claude，2026-12-27 16:06（台灣時間）起。工作分支：claude/project-thread-u2b89o。
 
-最後更新：2026-12-27，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新：2026-12-27，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
 ## 現況
 
 - FastHub 主程式 `crates/app` 可以執行：搜尋、剪貼簿、截圖、設定、系統匣、錯誤日誌。畫面用 fast-ui。
 - fast-common 全部固定用 `3778f46`（分支 `claude/project-thread-j934em`，未合併，也還沒審查）。
-- 測試：`crates/app/tests/hub.rs`、`shot.rs` 在 Linux 就能跑。`windows.rs` 像使用者一樣操作整個程式，用 `examples/pretend.rs` 假扮其他工具；它會占用鍵盤、滑鼠與剪貼簿，所以要加 `--ignored` 才跑。在 Wine 通過；真正的 Windows 由檢查 `rust (windows-latest)` 執行。
+- 測試：`crates/app/tests/hub.rs`、`shot.rs` 在 Linux 就能跑。`windows.rs` 像使用者一樣操作整個程式，用 `examples/pretend.rs` 假扮其他工具；它會占用鍵盤、滑鼠與剪貼簿，所以要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 上執行它，`e359742` 通過。試用檔是那次執行的成品「FastHub」。
 - 審查：全部程式經 Fable 審查，含安全。`crates/app` 等新程式審了兩輪（2026-12-27），意見都已處理，最後三個輕微問題的修正沒有再送複查。全部程式**待 Gemini 審查**。
 
 ## 下一步
 
-1. 看 Windows 檢查的結果，修正只在真正 Windows 才出現的問題。
-2. 送 Gemini 審查。
+1. 錯誤日誌的 PR 7 併入後，重跑全部檢查。
+2. 查證並修正外部 AI 審查對 `e359742` 的意見（2026-12-27 送審）。
 3. FastSetup 的畫面與更新清單，從 FastHub 的設定開啟。
 4. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
 5. 第一個正式版前：確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
