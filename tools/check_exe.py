@@ -1,10 +1,11 @@
 """Fails unless the program is hardened, links only known Windows libraries, and has no network ones."""
-import hashlib, struct, sys
+import hashlib, pathlib, struct, sys
 
 ALLOWED = {
     "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "combase.dll", "shell32.dll",
 }
-b = open(sys.argv[1], "rb").read()
+path = pathlib.Path(sys.argv[1])
+b = path.read_bytes()
 u16 = lambda o: struct.unpack_from("<H", b, o)[0]
 u32 = lambda o: struct.unpack_from("<I", b, o)[0]
 pe = u32(0x3C)
@@ -53,7 +54,9 @@ if b"FASTSETUP-TEST-KEY" in b:
 # The name of the file with the symbols, without the folder that it was built in.
 symbols = [b[at(rva) + 24:b.index(b"\0", at(rva) + 24)].decode("utf-8", "replace") for rva in debug_entries()]
 print("symbols:", ", ".join(symbols))
-bad += [f"names the folder of {name}" for name in symbols if "\\" in name or "/" in name]
+# The file itself lies beside the program, and is kept with it.
+if symbols != [path.with_suffix(".pdb").name] or not path.with_suffix(".pdb").is_file():
+    bad.append("not just its own symbols")
 # Import descriptors, and delay load descriptors: size of one entry, offset of the name.
 static = set(imports(1, 20, 12))
 delayed = set(imports(13, 32, 4))

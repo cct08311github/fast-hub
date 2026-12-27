@@ -74,10 +74,10 @@ assert not (programs / "_incoming").exists()
 log = pathlib.Path(os.environ["LOCALAPPDATA"]) / "FastSetup" / "Logs" / "errors.log"
 
 
-def noted(*what):
+def noted(*what, says=""):
     """The lines that the given run adds to the log."""
     before = len(log.read_bytes()) if log.exists() else 0
-    expect(*what)
+    expect(*what, says=says)
     lines = log.read_bytes()[before:].decode()
     print(lines)
     return lines
@@ -97,9 +97,8 @@ expect(0, "install", releases, "FastPdf")
 running = subprocess.Popen([PDF / "FastPdf.exe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
 assert running.poll() is None
-refused = noted(1, "install", releases, "FastPdf")
+refused = noted(1, "install", releases, "FastPdf", says="仍在使用中")
 assert refused.count("\n") == 1 and "stage=Raised" in refused and "code=0x00000001" in refused
-assert "仍在使用中" in (programs / "_state" / "report.txt").read_text("utf-8")
 expect(1, "remove", "FastPdf", says="仍在使用中")
 assert (PDF / "FastPdf.exe").read_bytes() == program and running.poll() is None
 running.kill()
