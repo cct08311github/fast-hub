@@ -18,6 +18,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 - `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
 - `cargo deny --locked check`。
+- Windows 程式碼也可以在 Linux 做靜態檢查：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
 - FastSetup 的實際安裝測試只能在 Windows，見 `.github/workflows/check.yml` 的 `setup`。
 
 ## 這個儲存庫要注意的事

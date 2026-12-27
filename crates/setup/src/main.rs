@@ -11,30 +11,42 @@ mod user;
 mod win;
 
 #[cfg(windows)]
-fn main() -> std::process::ExitCode {
-    let is_done = win::only_system_libraries().and_then(|()| {
+fn main() {
+    let code = win::only_system_libraries().and_then(|()| {
         let arguments = std::env::args_os().skip(1).map(|text| text.into_string());
         let arguments: Vec<String> =
             arguments.collect::<Result<_, _>>().map_err(|_| std::io::Error::other("無法讀懂參數。"))?;
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         match arguments[..] {
-            ["list", folder] => user::list(folder.as_ref()),
-            ["install", folder, ref products @ ..] if !products.is_empty() => user::install(folder.as_ref(), products),
-            ["remove", ref products @ ..] if !products.is_empty() => user::remove(products),
+            ["list", folder] => noted(|| user::list(folder.as_ref())),
+            ["install", folder, ref products @ ..] if !products.is_empty() => {
+                noted(|| user::install(folder.as_ref(), products))
+            }
+            ["remove", ref products @ ..] if !products.is_empty() => noted(|| user::remove(products)),
             [raised::INSTALL, folder, ref products @ ..] if !products.is_empty() => raised::install(folder, products),
             [raised::REMOVE, ref products @ ..] if !products.is_empty() => raised::remove(products),
             _ => Err(std::io::Error::other(user::USAGE)),
         }
     });
-    match is_done {
-        Ok(true) => std::process::ExitCode::SUCCESS,
-        Ok(false) => std::process::ExitCode::FAILURE,
-        // Not 1, which says that there is a report.
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::ExitCode::from(2)
-        }
+    // Nothing is left to be dropped here.
+    std::process::exit(code.unwrap_or_else(|error| {
+        eprintln!("{error}");
+        // Not one of those that say that there is a report.
+        2
+    }) as i32)
+}
+
+/// Does what the user asked for with the log open. Only for the part with the rights of the user: raised, writing to
+/// a folder that the user can change would let them choose what is written to. How that part ended is noted here.
+#[cfg(windows)]
+fn noted(work: impl FnOnce() -> user::Result<bool>) -> std::io::Result<u32> {
+    if let Ok(folder) = win::user_folder() {
+        fast_log::start(&folder.join("FastSetup"), env!("CARGO_PKG_VERSION"));
+        fast_log::catch_crashes();
     }
+    let result = work();
+    fast_log::end();
+    result.map(|is_done| u32::from(!is_done)).map_err(|user::Noted(error)| error)
 }
 
 #[cfg(not(windows))]

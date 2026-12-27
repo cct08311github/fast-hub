@@ -15,5 +15,6 @@ unsafe_op_in_unsafe_fn = "deny"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+# Only the lines, in a file of their own next to the program: with it the calls in the log can be named.
+debug = "line-tables-only"
 overflow-checks = true

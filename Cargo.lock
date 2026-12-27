@@ -102,6 +102,7 @@ dependencies = [
 name = "fastsetup"
 version = "0.1.0"
 dependencies = [
+ "fast-log",
  "fastsetup-core",
  "windows-sys 0.61.2",
 ]
