@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fasthub::child::{told, MOST_OUTPUT};
+use fasthub::child::{told, Unheard, MOST_OUTPUT};
 
 const LONG: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(300);
@@ -21,9 +21,9 @@ fn shell(script: &str) -> Command {
     command
 }
 
-fn run(script: &str, patience: Duration) -> Option<Vec<u8>> {
+fn run(script: &str, patience: Duration) -> Result<Vec<u8>, Unheard> {
     let start = Instant::now();
-    let said = told(&mut shell(script), patience, &AtomicBool::new(false));
+    let said = told(&mut shell(script), patience, || false);
     assert!(start.elapsed() < Duration::from_secs(5), "it took too long: {script}");
     said
 }
@@ -52,25 +52,25 @@ impl Note {
 
 #[test]
 fn what_it_says_is_heard() {
-    assert_eq!(run("echo one line", LONG), Some(b"one line\n".to_vec()));
-    assert_eq!(run("cat; echo nothing to read", LONG), Some(b"nothing to read\n".to_vec()));
-    assert_eq!(run("echo no >&2", LONG), Some(Vec::new()));
+    assert_eq!(run("echo one line", LONG), Ok(b"one line\n".to_vec()));
+    assert_eq!(run("cat; echo nothing to read", LONG), Ok(b"nothing to read\n".to_vec()));
+    assert_eq!(run("echo no >&2", LONG), Ok(Vec::new()));
 }
 
 #[test]
 fn only_an_ending_that_went_well_counts() {
-    assert_eq!(run("echo one line; exit 1", LONG), None);
-    assert_eq!(run("echo one line; kill -9 $$", LONG), None);
-    assert_eq!(told(&mut Command::new("/no/such/program"), LONG, &AtomicBool::new(false)), None);
+    assert_eq!(run("echo one line; exit 1", LONG), Err(Unheard::Failed));
+    assert_eq!(run("echo one line; kill -9 $$", LONG), Err(Unheard::Failed));
+    assert_eq!(told(&mut Command::new("/no/such/program"), LONG, || false), Err(Unheard::Failed));
 }
 
 #[test]
 fn only_so_much_is_kept() {
     let zeros = |count: usize| format!("head -c {count} /dev/zero");
-    assert_eq!(run(&zeros(MOST_OUTPUT), LONG).map(|said| said.len()), Some(MOST_OUTPUT));
-    assert_eq!(run(&zeros(MOST_OUTPUT + 1), LONG), None);
+    assert_eq!(run(&zeros(MOST_OUTPUT), LONG).map(|said| said.len()), Ok(MOST_OUTPUT));
+    assert_eq!(run(&zeros(MOST_OUTPUT + 1), LONG), Err(Unheard::Failed));
     let note = Note::new("endless");
-    assert_eq!(run(&note.writing("exec cat /dev/zero"), LONG), None);
+    assert_eq!(run(&note.writing("exec cat /dev/zero"), LONG), Err(Unheard::Failed));
     note.assert_gone();
 }
 
@@ -80,7 +80,7 @@ fn one_that_does_not_end_is_ended() {
         [("silent", "exec sleep 30"), ("closed", "exec sleep 30 >&-"), ("said", "echo x; exec sleep 30")]
     {
         let note = Note::new(name);
-        assert_eq!(run(&note.writing(then), SHORT), None, "{name}");
+        assert_eq!(run(&note.writing(then), SHORT), Err(Unheard::Late), "{name}");
         note.assert_gone();
     }
 }
@@ -88,7 +88,7 @@ fn one_that_does_not_end_is_ended() {
 #[test]
 fn a_pipe_held_open_by_another_does_not_hold_up() {
     let note = Note::new("held");
-    assert_eq!(run(&note.writing("sleep 3 & echo x"), SHORT), None);
+    assert_eq!(run(&note.writing("sleep 3 & echo x"), SHORT), Err(Unheard::Late));
     note.assert_gone();
 }
 
@@ -102,11 +102,12 @@ fn nothing_goes_on_when_it_is_to_stop() {
             thread::sleep(SHORT);
             stop.store(true, Ordering::SeqCst);
         });
-        assert_eq!(told(&mut shell(&note.writing("exec sleep 30")), LONG, &stop), None);
+        let said = told(&mut shell(&note.writing("exec sleep 30")), LONG, || stop.load(Ordering::SeqCst));
+        assert_eq!(said, Err(Unheard::Failed));
     });
     assert!(start.elapsed() < Duration::from_secs(5));
     note.assert_gone();
     let never = Note::new("never");
-    assert_eq!(told(&mut shell(&never.writing("true")), LONG, &stop), None);
+    assert_eq!(told(&mut shell(&never.writing("true")), LONG, || true), Err(Unheard::Failed));
     assert!(!never.0.exists(), "not even started");
 }

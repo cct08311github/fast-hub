@@ -257,6 +257,30 @@ fn the_line_for_fast_hub() {
 }
 
 #[test]
+fn the_line_counts_the_releases_that_cannot_be_used() {
+    let bench = Bench::new();
+    let line = || updates(&looked(&bench, Some(&folder(&bench))));
+    // One older than what is installed is not counted.
+    install(&bench, PDF, "1.1.0", None);
+    put(&bench, "p", PDF, "1.0.0", "1.0.0");
+    assert_eq!(line(), r#"{"format":1,"updates":[]}"#);
+    // Counted: the same version with other content, one without its archive, and one that is not signed.
+    put(&bench, "p", PDF, "1.1.0", "other");
+    put(&bench, "h", Product::FastHub, "1.0.0", "h");
+    fs::remove_file(folder(&bench).join("h.zip")).unwrap();
+    fs::write(folder(&bench).join("x.fastsig"), "?").unwrap();
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":3}"#);
+    // What is installed and unclear, with nothing in the folder for it, is no release.
+    fs::remove_file(folder(&bench).join("p.fastsig")).unwrap();
+    fs::write(bench.place.root().join("_state/FastPdf.fastsig"), "?").unwrap();
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":2}"#);
+    for number in 0..1000 {
+        fs::write(folder(&bench).join(format!("{number}.fastsig")), "?").unwrap();
+    }
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":999}"#);
+}
+
+#[test]
 fn every_listed_file_must_be_there() {
     let bench = Bench::new();
     let files = [("FastPdf.exe", "program"), ("ocr/data.bin", "data")];

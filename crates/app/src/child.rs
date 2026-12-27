@@ -4,10 +4,7 @@
 use std::{
     io::Read,
     process::{Child, ChildStdout, Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, TryRecvError},
-    },
+    sync::mpsc::{self, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -28,37 +25,49 @@ impl Drop for Ended {
     }
 }
 
-/// What the program wrote, when it ended well in time and did not write more than is kept. `stop` ends it early.
-pub fn told(command: &mut Command, patience: Duration, stop: &AtomicBool) -> Option<Vec<u8>> {
-    if stop.load(Ordering::SeqCst) {
-        return None;
+/// Why nothing was heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unheard {
+    /// The time it has is over.
+    Late,
+    Failed,
+}
+
+/// What the program wrote, when it ended well in time and did not write more than is kept. It is ended early as soon
+/// as `stop` says so.
+pub fn told(command: &mut Command, patience: Duration, stop: impl Fn() -> bool) -> Result<Vec<u8>, Unheard> {
+    if stop() {
+        return Err(Unheard::Failed);
     }
     let start = Instant::now();
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = Ended(command.spawn().ok()?);
-    let pipe = child.0.stdout.take()?;
+    let mut child = Ended(command.spawn().map_err(|_| Unheard::Failed)?);
+    let pipe = child.0.stdout.take().ok_or(Unheard::Failed)?;
     // On a thread of its own, because a read cannot be given up: another process may hold the pipe open for ever.
     let (done, heard) = mpsc::channel();
-    thread::Builder::new().spawn(move || _ = done.send(read(pipe))).ok()?;
+    thread::Builder::new().spawn(move || _ = done.send(read(pipe))).map_err(|_| Unheard::Failed)?;
     let mut said = None;
     loop {
         if said.is_none() {
             match heard.try_recv() {
-                Ok(all) => said = Some(all?),
+                Ok(all) => said = Some(all.ok_or(Unheard::Failed)?),
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Disconnected) => return Err(Unheard::Failed),
             }
         }
-        if let Some(status) = child.0.try_wait().ok()? {
+        if let Some(status) = child.0.try_wait().map_err(|_| Unheard::Failed)? {
             if !status.success() {
-                return None;
+                return Err(Unheard::Failed);
             }
-            if said.is_some() {
-                return said;
+            if let Some(said) = said.take() {
+                return Ok(said);
             }
         }
-        if stop.load(Ordering::SeqCst) || start.elapsed() >= patience {
-            return None;
+        if stop() {
+            return Err(Unheard::Failed);
+        }
+        if start.elapsed() >= patience {
+            return Err(Unheard::Late);
         }
         thread::sleep(PAUSE);
     }

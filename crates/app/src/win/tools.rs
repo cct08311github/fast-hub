@@ -25,7 +25,7 @@ use fasthub_win::system::{is_on_network, is_running, version_of};
 
 use super::Mail;
 use crate::{
-    child::told,
+    child::{told, Unheard},
     hub::{Errand, Outcome},
     latest::{newest, Rounds},
 };
@@ -38,7 +38,8 @@ pub enum News {
     },
     Ended(Errand, Outcome),
     Found(BTreeMap<&'static str, PathBuf>),
-    Updates(Updates),
+    /// With the number of the question.
+    Updates(u64, Updates),
     /// Whether FastSetup could be started.
     SetupStarted(bool),
 }
@@ -104,6 +105,11 @@ impl Tools {
         if let Some((sender, _)) = &self.updates {
             _ = sender.send(self.rounds.begin());
         }
+    }
+
+    /// Whether no later question was asked than the one with this number.
+    pub fn is_latest_look(&self, round: u64) -> bool {
+        self.rounds.is_latest(round)
     }
 
     pub fn open_setup(&self) {
@@ -214,11 +220,16 @@ fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mai
             None => Updates::NoSetup,
             Some(mut command) => {
                 command.arg("updates").creation_flags(CREATE_NO_WINDOW);
-                let said = told(&mut command, LOOK, stop).and_then(|bytes| String::from_utf8(bytes).ok());
-                said.map_or(Updates::Failed, |text| Updates::from_text(&text))
+                // A question that a newer one waits behind is of no use any more.
+                let is_over = || stop.load(Ordering::SeqCst) || !rounds.is_latest(round);
+                match told(&mut command, LOOK, is_over) {
+                    Ok(bytes) => String::from_utf8(bytes).map_or(Updates::Failed, |text| Updates::from_text(&text)),
+                    Err(Unheard::Late) => Updates::Late,
+                    Err(Unheard::Failed) => Updates::Failed,
+                }
             }
         };
-        rounds.finish(round, (), |()| mail.tell(News::Updates(updates).into()));
+        rounds.finish(round, (), |()| mail.tell(News::Updates(round, updates).into()));
     }
 }
 

@@ -126,7 +126,7 @@ Windows 通知有變動後，在專用執行緒開啟剪貼簿，全程開著，
 - **設定檔**讀不出來時改用預設值，但先不記錄剪貼簿，因為原本可能設成不記錄；使用者自己開啟才恢復。內容損壞或超過 1 MiB 時原檔改名保留，並寫入不記錄的預設值；設定檔不見但有改名的副本時，同樣不記錄。只是暫時讀不到時不動它，這次的變更也不存檔。變更先存檔再套用。
 - **鎖定通知**：向 Windows 登記失敗時每 3 秒重試，10 次後仍失敗就告知使用者。
 - **鎖定全部**清空清單，鎖定 FastNotes 與 FastVault，並逐一說明哪些已鎖定、沒有開著、無法確認。找到程式檔的才送鎖定，連不到時查同一工作階段有沒有同名程序，有就算無法確認；沒找到程式檔的不送，只查有沒有同名程序，有就說無法確認。釘選、系統剪貼簿與 Windows 自己的剪貼簿歷程（Win+V）不受影響。
-- **安裝與更新**：設定頁的「安裝與更新」列出有哪些更新，按下去就開啟 FastSetup；搜尋框也有同名指令。FastHub 執行 `FastSetup.exe updates` 取得清單，不自己解析發佈檔。那一行 JSON 不可信任：格式、產品名稱、版本有任何不符就整份不用，顯示無法查詢；案例在 `testcases/updates.json`。
+- **安裝與更新**：設定頁的「安裝與更新」列出有哪些更新，按下去就開啟 FastSetup；搜尋框也有同名指令。FastHub 執行 `FastSetup.exe updates` 取得清單，不自己解析發佈檔。那一行 JSON 不可信任：格式、產品名稱、版本有任何不符就整份不用，顯示無法查看（超過時限則另外說明，請使用者直接開啟 FastSetup）；資料夾裡沒有更新、但有無法使用的發佈檔時顯示數量。案例在 `testcases/updates.json`。
 - 錯誤與崩潰寫進 `%LOCALAPPDATA%\FastHub\Logs`，格式見 fast-common 的 `log/SPEC.md`，不含內容與路徑。
 
 ## 6. FastSetup
@@ -175,7 +175,7 @@ fast-release-1
 | --- | --- |
 | 沒有 | 開啟視窗。已有一個開著時只把它叫到最前面 |
 | `list`、`install`、`remove` | 命令列，文字寫回呼叫它的命令列視窗 |
-| `updates` | 給 FastHub 用。一行 JSON：`{"format":1,"updates":[{"product":…,"from":…,"to":…}]}`，或 `{"format":1,"problem":"no-folder"}`、`"unreadable"`。查的是記住的資料夾 |
+| `updates` | 給 FastHub 用。一行 JSON：`{"format":1,"updates":[{"product":…,"from":…,"to":…}]}`（有不能用的發佈檔時多一個 `"unusable":n`，1 到 999），或 `{"format":1,"problem":"no-folder"}`、`"unreadable"`。查的是記住的資料夾；不寫錯誤日誌 |
 | `raised-install`、`raised-remove` | 提權的部分。在 `main` 最先分出去，碰不到視窗的程式碼 |
 
 因為同一個檔案含有畫面，匯入的元件比以前多，`tools/check_exe.py` 只多放行 Windows 內建的畫面元件，網路元件仍然一律不准。

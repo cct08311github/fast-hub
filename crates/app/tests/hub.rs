@@ -925,6 +925,8 @@ fn what_was_found_out_about_updates_is_told() {
         (Updates::NoSetup, "沒有找到"),
         (Updates::Unreadable, "讀不到資料夾"),
         (Updates::Failed, "無法查看"),
+        (Updates::Late, "查看太久，請直接開啟"),
+        (Updates::Unusable(2), "2 個發佈檔無法使用"),
         (Updates::Looking, "正在查看…"),
     ] {
         hub.set_updates(updates, 100);
@@ -937,7 +939,8 @@ fn what_was_found_out_about_updates_is_told() {
     assert_eq!(hub.rows.entries().count(), rows + 2);
     let pdf = row_of(&hub, &Entry::Setting(Setting::Update("FastPdf")));
     assert_eq!((&*pdf.text, &*pdf.detail, &*pdf.trailing), ("FastPdf", "1.8.0 → 1.9.0", "可更新"));
-    assert_eq!(row_of(&hub, &Entry::Setting(Setting::Update("FastHub"))).detail, "重裝 1.9.0");
+    let own = row_of(&hub, &Entry::Setting(Setting::Update("FastHub")));
+    assert_eq!((&*own.detail, &*own.trailing), ("重裝 1.9.0", "需重新安裝"));
     assert_eq!(hub.rows.entries().nth(2), Some(&Entry::Setting(Setting::Update("FastPdf"))));
 }
 

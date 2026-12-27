@@ -594,7 +594,11 @@ impl App {
                     let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
                     self.hub.set_installed(there.collect(), now());
                 }
-                Letter::News(News::Updates(updates)) => self.hub.set_updates(updates, now()),
+                // One that waited here while a newer question was asked is dropped.
+                Letter::News(News::Updates(round, updates)) if self.tools.is_latest_look(round) => {
+                    self.hub.set_updates(updates, now());
+                }
+                Letter::News(News::Updates(..)) => {}
                 Letter::News(News::SetupStarted(is_started)) => acts.extend(self.hub.setup_opened(is_started, now())),
                 Letter::Clipboard(clipboard::Event::Copied { content, program, state }) => {
                     acts.extend(self.hub.copied(content, program, state, now()));

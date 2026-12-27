@@ -16,6 +16,17 @@ fn a_round_that_ends_after_a_later_one_has_begun_is_dropped() {
 }
 
 #[test]
+fn only_the_newest_round_is_the_latest() {
+    let rounds = Rounds::<()>::default();
+    let first = rounds.begin();
+    assert!(rounds.is_latest(first));
+    // Also one that was told of already is old once the next has begun.
+    rounds.finish(first, (), |()| {});
+    let second = rounds.begin();
+    assert!(!rounds.is_latest(first) && rounds.is_latest(second));
+}
+
+#[test]
 fn of_the_wishes_that_piled_up_the_latest_counts_and_who_waits_is_kept() {
     assert_eq!(newest((1, None::<u8>), std::iter::empty()), (1, None));
     assert_eq!(newest((1, None), [(2, Some('a')), (3, None)].into_iter()), (3, Some('a')));

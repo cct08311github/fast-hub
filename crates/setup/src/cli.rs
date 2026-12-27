@@ -24,7 +24,7 @@ pub fn run(arguments: &[&str]) -> io::Result<u32> {
         ["list", folder] => noted(|| list(folder.as_ref())),
         ["install", folder, ref products @ ..] if !products.is_empty() => noted(|| install(folder.as_ref(), products)),
         ["remove", ref products @ ..] if !products.is_empty() => noted(|| remove(products)),
-        ["updates"] => noted(tell_updates),
+        ["updates"] => tell_updates(),
         _ => Err(io::Error::other(USAGE)),
     }
 }
@@ -105,14 +105,14 @@ fn ended(ended: user::Ended) -> user::Result<bool> {
     Ok(ended.code == 0)
 }
 
-/// One line for FastHub. A problem is an answer like any other, so it ends well.
-fn tell_updates() -> user::Result<bool> {
+/// One line for FastHub. A problem is an answer like any other, so it ends well. No log: FastHub ends this when it
+/// takes too long, and the next start would note an interrupted run.
+fn tell_updates() -> io::Result<u32> {
     let line = match user::own_folder().and_then(|own| user::remembered(&own)) {
         None => no_updates("no-folder"),
         Some(folder) => {
-            let look = user::look(Some(&folder))?;
+            let look = user::look(Some(&folder)).map_err(|user::Noted(error)| error)?;
             if look.trouble.is_some() {
-                user::note_troubles(&look, false);
                 no_updates("unreadable")
             } else {
                 updates(&look)
@@ -120,7 +120,7 @@ fn tell_updates() -> user::Result<bool> {
         }
     };
     println!("{line}");
-    Ok(true)
+    Ok(0)
 }
 
 fn known(names: &[&str]) -> io::Result<Vec<Product>> {

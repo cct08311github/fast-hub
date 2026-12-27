@@ -17,10 +17,15 @@ impl<T> Rounds<T> {
         self.latest.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Whether no later round has begun.
+    pub fn is_latest(&self, round: u64) -> bool {
+        round == self.latest.load(Ordering::SeqCst)
+    }
+
     /// `tell` runs before anything else can be written, so what is told comes in the order of what was written.
     pub fn finish(&self, round: u64, value: T, tell: impl FnOnce(&T)) {
         let mut held = self.read();
-        if round == self.latest.load(Ordering::SeqCst) {
+        if self.is_latest(round) {
             *held = value;
             tell(&held);
         }

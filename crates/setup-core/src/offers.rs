@@ -138,7 +138,17 @@ fn read(path: &Path, keys: &[Key]) -> Result<Release, Refusal> {
 struct Updates {
     format: u32,
     updates: Vec<Update>,
+    /// Releases in the folder that cannot be used.
+    #[serde(skip_serializing_if = "is_zero")]
+    unusable: usize,
 }
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// The most that FastHub takes as such a number.
+const MOST_UNUSABLE: usize = 999;
 
 #[derive(Serialize)]
 struct Update {
@@ -168,7 +178,13 @@ pub fn updates(look: &Look) -> String {
             Some(Update { product: offer.product.name(), from, to })
         })
         .collect();
-    line(&Updates { format: 1, updates })
+    // One that is only older than what is installed is as it should be.
+    let is_unusable = |offer: &&Offer| {
+        let is_older = matches!(offer.kind, Kind::Refused(Refusal::Older { .. }));
+        offer.release.is_some() && matches!(offer.kind, Kind::NoArchive | Kind::Refused(_)) && !is_older
+    };
+    let unusable = look.unusable.len() + look.offers.iter().filter(is_unusable).count();
+    line(&Updates { format: 1, updates, unusable: unusable.min(MOST_UNUSABLE) })
 }
 
 /// The line when the folder could not be looked at: `no-folder` or `unreadable`.

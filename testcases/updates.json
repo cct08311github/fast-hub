@@ -1,5 +1,5 @@
 {
-  "about": "The line that `FastSetup updates` prints, which is not trusted, and what FastHub takes from it: `updates` (program, from, to) or else `state`.",
+  "about": "The line that `FastSetup updates` prints, which is not trusted, and what FastHub takes from it: `updates` (program, from, to), `unusable` (nothing to update, but releases that cannot be used) or else `state`.",
   "cases": [
     {"name": "nothing to update", "text": "{\"format\": 1, \"updates\": []}", "updates": []},
     {"name": "an update and a repair", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"1.8.0\", \"to\": \"1.9.0\"}, {\"product\": \"FastHub\", \"from\": null, \"to\": \"2.0.0\"}]}\n", "updates": [["FastPdf", "1.8.0", "1.9.0"], ["FastHub", null, "2.0.0"]]},
@@ -37,6 +37,22 @@
     {"name": "a space", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"1.8.0\", \"to\": \"1.0.0 \"}]}", "state": "Failed"},
     {"name": "a letter", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"1.8.0\", \"to\": \"1.0.0a\"}]}", "state": "Failed"},
     {"name": "other digits", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"1.8.0\", \"to\": \"\\uff11.0.0\"}]}", "state": "Failed"},
-    {"name": "words as version", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"old\", \"to\": \"1.9.0\"}]}", "state": "Failed"}
+    {"name": "words as version", "text": "{\"format\": 1, \"updates\": [{\"product\": \"FastPdf\", \"from\": \"old\", \"to\": \"1.9.0\"}]}", "state": "Failed"},
+    {"name": "unusable releases and nothing to update", "text": "{\"format\":1,\"updates\":[],\"unusable\":1}", "unusable": 1},
+    {"name": "the most unusable releases", "text": "{\"format\":1,\"updates\":[],\"unusable\":999}", "unusable": 999},
+    {"name": "unusable releases besides an update", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"1.8.0\",\"to\":\"1.9.0\"}],\"unusable\":2}", "updates": [["FastPdf", "1.8.0", "1.9.0"]]},
+    {"name": "no unusable release is left out", "text": "{\"format\":1,\"updates\":[],\"unusable\":0}", "state": "Failed"},
+    {"name": "too many unusable", "text": "{\"format\":1,\"updates\":[],\"unusable\":1000}", "state": "Failed"},
+    {"name": "unusable below zero", "text": "{\"format\":1,\"updates\":[],\"unusable\":-1}", "state": "Failed"},
+    {"name": "unusable not whole", "text": "{\"format\":1,\"updates\":[],\"unusable\":1.5}", "state": "Failed"},
+    {"name": "unusable as text", "text": "{\"format\":1,\"updates\":[],\"unusable\":\"1\"}", "state": "Failed"},
+    {"name": "unusable is null", "text": "{\"format\":1,\"updates\":[],\"unusable\":null}", "state": "Failed"},
+    {"name": "unusable spoils the updates too", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"1.8.0\",\"to\":\"1.9.0\"}],\"unusable\":1000}", "state": "Failed"},
+    {"name": "zeros as numbers", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"0.0.0\",\"to\":\"0.10.0\"}]}", "updates": [["FastPdf", "0.0.0", "0.10.0"]]},
+    {"name": "a leading zero", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"1.8.0\",\"to\":\"1.09.0\"}]}", "state": "Failed"},
+    {"name": "a leading zero in from", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"01.8.0\",\"to\":\"1.9.0\"}]}", "state": "Failed"},
+    {"name": "two zeros", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":null,\"to\":\"00.1.0\"}]}", "state": "Failed"},
+    {"name": "from as new as to", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"1.9.0\",\"to\":\"1.9.0\"}]}", "state": "Failed"},
+    {"name": "from newer than to", "text": "{\"format\":1,\"updates\":[{\"product\":\"FastPdf\",\"from\":\"1.10.0\",\"to\":\"1.9.0\"}]}", "state": "Failed"}
   ]
 }

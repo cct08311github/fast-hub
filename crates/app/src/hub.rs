@@ -1457,15 +1457,18 @@ impl Hub {
             Updates::Failed => "無法查看".into(),
             Updates::Known(updates) if updates.is_empty() => "沒有更新".into(),
             Updates::Known(updates) => format!("{} 項更新", updates.len()),
+            Updates::Late => "查看太久，請直接開啟".into(),
+            Updates::Unusable(count) => format!("{count} 個發佈檔無法使用"),
         };
         add(&mut rows, Setting::Setup, Row::new("安裝與更新").trailing(words));
         if let Updates::Known(updates) = &self.updates {
             for update in updates {
-                let detail = match &update.from {
-                    Some(from) => format!("{from} → {}", update.to),
-                    None => format!("重裝 {}", update.to),
+                // Without a version that is there, it was not finished or is unclear.
+                let (detail, words) = match &update.from {
+                    Some(from) => (format!("{from} → {}", update.to), "可更新"),
+                    None => (format!("重裝 {}", update.to), "需重新安裝"),
                 };
-                let row = Row::new(update.name).detail(detail).trailing("可更新").icon(Icon::Info);
+                let row = Row::new(update.name).detail(detail).trailing(words).icon(Icon::Info);
                 add(&mut rows, Setting::Update(update.name), row);
             }
         }
