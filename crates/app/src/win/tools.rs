@@ -12,7 +12,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Request, ShowResults};
@@ -46,6 +46,8 @@ pub enum News {
 
 /// How long FastSetup may take to say what there is to update.
 const LOOK: Duration = Duration::from_secs(20);
+/// How long the end of FastHub waits for the thread that asks FastSetup.
+const ENDING: Duration = Duration::from_secs(2);
 /// No console window for a program that is only asked something.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -191,7 +193,11 @@ impl Drop for Tools {
         self.is_ending.store(true, Ordering::SeqCst);
         if let Some((sender, worker)) = self.updates.take() {
             drop(sender);
-            _ = worker.join();
+            // Not joined, which could wait for ever. It is let go of when the time is over.
+            let start = Instant::now();
+            while !worker.is_finished() && start.elapsed() < ENDING {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }

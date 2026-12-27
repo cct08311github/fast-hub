@@ -1073,7 +1073,8 @@ fn a_start_menu_that_cannot_be_changed_is_told() {
         assert_eq!(hub.start_menu_is(Some(false), is_there, 2), []);
         assert_eq!(hub.notice(), Some("Windows 不允許變更這項設定"));
         assert!(hub.settings().start_menu);
-        assert_eq!(row_of(&hub, &START_MENU).trailing, if is_there == Some(true) { "開" } else { "關" });
+        // When it cannot be told, it shows what it showed before the wish.
+        assert_eq!(row_of(&hub, &START_MENU).trailing, "開");
     }
     let mut hub = start_menu(false);
     assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(true)]);

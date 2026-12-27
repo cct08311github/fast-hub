@@ -1041,14 +1041,18 @@ fn start_menu(mail: Mail, asked: Option<bool>, may_make: bool) {
     std::thread::spawn(move || {
         // SAFETY: nothing is passed but the kind of the apartment.
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let note = |error| fast_log::error("StartMenu", &error);
         let result = std::env::current_exe().and_then(|program| {
-            let wish = asked.or((may_make && shortcut::is_installed(&program)).then_some(true));
-            if let Some(is_on) = wish {
-                shortcut::set(&program, is_on)?;
-            }
-            Ok(shortcut::is_ours(&program))
+            let done = match asked {
+                Some(is_on) => shortcut::set(&program, is_on),
+                None if may_make && shortcut::is_installed(&program) => shortcut::add(&program),
+                None => Ok(()),
+            };
+            // Looked at also after a failure, so that what is shown is what is there.
+            _ = done.map_err(note);
+            shortcut::find(&program)
         });
-        let is_there = result.map_err(|error| fast_log::error("StartMenu", &error)).ok();
+        let is_there = result.map(|found| found == shortcut::Found::Ours).map_err(note).ok();
         if com.is_ok() {
             // SAFETY: balances the call above, and every object made since is gone.
             unsafe { CoUninitialize() };

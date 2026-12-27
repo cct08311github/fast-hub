@@ -59,8 +59,8 @@ fn list(folder: &Path) -> user::Result<bool> {
     for offer in &look.offers {
         let Some(found) = &offer.release else { continue };
         let note = match &offer.kind {
-            _ if !found.archive.is_file() => "缺少壓縮檔".to_owned(),
             Kind::Refused(refusal) => clean(&refusal.to_string()),
+            _ if !found.archive.is_file() => "缺少壓縮檔".to_owned(),
             _ => "可安裝".to_owned(),
         };
         println!("{} {}　{note}", found.release.product, found.release.version);

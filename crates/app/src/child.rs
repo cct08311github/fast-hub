@@ -13,15 +13,21 @@ use std::{
 pub const MOST_OUTPUT: usize = 64 * 1024;
 /// How often it is looked whether the program has ended.
 const PAUSE: Duration = Duration::from_millis(10);
+/// How long a program that was told to end is waited for.
+const ENDING: Duration = Duration::from_secs(1);
 
-/// Ends the program, when it has not done so itself, and waits for it, however this is left.
+/// Ends the program, when it has not done so itself, and waits a while for it, however this is left.
 struct Ended(Child);
 
 impl Drop for Ended {
     fn drop(&mut self) {
         // Both do nothing to a program that was waited for already.
         _ = self.0.kill();
-        _ = self.0.wait();
+        // Not for ever: one that is stuck at a failing disk or network cannot be killed, and must not hold up FastHub.
+        let start = Instant::now();
+        while matches!(self.0.try_wait(), Ok(None)) && start.elapsed() < ENDING {
+            thread::sleep(PAUSE);
+        }
     }
 }
 

@@ -266,6 +266,14 @@ impl Panel {
         self.show();
     }
 
+    /// Ticks the row of `product` or takes the tick away, whatever its place. Nothing happens when it is so already.
+    pub fn choose(&mut self, product: Product, is_chosen: bool) {
+        let differs = |row: &Row| row.product == product && row.can_choose() && row.is_chosen != is_chosen;
+        if let Some(index) = self.rows.iter().position(differs) {
+            self.toggle(index);
+        }
+    }
+
     pub fn select(&mut self, index: Option<usize>) {
         let index = index.filter(|&index| index < self.rows.len());
         if index == self.selected {
@@ -275,7 +283,8 @@ impl Panel {
         if matches!(self.stage, Stage::AskingToRemove(_)) {
             self.stage = Stage::Ready;
         }
-        if self.selected.is_some() {
+        // While looking, it is the report of what has just ended, which has not been shown yet.
+        if self.selected.is_some() && self.stage != Stage::Looking {
             self.notice = None;
         }
         self.selected = index;
@@ -445,6 +454,10 @@ impl Panel {
             let did = if self.is_removing { "移除" } else { "安裝" };
             (format!("已{did} {}。", names.join("、")), Tone::Good)
         } else {
+            // What the report says is done is not done again, such as a repair.
+            self.choices.retain(|choice| {
+                !(self.asked.contains(&choice.product) && is_done_in(&ended.text, choice.product, self.is_removing))
+            });
             let lines: Vec<String> = ended.text.lines().take(MOST_REPORT_LINES).map(report_line).collect();
             (lines.join("\n"), Tone::Warning)
         };
@@ -530,6 +543,8 @@ impl Panel {
             format!("有 {updates} 項可以更新。")
         } else if is_current {
             "已安裝的工具都是最新的。".to_owned()
+        } else if !self.rows.iter().any(Row::can_choose) {
+            "沒有可以安裝的項目，原因列在各工具的狀態。".to_owned()
         } else {
             "勾選要安裝的工具。".to_owned()
         };
@@ -538,6 +553,13 @@ impl Panel {
             None => (text, Tone::Plain),
         }
     }
+}
+
+/// Whether a line of the report says that this was done with `product`. The words are those of `raised.rs` of
+/// FastSetup; should they change, the only effect is that a tick stays.
+fn is_done_in(report: &str, product: Product, is_removing: bool) -> bool {
+    let done = if is_removing { "已移除" } else { "已安裝" };
+    report.lines().any(|line| line.split_once('\u{3000}') == Some((product.name(), done)))
 }
 
 fn close_first(running: &[Product]) -> String {

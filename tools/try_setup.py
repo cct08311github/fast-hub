@@ -293,11 +293,14 @@ good = state.read_bytes()
 state.write_bytes(b"damaged")
 listed = noted(0, "list", releases, says="版本紀錄損壞")
 assert listed.count("\n") == 1 and "stage=Setup at=setup/user.rs:" in listed and "StateDamaged" in listed
-# Noted also when the missing archive is what is shown.
+# Without the archive too, what is refused is what is said.
 archive = next(releases.glob("*.zip"))
 archive.rename(work / "aside.zip")
-listed = noted(0, "list", releases, says="缺少壓縮檔")
+listed = noted(0, "list", releases, says="版本紀錄損壞")
 assert listed.count("\n") == 1 and "StateDamaged" in listed
+state.write_bytes(good)
+expect(0, "list", releases, says="缺少壓縮檔")
+state.write_bytes(b"damaged")
 (work / "aside.zip").rename(archive)
 failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
@@ -345,21 +348,25 @@ def left():
 
 
 assert left() == (False, ""), f"there is a FastHub of this user already: {left()}"
-release("FastHub", "1.0.0", {"FastHub.exe": "hub"})
-installed = programs / "FastHub" / "FastHub.exe"
-for target, stays in ((installed, False), (pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe"), True)):
-    expect(0, "install", releases, "FastHub", says="已安裝")
-    powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{target}'; "
-               f"$s.Save(); $q = [char]34; "
-               f"[Microsoft.Win32.Registry]::SetValue('{RUN_KEY}', 'FastHub', $q + '{target}' + $q + ' --background')")
-    before = left()
-    assert before == (True, f'"{target}" --background'), before
-    expect(0, "remove", "FastHub", says="已移除")
-    assert not installed.exists()
-    assert left() == (before if stays else (False, "")), left()
-link.unlink()
-powershell(f"$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{RUN_PATH}', $true); "
-           "if ($k) { $k.DeleteValue('FastHub', $false); $k.Close() }")
+try:
+    release("FastHub", "1.0.0", {"FastHub.exe": "hub"})
+    installed = programs / "FastHub" / "FastHub.exe"
+    for target, stays in ((installed, False), (pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe"), True)):
+        expect(0, "install", releases, "FastHub", says="已安裝")
+        powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{target}'; "
+                   f"$s.Save(); $q = [char]34; "
+                   f"[Microsoft.Win32.Registry]::SetValue('{RUN_KEY}', 'FastHub', "
+                   f"$q + '{target}' + $q + ' --background')")
+        before = left()
+        assert before == (True, f'"{target}" --background'), before
+        expect(0, "remove", "FastHub", says="已移除")
+        assert not installed.exists()
+        assert left() == (before if stays else (False, "")), left()
+finally:
+    # Nothing of this was there before, so all of it is of this part.
+    link.unlink(missing_ok=True)
+    powershell(f"$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{RUN_PATH}', $true); "
+               "if ($k) { $k.DeleteValue('FastHub', $false); $k.Close() }")
 
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")
@@ -374,6 +381,6 @@ setting.write_bytes(str(releases).encode())
 sys.stdout.flush()
 subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
                 "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
-               check=True, timeout=180)
+               check=True, timeout=240)
 assert not PDF.exists()
 print("everything as expected")

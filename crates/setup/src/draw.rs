@@ -42,7 +42,9 @@ pub struct Colors {
     accent_ink: u32,
     good: u32,
     warning: u32,
+    /// Text that tells of a problem, and the fill of a button that is dangerous. Not the same in high contrast.
     pub problem: u32,
+    problem_fill: u32,
     problem_hover: u32,
     problem_pressed: u32,
     problem_ink: u32,
@@ -69,6 +71,7 @@ impl Colors {
             good: p.good,
             warning: p.warning,
             problem: p.problem,
+            problem_fill: p.problem,
             problem_hover: p.problem_hover,
             problem_pressed: p.problem_pressed,
             problem_ink: p.problem_ink,
@@ -104,7 +107,8 @@ impl Colors {
             accent_ink: high_ink,
             good: ink,
             warning: ink,
-            problem: high,
+            problem: ink,
+            problem_fill: high,
             problem_hover: high,
             problem_pressed: high,
             problem_ink: high_ink,
@@ -365,7 +369,7 @@ impl Style {
         let (fill, edge, ink) = if !face.is_enabled {
             (colors.back, Some(colors.line), colors.edge)
         } else if face.is_danger {
-            let fill = pick(colors.problem, colors.problem_hover, colors.problem_pressed);
+            let fill = pick(colors.problem_fill, colors.problem_hover, colors.problem_pressed);
             (fill, None, colors.problem_ink)
         } else if look.is_main {
             let fill = pick(colors.accent, colors.accent_hover, colors.accent_pressed);

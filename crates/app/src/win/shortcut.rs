@@ -1,7 +1,8 @@
 //! The entry of FastHub in the start menu of this user. Every function needs COM on its thread.
 use std::{
     ffi::OsString,
-    fs, io,
+    fs::{self, File},
+    io::{self, Read},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::null_mut,
@@ -18,6 +19,19 @@ use windows::{
 
 use super::files::known_folder;
 
+/// The most that is read of an entry; a real one has a few KiB.
+const MOST_LINK_BYTES: u64 = 1 << 20;
+
+/// What lies where the entry goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    Missing,
+    /// It leads to the program that was asked about.
+    Ours,
+    /// It leads elsewhere, or is damaged.
+    Other,
+}
+
 /// Whether this is the program that FastSetup installs. Any other one makes no entry by itself.
 pub fn is_installed(program: &Path) -> bool {
     let name = Program::FastHub.name();
@@ -32,9 +46,15 @@ pub fn set(program: &Path, is_on: bool) -> io::Result<()> {
     set_at(&link()?, program, is_on)
 }
 
-/// Whether there is an entry that leads to `program`.
-pub fn is_ours(program: &Path) -> bool {
-    link().is_ok_and(|link| is_ours_at(&link, program))
+/// Makes the entry for `program` only where there is none: what has that name already is left as it is. For the start,
+/// when nobody has asked for it.
+pub fn add(program: &Path) -> io::Result<()> {
+    add_at(&link()?, program)
+}
+
+/// What the entry is. An error when that cannot be told, such as for a file that another program holds.
+pub fn find(program: &Path) -> io::Result<Found> {
+    find_at(&link()?, program)
 }
 
 fn link() -> io::Result<PathBuf> {
@@ -43,10 +63,10 @@ fn link() -> io::Result<PathBuf> {
 }
 
 fn set_at(link: &Path, program: &Path, is_on: bool) -> io::Result<()> {
-    match (is_on, is_ours_at(link, program)) {
+    match (is_on, find_at(link, program)?) {
         // One that is ours stays as it is, with what the user has changed about it.
-        (true, false) => Ok(make(link, program)?),
-        (false, true) => match fs::remove_file(link) {
+        (true, Found::Missing | Found::Other) => Ok(make(link, program)?),
+        (false, Found::Ours) => match fs::remove_file(link) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         },
@@ -54,8 +74,27 @@ fn set_at(link: &Path, program: &Path, is_on: bool) -> io::Result<()> {
     }
 }
 
-fn is_ours_at(link: &Path, program: &Path) -> bool {
-    target(link).is_ok_and(|target| target.eq_ignore_ascii_case(program))
+fn add_at(link: &Path, program: &Path) -> io::Result<()> {
+    if find_at(link, program)? == Found::Missing {
+        make(link, program)?;
+    }
+    Ok(())
+}
+
+fn find_at(link: &Path, program: &Path) -> io::Result<Found> {
+    match fs::symlink_metadata(link) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
+        about => about?,
+    };
+    // Read here first: what cannot be read now must not be taken for damaged, and then be written over.
+    let mut bytes = Vec::new();
+    File::open(link)?.take(MOST_LINK_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MOST_LINK_BYTES {
+        return Ok(Found::Other);
+    }
+    let shortcut = new_link()?;
+    let is_ours = target(&shortcut, link).is_ok_and(|target| target.eq_ignore_ascii_case(program));
+    Ok(if is_ours { Found::Ours } else { Found::Other })
 }
 
 fn new_link() -> Result<IShellLinkW> {
@@ -65,8 +104,7 @@ fn new_link() -> Result<IShellLinkW> {
 
 /// Where an entry leads, as it is written there. It is never resolved: Windows would then search the drives and the
 /// network for a program that has gone.
-fn target(link: &Path) -> Result<OsString> {
-    let shortcut = new_link()?;
+fn target(shortcut: &IShellLinkW, link: &Path) -> Result<OsString> {
     let mut target = vec![0u16; 1 << 15];
     // SAFETY: the texts live through the calls, the length goes with the buffer, and nothing is asked about the file.
     unsafe {
@@ -95,6 +133,8 @@ fn make(link: &Path, program: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
     use super::*;
@@ -119,6 +159,51 @@ mod tests {
         }
         let length = text.iter().position(|unit| *unit == 0).unwrap();
         String::from_utf16(&text[..length]).unwrap()
+    }
+
+    fn is_ours_at(link: &Path, program: &Path) -> bool {
+        find_at(link, program).unwrap() == Found::Ours
+    }
+
+    #[test]
+    fn an_entry_that_is_held_is_left_alone() {
+        let folder = scratch("held");
+        let link = folder.join("FastHub.lnk");
+        let program = std::env::current_exe().unwrap();
+        set_at(&link, &program, true).unwrap();
+        let before = fs::read(&link).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&link).unwrap();
+        assert!(find_at(&link, &program).is_err());
+        assert!(set_at(&link, &program, true).is_err());
+        assert!(set_at(&link, &program, false).is_err());
+        assert!(add_at(&link, &program).is_err());
+        drop(held);
+        assert_eq!(fs::read(&link).unwrap(), before);
+        set_at(&link, &program, true).unwrap();
+        set_at(&link, &program, false).unwrap();
+        assert!(!link.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_start_makes_only_a_missing_entry() {
+        let folder = scratch("start");
+        let link = folder.join("FastHub.lnk");
+        let program = std::env::current_exe().unwrap();
+        let other = folder.join("other.exe");
+        fs::write(&other, "another program").unwrap();
+        add_at(&link, &program).unwrap();
+        assert!(is_ours_at(&link, &program));
+        set_at(&link, &other, true).unwrap();
+        add_at(&link, &program).unwrap();
+        assert!(is_ours_at(&link, &other));
+        for damaged in [b"not a shortcut".to_vec(), vec![0; MOST_LINK_BYTES as usize + 1]] {
+            fs::write(&link, &damaged).unwrap();
+            assert_eq!(find_at(&link, &program).unwrap(), Found::Other);
+            add_at(&link, &program).unwrap();
+            assert_eq!(fs::read(&link).unwrap(), damaged);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

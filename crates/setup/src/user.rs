@@ -233,8 +233,9 @@ fn copy_until(mut from: impl Read, to: &mut impl Write, most: u64, stop: &Atomic
 }
 
 pub fn remove(products: &[Product], owner: isize) -> Result<Ended> {
-    let ended = raise(raised::REMOVE, products, owner)?;
-    // What belongs to the user is cleared here, and never with more rights than theirs: not raised through UAC.
+    let ended = raise(raised::REMOVE, products, owner);
+    // Also after a failure, because the program may be gone all the same; also when it was never there, which does no
+    // harm. What belongs to the user is cleared here, and never with more rights than theirs: not raised through UAC.
     if products.contains(&Product::FastHub) && matches!(win::is_raised_by_uac(), Ok(false)) {
         match win::programs_folder() {
             Ok(folder) => clear_after_hub(&Place::new(folder)),
@@ -242,7 +243,7 @@ pub fn remove(products: &[Product], owner: isize) -> Result<Ended> {
             Err(error) => note_error(&error),
         }
     }
-    Ok(ended)
+    ended
 }
 
 /// Only when the program is really gone, whatever the report says.

@@ -80,10 +80,16 @@ $started = New-Object System.Collections.ArrayList
 $script:process = $null
 $script:window = $null
 
+# The whole run ends itself before try_setup.py would, so that what was changed can still be put back.
+$MostSeconds = 150
+
 function Wait-For([string] $what, [scriptblock] $check, [int] $seconds = 20) {
     $until = [DateTime]::UtcNow.AddSeconds($seconds)
     $trouble = ''
     while ([DateTime]::UtcNow -lt $until) {
+        if ($clock.Elapsed.TotalSeconds -ge $MostSeconds) {
+            throw "the run has taken $MostSeconds s, while waiting for $what. $trouble"
+        }
         try {
             $found = & $check
             if ($found) { return $found }
@@ -142,11 +148,11 @@ function Select-Row([string] $name) {
 }
 
 function Wait-Row([string] $name, [string] $state) {
-    [void](Wait-For "the row of $name to say '$state'" {
-            $row = Get-Row $name
-            $row -and $row.Text.Contains($state)
-        })
-    Write-Host "row: $((Get-Row $name).Text)"
+    $found = Wait-For "the row of $name to say '$state'" {
+        $row = Get-Row $name
+        if ($row -and $row.Text.Contains($state)) { $row }
+    }
+    Write-Host "row: $($found.Text)"
 }
 
 function Wait-Sentence([string] $sentence, [int] $seconds = 20) {

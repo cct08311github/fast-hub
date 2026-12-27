@@ -533,3 +533,69 @@ fn a_question_after_a_cancelled_copy_can_be_taken_back() {
         }
     }
 }
+
+fn status_after(panel: &mut Panel, look: &Look) -> String {
+    panel.looked(look, &[]);
+    panel.status().0.to_owned()
+}
+
+#[test]
+fn a_report_stays_while_another_row_is_selected_during_the_look() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.select(Some(row(&panel, PDF)));
+    panel.press(Button::Main);
+    panel.ended(Ended { is_done: false, text: "沒有完成：壞了".to_owned() });
+    panel.select(Some(row(&panel, HUB)));
+    assert_eq!(status_after(&mut panel, &mixed()), "沒有完成：壞了");
+    panel.select(Some(row(&panel, PDF)));
+    assert_ne!(panel.status().0, "沒有完成：壞了");
+}
+
+#[test]
+fn nothing_to_choose_is_said() {
+    let older = Kind::Refused(Refusal::Older { installed: version("2.0.0"), offered: version("1.9.0") });
+    let panel = ready(&look(vec![offer(PDF, is("2.0.0"), "1.9.0", older)]), &[]);
+    assert_eq!(panel.status().0, "沒有可以安裝的項目，原因列在各工具的狀態。");
+}
+
+#[test]
+fn what_was_done_of_a_failed_run_is_not_chosen_again() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.choose(HUB, true);
+    panel.choose(SETUP, true);
+    let asked = chosen(&panel);
+    assert!(asked.contains(&HUB) && asked.contains(&PDF));
+    // Cancelled, or without a report: everything stays.
+    panel.press(Button::Main);
+    panel.ended(Ended { is_done: false, text: "已取消，沒有變更任何東西。".to_owned() });
+    panel.looked(&mixed(), &[]);
+    assert_eq!(chosen(&panel), asked);
+    // The repair was done, the update was not.
+    panel.press(Button::Main);
+    panel.ended(Ended { is_done: false, text: format!("{HUB}\u{3000}已安裝\n{PDF}\u{3000}檔案不對\n") });
+    panel.looked(&mixed(), &[]);
+    let kept: Vec<Product> = asked.into_iter().filter(|product| *product != HUB).collect();
+    assert_eq!(chosen(&panel), kept);
+}
+
+#[test]
+fn a_wished_state_does_not_flip_back_and_follows_the_program() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.choose(VAULT, true);
+    panel.choose(VAULT, true);
+    assert!(panel.lines()[row(&panel, VAULT)].is_chosen);
+    // The order of the rows has changed.
+    let mut turned = mixed();
+    turned.offers.reverse();
+    panel.press(Button::Again);
+    panel.looked(&turned, &[]);
+    panel.choose(VAULT, false);
+    panel.choose(VAULT, false);
+    assert!(!panel.lines()[row(&panel, VAULT)].is_chosen);
+    assert!(panel.lines()[row(&panel, PDF)].is_chosen);
+    // One that cannot be chosen is left alone, and so is what is said.
+    let mut current = ready(&look(vec![offer(PDF, is("1.9.0"), "", Kind::Alone)]), &[]);
+    current.choose(PDF, true);
+    current.choose(VAULT, true);
+    assert!(chosen(&current).is_empty());
+}

@@ -190,6 +190,15 @@ fn entry_in_start_menu() -> PathBuf {
     programs.join("FastHub.lnk")
 }
 
+/// Takes the entry away when the test is left, also when it failed half way.
+struct Cleared(PathBuf);
+
+impl Drop for Cleared {
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.0);
+    }
+}
+
 /// The picture on the clipboard, as another program gets it.
 fn copied_picture() -> Option<Image> {
     // SAFETY: the clipboard is closed again, and the memory is locked while it is read and as long as is said.
@@ -218,6 +227,8 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 fn like_a_user() {
     let link = entry_in_start_menu();
     assert!(!link.exists(), "{} is there already", link.display());
+    // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
+    let _cleared = Cleared(link.clone());
     let folder = lay_out();
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());

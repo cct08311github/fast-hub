@@ -1253,7 +1253,8 @@ impl Hub {
     /// wanted, and None for the look at the start, which says nothing.
     pub fn start_menu_is(&mut self, asked: Option<bool>, is_there: Option<bool>, now: Millis) -> Vec<Act> {
         self.now = now;
-        self.start_menu = Some(is_there.unwrap_or(false));
+        // When it cannot be told, the state from before the wish is shown.
+        self.start_menu = Some(is_there.unwrap_or(asked.is_some_and(|is_on| !is_on)));
         self.refresh();
         match asked {
             Some(is_on) if is_there != Some(is_on) => self.say("Windows 不允許變更這項設定"),

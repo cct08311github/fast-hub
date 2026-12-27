@@ -84,7 +84,8 @@ fn icon(res: &mut Vec<u8>, ico: &[u8]) {
 fn version(program: &Program) -> Vec<u8> {
     let version = var("CARGO_PKG_VERSION").unwrap();
     let part = |name: &str| var(format!("CARGO_PKG_VERSION_{name}")).unwrap();
-    let part = |name: &str| part(name).parse::<u32>().unwrap();
+    // The fixed part of the resource has 16 bits for each.
+    let part = |name: &str| u32::from(part(name).parse::<u16>().expect("a part of the version is above 65535"));
     let (high, low) = (part("MAJOR") << 16 | part("MINOR"), part("PATCH") << 16);
     let fixed = [0xfeef_04bd, 0x1_0000, high, low, high, low, 0x3f, 0, 0x4_0004, 1, 0, 0, 0u32];
     let fixed: Vec<u8> = fixed.iter().flat_map(|n| n.to_le_bytes()).collect();

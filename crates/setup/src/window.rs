@@ -346,6 +346,14 @@ fn stop_copying(app: &mut App) -> bool {
     app.is_cancelled
 }
 
+/// Whether the work is with the raised part, also when the worker has only just set `stop` to hand it over and the
+/// panel has not heard of it yet.
+fn is_with_the_raised_part() -> bool {
+    let is_handing_over =
+        |app: &mut App| app.panel.stage() == Stage::Copying && !app.is_cancelled && app.stop.load(Ordering::SeqCst);
+    shown(|shown| shown.stage) == Some(Stage::Raised) || with(is_handing_over) == Some(true)
+}
+
 /// Stops the copying and waits a while for the worker to delete what it handed over.
 fn wait_for_the_end(app: &mut App) {
     let until = Instant::now() + STOPPING;
@@ -1131,8 +1139,14 @@ fn notified(lparam: LPARAM) -> isize {
     if header.code == LVN_ITEMCHANGING {
         // Refused, and asked of the panel instead.
         if change.uChanged.0 & LVIF_STATE.0 != 0 && changed & LVIS_STATEIMAGEMASK.0 != 0 {
-            // SAFETY: only numbers are posted.
-            _ = unsafe { PostMessageW(Some(ui.window), WM_ROW_TOGGLE, WPARAM(row), LPARAM(0)) };
+            // The program and the state that is wished, not the row: the list may be filled anew before this arrives.
+            let product = shown(|shown| shown.lines.get(row).map(|line| line.product)).flatten();
+            if let Some(at) = product.and_then(|product| Product::ALL.iter().position(|one| *one == product)) {
+                // The second state picture is the ticked box.
+                let is_chosen = (change.uNewState & LVIS_STATEIMAGEMASK.0) >> 12 == 2;
+                // SAFETY: only numbers are posted.
+                _ = unsafe { PostMessageW(Some(ui.window), WM_ROW_TOGGLE, WPARAM(at), LPARAM(isize::from(is_chosen))) };
+            }
             return 1;
         }
     } else if changed & change.uNewState & LVIS_SELECTED.0 != 0 {
@@ -1152,7 +1166,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         }
         WM_ROW_TOGGLE => {
             update(|app| {
-                app.panel.toggle(wparam.0);
+                if let Some(&product) = Product::ALL.get(wparam.0) {
+                    app.panel.choose(product, lparam.0 != 0);
+                }
                 Vec::new()
             });
             return LRESULT(0);
@@ -1280,7 +1296,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(0);
         }
         // The raised part is not to be cut off: Windows asks the user, and shows the reason that was given.
-        WM_QUERYENDSESSION if shown(|shown| shown.stage) == Some(Stage::Raised) => return LRESULT(0),
+        WM_QUERYENDSESSION if is_with_the_raised_part() => return LRESULT(0),
         // Windows ends the program right after this.
         WM_ENDSESSION if wparam.0 != 0 => {
             if with(|app| app.panel.stage()) == Some(Stage::Copying) && with(stop_copying) == Some(true) {
