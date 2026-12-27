@@ -307,23 +307,25 @@ pub fn own_folder() -> Option<PathBuf> {
     Some(win::user_folder().ok()?.join("FastSetup"))
 }
 
-/// The folder with the releases that the user chose before. Anything but an absolute path is ignored.
-pub fn remembered(own: &Path) -> Option<PathBuf> {
+/// The folder with the releases that the user chose before. None when there is none, or what is written down is not
+/// an absolute path. An error, which is noted, when it cannot be read: then there may well be one.
+pub fn remembered(own: &Path) -> io::Result<Option<PathBuf>> {
     let mut bytes = Vec::new();
     let read =
         File::open(own.join("folder.txt")).and_then(|file| file.take(MOST_SETTING_BYTES + 1).read_to_end(&mut bytes));
     if let Err(error) = read {
-        if error.kind() != io::ErrorKind::NotFound {
-            note_error(&error);
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(None);
         }
-        return None;
+        note_error(&error);
+        return Err(error);
     }
     if bytes.len() as u64 > MOST_SETTING_BYTES {
-        return None;
+        return Ok(None);
     }
-    let text = String::from_utf8(bytes).ok()?;
+    let Ok(text) = String::from_utf8(bytes) else { return Ok(None) };
     let path = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-    path.is_absolute().then_some(path)
+    Ok(path.is_absolute().then_some(path))
 }
 
 /// Written as a new file and then renamed, so that a cut leaves the old or the new one.
@@ -378,6 +380,23 @@ mod tests {
     }
 
     #[test]
+    fn a_junction_is_not_cleared() {
+        let folder = scratch("junction");
+        let target = scratch("junction-target");
+        fs::write(target.join("kept"), "kept").unwrap();
+        let junction = folder.join("Setup-5");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&junction).arg(&target).output();
+        assert!(made.unwrap().status.success());
+        clear_left_over(&folder, SystemTime::now() + 2 * LEFT_OVER);
+        assert!(fs::symlink_metadata(&junction).is_ok(), "the junction is still there");
+        assert_eq!(fs::read_to_string(target.join("kept")).unwrap(), "kept");
+        // The junction alone first, so that nothing is reached through it.
+        fs::remove_dir(&junction).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(&target).unwrap();
+    }
+
+    #[test]
     fn copying_stops_and_has_a_limit() {
         let data = vec![7u8; PART + 5];
         let stop = AtomicBool::new(false);
@@ -395,16 +414,20 @@ mod tests {
     #[test]
     fn only_an_absolute_folder_is_remembered() {
         let own = scratch("setting");
-        assert_eq!(remembered(&own), None);
+        assert_eq!(remembered(&own).unwrap(), None);
         assert!(remember(&own, Path::new(r"C:\a b\發佈")).is_ok());
-        assert_eq!(remembered(&own), Some(PathBuf::from(r"C:\a b\發佈")));
+        assert_eq!(remembered(&own).unwrap(), Some(PathBuf::from(r"C:\a b\發佈")));
         assert!(remember(&own, Path::new(r"D:\other")).is_ok());
-        assert_eq!(remembered(&own), Some(PathBuf::from(r"D:\other")));
+        assert_eq!(remembered(&own).unwrap(), Some(PathBuf::from(r"D:\other")));
         let long = [b"C:\\".as_slice(), &vec![b'a'; MOST_SETTING_BYTES as usize]].concat();
         for bad in [b"relative".as_slice(), b"C:", b"", b"\xff", &long] {
             fs::write(own.join("folder.txt"), bad).unwrap();
-            assert_eq!(remembered(&own), None);
+            assert_eq!(remembered(&own).unwrap(), None);
         }
+        // A folder in its place cannot be read, which is not the same as none.
+        fs::remove_file(own.join("folder.txt")).unwrap();
+        fs::create_dir(own.join("folder.txt")).unwrap();
+        assert!(remembered(&own).is_err());
         fs::remove_dir_all(&own).unwrap();
     }
 }

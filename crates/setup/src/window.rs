@@ -6,7 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     io,
-    os::windows::ffi::OsStringExt,
+    os::windows::{ffi::OsStringExt, io::OwnedHandle},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -78,8 +78,9 @@ const MAY_NOT_CLOSE: &str = "正在安裝，完成前不能關閉。";
 const BUSY: PCWSTR = w!("正在安裝或移除，請稍候。");
 /// Held by the one window of a session.
 const ONLY_WINDOW: &str = r"Local\FastSetup.Window";
-/// How long a second start waits for the window of the first to appear.
-const APPEARING: Duration = Duration::from_secs(2);
+/// How long a second start waits for the window of the first to appear, or for the first to end: longer than
+/// closing takes.
+const APPEARING: Duration = STOPPING.saturating_add(Duration::from_secs(2));
 
 /// The buttons, in the order in which Tab goes through them. The list comes after the first two.
 const BUTTONS: [Button; 6] =
@@ -1350,24 +1351,36 @@ fn make_window(module: HINSTANCE) -> windows::core::Result<HWND> {
     }
 }
 
-/// Brings the window of the FastSetup that runs already to the front, or the dialog that it has open. That one may
-/// still be starting, so its window is waited for a while.
-fn show_the_other() {
+/// Brings the window of the FastSetup that runs already to the front, or the dialog that it has open. False when
+/// there is none to be seen.
+fn show_the_other() -> bool {
+    // SAFETY: a static text, and calls that take a window that may be gone.
+    unsafe {
+        let found = FindWindowW(CLASS, PCWSTR::null()).ok().filter(|&other| IsWindowVisible(other).as_bool());
+        let Some(other) = found else { return false };
+        if IsIconic(other).as_bool() {
+            _ = ShowWindow(other, SW_RESTORE);
+        }
+        _ = SetForegroundWindow(GetLastActivePopup(other));
+        true
+    }
+}
+
+/// Claims to be the one window. While another holds that, its window is brought to the front; it may still be
+/// starting or already closing, so it is waited for. The error is the code to end with.
+fn claim_the_window() -> Result<io::Result<Option<OwnedHandle>>, u32> {
     let until = Instant::now() + APPEARING;
     loop {
-        // SAFETY: a static text, and calls that take a window that may be gone.
-        unsafe {
-            let found = FindWindowW(CLASS, PCWSTR::null()).ok().filter(|&other| IsWindowVisible(other).as_bool());
-            if let Some(other) = found {
-                if IsIconic(other).as_bool() {
-                    _ = ShowWindow(other, SW_RESTORE);
-                }
-                _ = SetForegroundWindow(GetLastActivePopup(other));
-                return;
-            }
+        match win::claim(ONLY_WINDOW) {
+            Ok(None) => {}
+            claimed => return Ok(claimed),
+        }
+        if show_the_other() {
+            return Err(0);
         }
         if Instant::now() >= until {
-            return;
+            tell_and_end("FastSetup 正在關閉或沒有回應，請稍後再試。");
+            return Err(1);
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -1416,11 +1429,10 @@ pub fn run() -> io::Result<u32> {
         return Ok(1);
     }
     // Made before the window, so that of two starts at once only one goes on.
-    let only = win::claim(ONLY_WINDOW);
-    if matches!(only, Ok(None)) {
-        show_the_other();
-        return Ok(0);
-    }
+    let only = match claim_the_window() {
+        Ok(only) => only,
+        Err(code) => return Ok(code),
+    };
     if let Some(folder) = user::own_folder() {
         fast_log::start(&folder, env!("CARGO_PKG_VERSION"));
         fast_log::catch_crashes();
@@ -1437,7 +1449,8 @@ pub fn run() -> io::Result<u32> {
 }
 
 fn run_window() -> windows::core::Result<()> {
-    let programs = win::programs_folder().map_err(|_| windows::core::Error::from_thread())?;
+    // Keeps the code of Windows.
+    let programs = win::programs_folder().map_err(windows::core::Error::from)?;
     // SAFETY: nothing is passed but the kind of the apartment. The dialog for folders needs it.
     _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // SAFETY: the module of this program.
@@ -1446,7 +1459,9 @@ fn run_window() -> windows::core::Result<()> {
     let ui = make_controls(window, module)?;
     announce_changes(ui.status);
     let (box_, letters) = mpsc::channel();
-    let folder = user::own_folder().and_then(|own| user::remembered(&own)).or_else(user::first_folder);
+    // One that cannot be read has been noted.
+    let remembered = user::own_folder().and_then(|own| user::remembered(&own).unwrap_or_default());
+    let folder = remembered.or_else(user::first_folder);
     let mut panel = Panel::new(programs.display().to_string());
     panel.set_folder(folder.as_ref().map(|folder| folder.display().to_string()));
     let app = App {

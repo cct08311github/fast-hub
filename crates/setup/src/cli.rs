@@ -9,8 +9,11 @@ use windows_sys::Win32::System::{
 
 use crate::user;
 
-const USAGE: &str =
-    "FastSetup list <資料夾>\nFastSetup install <資料夾> <工具>…\nFastSetup remove <工具>…\nFastSetup updates";
+const USAGE: &str = concat!(
+    "FastSetup list <資料夾>\nFastSetup install <資料夾> <工具>…\nFastSetup remove <工具>…\nFastSetup updates\n",
+    "要等它做完並取得結果：cmd 用 start /wait FastSetup …，",
+    "PowerShell 用 Start-Process FastSetup.exe -ArgumentList … -Wait -PassThru",
+);
 
 /// This program has no console of its own. What it prints goes to the one it was started from, if there is one;
 /// pipes and files that were handed to it stay as they are.
@@ -87,7 +90,8 @@ fn install(folder: &Path, names: &[&str]) -> user::Result<bool> {
 /// So that `updates` knows where to look. A folder that is remembered already stays: it was chosen in the window, or
 /// it is where an earlier installation came from.
 fn remember_first(folder: &Path) {
-    let Some(own) = user::own_folder().filter(|own| user::remembered(own).is_none()) else { return };
+    // One that cannot be read may hold the choice of the user, so it is left as it is.
+    let Some(own) = user::own_folder().filter(|own| matches!(user::remembered(own), Ok(None))) else { return };
     // Only an absolute path is read again. Noted by itself; the installation is done all the same.
     if let Ok(folder) = std::path::absolute(folder) {
         _ = user::remember(&own, &folder);
@@ -102,15 +106,17 @@ fn remove(names: &[&str]) -> user::Result<bool> {
 
 fn ended(ended: user::Ended) -> user::Result<bool> {
     print!("{}", ended.text);
-    Ok(ended.code == 0)
+    Ok(ended.is_done())
 }
 
 /// One line for FastHub. A problem is an answer like any other, so it ends well. No log: FastHub ends this when it
 /// takes too long, and the next start would note an interrupted run.
 fn tell_updates() -> io::Result<u32> {
-    let line = match user::own_folder().and_then(|own| user::remembered(&own)) {
-        None => no_updates("no-folder"),
-        Some(folder) => {
+    let remembered = user::own_folder().map_or(Ok(None), |own| user::remembered(&own));
+    let line = match remembered {
+        Err(_) => no_updates("unreadable"),
+        Ok(None) => no_updates("no-folder"),
+        Ok(Some(folder)) => {
             let look = user::look(Some(&folder)).map_err(|user::Noted(error)| error)?;
             if look.trouble.is_some() {
                 no_updates("unreadable")
@@ -123,9 +129,26 @@ fn tell_updates() -> io::Result<u32> {
     Ok(0)
 }
 
+/// Each program once, in the order in which it was named first.
 fn known(names: &[&str]) -> io::Result<Vec<Product>> {
-    names
-        .iter()
-        .map(|name| Product::from_name(name).ok_or_else(|| io::Error::other(format!("不認得 {name}。"))))
-        .collect()
+    let mut products = Vec::new();
+    for name in names {
+        let product = Product::from_name(name).ok_or_else(|| io::Error::other(format!("不認得 {name}。")))?;
+        if !products.contains(&product) {
+            products.push(product);
+        }
+    }
+    Ok(products)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_is_named_twice_counts_once() {
+        let products = known(&["FastPdf", "FastHub", "FastPdf", "FastHub"]).unwrap();
+        assert_eq!(products, [Product::FastPdf, Product::FastHub]);
+        assert!(known(&["FastPdf", "Nobody"]).is_err());
+    }
 }

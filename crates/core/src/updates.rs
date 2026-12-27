@@ -9,8 +9,8 @@ use crate::settings::TOOLS;
 pub const MOST_TEXT: usize = 64 * 1024;
 /// Every program once: those that are opened from here, FastHub and FastSetup.
 const MOST: usize = TOOLS.len() + 2;
-/// The most releases that are told of as unusable.
-const MOST_UNUSABLE: u64 = 999;
+/// The most that is told of as unclear or unusable.
+const MOST_COUNT: u64 = 999;
 
 /// What is known of updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub enum Updates {
     /// FastSetup did not say in the time it has.
     Late,
     Known(Vec<Update>),
+    /// Nothing to update, but so many programs are there whose state is unclear.
+    Unclear(u16),
     /// Nothing to update, but so many releases in the folder cannot be used.
     Unusable(u16),
 }
@@ -65,12 +67,15 @@ fn read(text: &str) -> Option<Updates> {
             if updates.iter().enumerate().any(is_twice) {
                 return None;
             }
-            let unusable = match report.get("unusable") {
-                None => None,
-                Some(count) => Some(count.as_u64().filter(|count| (1..=MOST_UNUSABLE).contains(count))? as u16),
+            // None inside: not told. None outside: not as described.
+            let count = |name| match report.get(name) {
+                None => Some(None),
+                Some(count) => count.as_u64().filter(|count| (1..=MOST_COUNT).contains(count)).map(|n| Some(n as u16)),
             };
-            Some(match unusable {
-                Some(count) if updates.is_empty() => Updates::Unusable(count),
+            let (unclear, unusable) = (count("unclear")?, count("unusable")?);
+            Some(match (unclear, unusable) {
+                (Some(count), _) if updates.is_empty() => Updates::Unclear(count),
+                (None, Some(count)) if updates.is_empty() => Updates::Unusable(count),
                 _ => Updates::Known(updates),
             })
         }

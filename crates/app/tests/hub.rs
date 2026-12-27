@@ -392,6 +392,7 @@ fn a_slow_tool_does_not_close_what_was_opened_since() {
 fn nothing_is_recorded_after_the_settings_were_lost() {
     let mut hub = hub();
     hub.settings_are_lost();
+    assert!(!hub.settings().start_menu);
     hub.copied(text("one"), None, 1, 100);
     hub.open(Mode::Clipboard, 200, TODAY);
     assert_eq!(hub.press(Press::Enter, 200), []);
@@ -926,6 +927,7 @@ fn what_was_found_out_about_updates_is_told() {
         (Updates::Unreadable, "讀不到資料夾"),
         (Updates::Failed, "無法查看"),
         (Updates::Late, "查看太久，請直接開啟"),
+        (Updates::Unclear(2), "2 個工具的安裝狀態不明"),
         (Updates::Unusable(2), "2 個發佈檔無法使用"),
         (Updates::Looking, "正在查看…"),
     ] {
@@ -942,6 +944,15 @@ fn what_was_found_out_about_updates_is_told() {
     let own = row_of(&hub, &Entry::Setting(Setting::Update("FastHub")));
     assert_eq!((&*own.detail, &*own.trailing), ("重裝 1.9.0", "需重新安裝"));
     assert_eq!(hub.rows.entries().nth(2), Some(&Entry::Setting(Setting::Update("FastPdf"))));
+}
+
+#[test]
+fn an_unclear_state_is_put_right_in_fast_setup() {
+    let (mut hub, _) = settings();
+    hub.set_updates(Updates::Unclear(1), 0);
+    assert_eq!(setup_row(&hub).trailing, "1 個工具的安裝狀態不明");
+    assert_eq!(setup_row(&hub).detail, "按下開啟 FastSetup 修復");
+    assert_eq!(hub.press(Press::Enter, 1000), [Act::OpenSetup], "it is the first row");
 }
 
 #[test]

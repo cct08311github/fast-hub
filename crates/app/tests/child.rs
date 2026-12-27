@@ -1,5 +1,5 @@
 //! A program that only tells something is heard for a limited time and length, and never left behind. The shell
-//! stands in for it.
+//! stands in for it. For Windows see `child_windows.rs`.
 #![cfg(unix)]
 use std::{
     fs,

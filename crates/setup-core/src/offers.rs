@@ -138,6 +138,9 @@ fn read(path: &Path, keys: &[Key]) -> Result<Release, Refusal> {
 struct Updates {
     format: u32,
     updates: Vec<Update>,
+    /// Programs that are there but unclear, and for which there is nothing to finish them with.
+    #[serde(skip_serializing_if = "is_zero")]
+    unclear: usize,
     /// Releases in the folder that cannot be used.
     #[serde(skip_serializing_if = "is_zero")]
     unusable: usize,
@@ -148,7 +151,7 @@ fn is_zero(count: &usize) -> bool {
 }
 
 /// The most that FastHub takes as such a number.
-const MOST_UNUSABLE: usize = 999;
+const MOST_COUNT: usize = 999;
 
 #[derive(Serialize)]
 struct Update {
@@ -178,13 +181,20 @@ pub fn updates(look: &Look) -> String {
             Some(Update { product: offer.product.name(), from, to })
         })
         .collect();
-    // One that is only older than what is installed is as it should be.
+    // There, or perhaps there, without saying which version, and not listed to be finished.
+    let is_unclear = |offer: &Offer| {
+        let is_known = matches!(offer.installed, Some(Installed::No | Installed::Version(_)));
+        !is_known && !matches!(offer.kind, Kind::Finish)
+    };
+    // One that is only older than what is installed is as it should be. An unclear one is counted as that only.
     let is_unusable = |offer: &&Offer| {
         let is_older = matches!(offer.kind, Kind::Refused(Refusal::Older { .. }));
-        offer.release.is_some() && matches!(offer.kind, Kind::NoArchive | Kind::Refused(_)) && !is_older
+        let is_refused = matches!(offer.kind, Kind::NoArchive | Kind::Refused(_));
+        offer.release.is_some() && is_refused && !is_older && !is_unclear(offer)
     };
+    let unclear = look.offers.iter().filter(|offer| is_unclear(offer)).count().min(MOST_COUNT);
     let unusable = look.unusable.len() + look.offers.iter().filter(is_unusable).count();
-    line(&Updates { format: 1, updates, unusable: unusable.min(MOST_UNUSABLE) })
+    line(&Updates { format: 1, updates, unclear, unusable: unusable.min(MOST_COUNT) })
 }
 
 /// The line when the folder could not be looked at: `no-folder` or `unreadable`.

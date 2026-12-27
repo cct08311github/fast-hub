@@ -251,7 +251,8 @@ fn the_line_for_fast_hub() {
         line,
         r#"{"format":1,"updates":[{"product":"FastHub","from":null,"to":"1.0.0"},{"product":"FastPdf","from":"1.8.0","to":"1.9.0"}]}"#
     );
-    assert_eq!(updates(&looked(&bench, None)), r#"{"format":1,"updates":[]}"#);
+    // Without the folder nothing finishes FastHub.
+    assert_eq!(updates(&looked(&bench, None)), r#"{"format":1,"updates":[],"unclear":1}"#);
     assert_eq!(no_updates("no-folder"), r#"{"format":1,"problem":"no-folder"}"#);
     assert_eq!(no_updates("unreadable"), r#"{"format":1,"problem":"unreadable"}"#);
 }
@@ -273,11 +274,45 @@ fn the_line_counts_the_releases_that_cannot_be_used() {
     // What is installed and unclear, with nothing in the folder for it, is no release.
     fs::remove_file(folder(&bench).join("p.fastsig")).unwrap();
     fs::write(bench.place.root().join("_state/FastPdf.fastsig"), "?").unwrap();
-    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":2}"#);
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unclear":1,"unusable":2}"#);
     for number in 0..1000 {
         fs::write(folder(&bench).join(format!("{number}.fastsig")), "?").unwrap();
     }
-    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":999}"#);
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unclear":1,"unusable":999}"#);
+}
+
+#[test]
+fn what_is_unclear_is_told_when_nothing_finishes_it() {
+    let bench = Bench::new();
+    let line = || updates(&looked(&bench, Some(&folder(&bench))));
+    let one = r#"{"format":1,"updates":[],"unclear":1}"#;
+    install(&bench, PDF, "1.1.0", None);
+    fs::write(bench.place.root().join("FastPdf/FastPdf.exe"), "damaged").unwrap();
+    // Nothing in the folder for it.
+    assert_eq!(line(), one);
+    // Only an older one.
+    put(&bench, "p", PDF, "1.0.0", "1.0.0");
+    assert_eq!(line(), one);
+    // Without its archive: counted once, not as unusable as well.
+    put(&bench, "p", PDF, "1.1.0", "1.1.0");
+    fs::remove_file(folder(&bench).join("p.zip")).unwrap();
+    assert_eq!(line(), one);
+    // One that finishes it is listed and not counted.
+    put(&bench, "p", PDF, "1.1.0", "1.1.0");
+    assert_eq!(line(), r#"{"format":1,"updates":[{"product":"FastPdf","from":null,"to":"1.1.0"}]}"#);
+}
+
+#[test]
+fn a_state_that_cannot_be_read_is_unclear() {
+    let bench = Bench::new();
+    let line = || updates(&looked(&bench, Some(&folder(&bench))));
+    install(&bench, PDF, "1.1.0", None);
+    let note = bench.place.root().join("_state/FastPdf.fastsig");
+    fs::remove_file(&note).unwrap();
+    fs::create_dir(&note).unwrap();
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unclear":1}"#);
+    put(&bench, "p", PDF, "1.2.0", "1.2.0");
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unclear":1}"#);
 }
 
 #[test]

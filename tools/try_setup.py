@@ -333,13 +333,15 @@ expect(1, "remove", "FastSetup")
 
 # With FastHub go the shortcut in the start menu and the start at sign-in of the user who removes it, but only those
 # that lead to the installed program.
-RUN_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+# Read and written through .NET: a new profile may not have the key yet, which the cmdlets take for an error.
+RUN_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_KEY = "HKEY_CURRENT_USER\\" + RUN_PATH
 link = pathlib.Path(powershell("[Environment]::GetFolderPath('Programs')")) / "FastHub.lnk"
 
 
 def left():
     """Whether the shortcut is there, and what starts at sign-in."""
-    return link.exists(), powershell(f"(Get-Item '{RUN_KEY}').GetValue('FastHub')")
+    return link.exists(), powershell(f"[Microsoft.Win32.Registry]::GetValue('{RUN_KEY}', 'FastHub', $null)")
 
 
 assert left() == (False, ""), f"there is a FastHub of this user already: {left()}"
@@ -349,14 +351,15 @@ for target, stays in ((installed, False), (pathlib.Path(os.environ["SystemRoot"]
     expect(0, "install", releases, "FastHub", says="已安裝")
     powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{target}'; "
                f"$s.Save(); $q = [char]34; "
-               f"Set-ItemProperty -Path '{RUN_KEY}' -Name FastHub -Value ($q + '{target}' + $q + ' --background')")
+               f"[Microsoft.Win32.Registry]::SetValue('{RUN_KEY}', 'FastHub', $q + '{target}' + $q + ' --background')")
     before = left()
     assert before == (True, f'"{target}" --background'), before
     expect(0, "remove", "FastHub", says="已移除")
     assert not installed.exists()
     assert left() == (before if stays else (False, "")), left()
 link.unlink()
-powershell(f"Remove-ItemProperty -Path '{RUN_KEY}' -Name FastHub")
+powershell(f"$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{RUN_PATH}', $true); "
+           "if ($k) { $k.DeleteValue('FastHub', $false); $k.Close() }")
 
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")

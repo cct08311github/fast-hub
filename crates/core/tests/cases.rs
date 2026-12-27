@@ -37,9 +37,10 @@ fn reports_of_updates() {
             Some("Unreadable") => Updates::Unreadable,
             Some("Failed") => Updates::Failed,
             Some(other) => panic!("{other}"),
-            None => match case["unusable"].as_u64() {
-                Some(count) => Updates::Unusable(count.try_into().unwrap()),
-                None => Updates::Known(case["updates"].as_array().unwrap().iter().map(update).collect()),
+            None => match (case["unclear"].as_u64(), case["unusable"].as_u64()) {
+                (Some(count), _) => Updates::Unclear(count.try_into().unwrap()),
+                (None, Some(count)) => Updates::Unusable(count.try_into().unwrap()),
+                (None, None) => Updates::Known(case["updates"].as_array().unwrap().iter().map(update).collect()),
             },
         };
         assert_eq!(Updates::from_text(case["text"].as_str().unwrap()), expected, "{}", case["name"]);

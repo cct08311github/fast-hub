@@ -1,7 +1,8 @@
 ﻿# Uses the window of FastSetup through UI Automation, as a screen reader would, and with keys, as a user would. Called
 # by try_setup.py, which made the releases and remembered -Releases as the folder. -Newer holds the next version of
-# FastPdf; the one in -Releases is a copy of cmd.exe, so that it can be left running. For PowerShell 7 (pwsh). The byte
-# order mark of this file is for Windows PowerShell, which would misread the Chinese sentences without it.
+# FastPdf; the one in -Releases is a copy of cmd.exe, so that it can be left running. Files in -Releases are replaced,
+# so it and -Newer must lie in the folder of this run, which is the one that -Shots is in. For PowerShell 7 (pwsh).
+# The byte order mark of this file is for Windows PowerShell, which would misread the Chinese sentences without it.
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [Parameter(Mandatory)] [string] $Releases,
@@ -11,7 +12,28 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+# Before anything is changed: nothing outside the folder of this run is written into or deleted.
+function Full-Path([string] $path) {
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+    [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($full))
+}
+function Is-In([string] $path, [string] $folder) {
+    $path.StartsWith($folder + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+}
+$work = Split-Path -Parent (Full-Path $Shots)
+$releasesPath = Full-Path $Releases
+$newerPath = Full-Path $Newer
+if (-not (Test-Path -LiteralPath $releasesPath -PathType Container)) { throw "-Releases is no folder: $Releases" }
+if (-not (Test-Path -LiteralPath $newerPath -PathType Container)) { throw "-Newer is no folder: $Newer" }
+if (-not (Get-ChildItem -LiteralPath $newerPath -Filter 'FastPdf-*.fastsig')) { throw "-Newer has no FastPdf-*.fastsig" }
+if ($releasesPath -eq $newerPath -or (Is-In $releasesPath $newerPath) -or (Is-In $newerPath $releasesPath)) {
+    throw '-Releases and -Newer must be two folders, neither in the other'
+}
+if (-not $work -or -not (Is-In $releasesPath $work) -or -not (Is-In $newerPath $work)) {
+    throw "-Releases and -Newer must lie in the folder of this run, which is the one that -Shots is in: $work"
+}
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms, System.IO.Compression.FileSystem
 
 # At its first use UI Automation loads what knows the controls of Win32, after asking the stack who calls. A method of
 # a script has no type to ask for, which ends in a NullReferenceException and leaves every control a Pane
@@ -110,8 +132,13 @@ function Get-Row([string] $name) {
     Get-Rows | Where-Object { $_.Text.Contains($name) } | Select-Object -First 1
 }
 
+# The row once it is there: the list is filled anew at times.
+function Find-Row([string] $name) {
+    Wait-For "the row of $name" { Get-Row $name }
+}
+
 function Select-Row([string] $name) {
-    (Get-Row $name).Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Find-Row $name).Item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
 }
 
 function Wait-Row([string] $name, [string] $state) {
@@ -163,7 +190,7 @@ function Send-Keys([string] $keys) {
 
 # The check box of a row, which is offered by the row itself or by a part of it.
 function Switch-Row([string] $name) {
-    $row = Get-Row $name
+    $row = Find-Row $name
     foreach ($part in @($row.Item) + @($row.Item.FindAll($Descendants, $Every))) {
         $toggle = $null
         if ($part.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref] $toggle)) {
@@ -176,9 +203,16 @@ function Switch-Row([string] $name) {
     throw "no TogglePattern on the row of $name; it offers: $offered"
 }
 
+# FastSetup without arguments. Started through .NET, which keeps the handle, so that the exit code can be read
+# afterwards; what Start-Process gives back may not have it.
+function Start-Setup {
+    $process = [System.Diagnostics.Process]::Start($Setup)
+    [void]$started.Add($process)
+    $process
+}
+
 function Start-Window {
-    $script:process = Start-Process -FilePath $Setup -PassThru
-    [void]$started.Add($script:process)
+    $script:process = Start-Setup
     $ofProcess = New-Object System.Windows.Automation.PropertyCondition($Element::ProcessIdProperty, $script:process.Id)
     $ofClass = New-Object System.Windows.Automation.PropertyCondition($Element::ClassNameProperty, 'FastSetup')
     $both = [System.Windows.Automation.AndCondition]::new($ofProcess, $ofClass)
@@ -197,6 +231,7 @@ function Start-Window {
 function Close-Window {
     Press $CloseId
     [void](Wait-For 'the window to close' { $script:process.HasExited })
+    Assert ($script:process.ExitCode -eq 0) "the window ends with 0, not $($script:process.ExitCode)"
 }
 
 function Save-Screenshot([string] $name) {
@@ -254,6 +289,10 @@ $clock = [System.Diagnostics.Stopwatch]::StartNew()
 [void](New-Item -ItemType Directory -Force $Shots)
 if (-not (Test-Path $themes)) { [void](New-Item -Path $themes -Force) }
 $lightBefore = (Get-ItemProperty -Path $themes).AppsUseLightTheme
+$folderBefore = if (Test-Path -LiteralPath $setting) { , [System.IO.File]::ReadAllBytes($setting) }
+# Only what was not there before is removed afterwards.
+$pdfWasThere = Test-Path $pdf
+$isInstalledHere = $false
 $blocker = $null
 $code = 0
 try {
@@ -263,8 +302,7 @@ try {
     Wait-Row 'FastPdf' '可安裝 1.16.0'
 
     # A second start ends by itself, and there is still one window.
-    $second = Start-Process -FilePath $Setup -PassThru
-    [void]$started.Add($second)
+    $second = Start-Setup
     Assert ($second.WaitForExit(15000)) 'the second start has ended by itself'
     Assert ($second.ExitCode -eq 0) "the second start ends with 0, not $($second.ExitCode)"
     $ofClass = New-Object System.Windows.Automation.PropertyCondition($Element::ClassNameProperty, 'FastSetup')
@@ -279,6 +317,7 @@ try {
 
     # Forgotten here, to see that the installation remembers the folder again.
     Remove-Item $setting
+    $isInstalledHere = $true
     Press $MainId '安裝 1 項'
     Wait-Sentence '已安裝 FastPdf。' 30
     $cmd = Get-FileHash (Join-Path $env:SystemRoot 'System32\cmd.exe')
@@ -319,6 +358,20 @@ try {
     [void](Wait-For 'Space to take the tick away' { (By-Id $MainId).Current.Name -eq '安裝' })
     Send-Keys ' '
     [void](Wait-Button $MainId '安裝 1 項')
+
+    # Now that it is closed, the newer version replaces it.
+    $archive = [System.IO.Compression.ZipFile]::OpenRead((Get-ChildItem (Join-Path $newerPath 'FastPdf-*.zip')).FullName)
+    try {
+        $stream = $archive.GetEntry('FastPdf.exe').Open()
+        $newerHash = (Get-FileHash -InputStream $stream).Hash
+        $stream.Dispose()
+    }
+    finally { $archive.Dispose() }
+    Assert ($newerHash -ne $cmd.Hash) 'the two versions differ'
+    Press $MainId '安裝 1 項'
+    Wait-Sentence '已安裝 FastPdf。' 30
+    Assert ((Get-FileHash $pdf).Hash -eq $newerHash) "$pdf is the newer released file"
+    Wait-Row 'FastPdf' '已是最新 1.17.0'
 
     # Esc takes the question about a removal back.
     Select-Row 'FastPdf'
@@ -361,10 +414,34 @@ catch {
     $code = 1
 }
 finally {
-    foreach ($own in $started) {
-        if (-not $own.HasExited) { $own.Kill() }
+    # What the user had set comes first, and each step on its own, so that one that fails holds up no other.
+    try {
+        if ($null -eq $lightBefore) { Remove-ItemProperty -Path $themes -Name AppsUseLightTheme -ErrorAction SilentlyContinue }
+        else { Set-Theme $lightBefore }
     }
-    if ($null -eq $lightBefore) { Remove-ItemProperty -Path $themes -Name AppsUseLightTheme -ErrorAction SilentlyContinue }
-    else { Set-Theme $lightBefore }
+    catch { Write-Host "the theme cannot be put back: $_"; $code = 1 }
+    try {
+        if ($null -eq $folderBefore) { Remove-Item -LiteralPath $setting -ErrorAction SilentlyContinue }
+        else { [System.IO.File]::WriteAllBytes($setting, $folderBefore) }
+    }
+    catch { Write-Host "the remembered folder cannot be put back: $_"; $code = 1 }
+    foreach ($own in $started) {
+        try {
+            if (-not $own.HasExited) {
+                $own.Kill()
+                [void]$own.WaitForExit(10000)
+            }
+        }
+        catch { Write-Host "a program cannot be ended: $_"; $code = 1 }
+    }
+    # Left only after a failure: a run that went well has removed it.
+    if ($isInstalledHere -and -not $pdfWasThere -and (Test-Path $pdf)) {
+        try {
+            $removal = Start-Process -FilePath $Setup -ArgumentList 'remove', 'FastPdf' -PassThru
+            if (-not $removal.WaitForExit(60000)) { throw 'the removal does not end' }
+            if (Test-Path $pdf) { throw "$pdf is still there" }
+        }
+        catch { Write-Host "what was installed cannot be removed: $_"; $code = 1 }
+    }
 }
 exit $code

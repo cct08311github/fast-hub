@@ -455,6 +455,7 @@ impl Hub {
     pub fn settings_are_lost(&mut self) {
         self.is_reset = true;
         self.settings.records = false;
+        self.settings.start_menu = false;
         self.refresh();
     }
 
@@ -1486,9 +1487,15 @@ impl Hub {
             Updates::Known(updates) if updates.is_empty() => "沒有更新".into(),
             Updates::Known(updates) => format!("{} 項更新", updates.len()),
             Updates::Late => "查看太久，請直接開啟".into(),
+            Updates::Unclear(count) => format!("{count} 個工具的安裝狀態不明"),
             Updates::Unusable(count) => format!("{count} 個發佈檔無法使用"),
         };
-        add(&mut rows, Setting::Setup, Row::new("安裝與更新").trailing(words));
+        let row = Row::new("安裝與更新").trailing(words);
+        let row = match self.updates {
+            Updates::Unclear(_) => row.detail("按下開啟 FastSetup 修復"),
+            _ => row,
+        };
+        add(&mut rows, Setting::Setup, row);
         if let Updates::Known(updates) = &self.updates {
             for update in updates {
                 // Without a version that is there, it was not finished or is unclear.

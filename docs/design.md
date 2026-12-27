@@ -127,7 +127,7 @@ Windows 通知有變動後，在專用執行緒開啟剪貼簿，全程開著，
 - **開始功能表**：裝在 `Program Files\Fast\FastHub` 的那一份在啟動時建立目前使用者的 `FastHub.lnk`，設定的「顯示在開始功能表」可關閉；其他位置的程式只在使用者打開開關時建立。關閉時只刪指向自己的捷徑；開啟時，同名捷徑損壞或指向別處就覆寫，指向自己的則保留使用者的修改。讀捷徑時不解析（`Resolve`），背景執行。設定檔損壞而重設後，不主動建立。限制：使用者手動刪掉捷徑、但設定仍開著時，下次啟動安裝版會再建立。
 - **鎖定通知**：向 Windows 登記失敗時每 3 秒重試，10 次後仍失敗就告知使用者。
 - **鎖定全部**清空清單，鎖定 FastNotes 與 FastVault，並逐一說明哪些已鎖定、沒有開著、無法確認。找到程式檔的才送鎖定，連不到時查同一工作階段有沒有同名程序，有就算無法確認；沒找到程式檔的不送，只查有沒有同名程序，有就說無法確認。釘選、系統剪貼簿與 Windows 自己的剪貼簿歷程（Win+V）不受影響。
-- **安裝與更新**：設定頁的「安裝與更新」列出有哪些更新，按下去就開啟 FastSetup；搜尋框也有同名指令。只啟動 FastHub 旁邊 `FastSetup` 資料夾裡的程式（更新中斷時是 `FastSetup.old.exe`），不從網路磁碟啟動；最多等 20 秒、收 64 KB。FastHub 當掉時，查到一半的那一次會自己跑完，它只讀不寫。FastHub 執行 `FastSetup.exe updates` 取得清單，不自己解析發佈檔。那一行 JSON 不可信任：格式、產品名稱、版本有任何不符就整份不用，顯示無法查看（超過時限則另外說明，請使用者直接開啟 FastSetup）；資料夾裡沒有更新、但有無法使用的發佈檔時顯示數量。案例在 `testcases/updates.json`。
+- **安裝與更新**：設定頁的「安裝與更新」列出有哪些更新，按下去就開啟 FastSetup；搜尋框也有同名指令。只啟動 FastHub 旁邊 `FastSetup` 資料夾裡的程式（更新中斷時是 `FastSetup.old.exe`），不從網路磁碟啟動；最多等 20 秒、收 64 KB。FastHub 當掉時，查到一半的那一次會自己跑完，它只讀不寫。FastHub 執行 `FastSetup.exe updates` 取得清單，不自己解析發佈檔。那一行 JSON 不可信任：格式、產品名稱、版本有任何不符就整份不用，顯示無法查看（超過時限則另外說明，請使用者直接開啟 FastSetup）；沒有更新、但有工具的安裝狀態不明時顯示數量，按下開啟 FastSetup 修復；都沒有而資料夾裡有無法使用的發佈檔時顯示發佈檔數量。案例在 `testcases/updates.json`。
 - 錯誤與崩潰寫進 `%LOCALAPPDATA%\FastHub\Logs`，格式見 fast-common 的 `log/SPEC.md`，不含內容與路徑。
 
 ## 6. FastSetup
@@ -176,8 +176,10 @@ fast-release-1
 | --- | --- |
 | 沒有 | 開啟視窗。同一個登入工作階段只開一份（具名 mutex），第二次啟動只把它或它開著的對話框叫到最前面 |
 | `list`、`install`、`remove` | 命令列，文字寫回呼叫它的命令列視窗 |
-| `updates` | 給 FastHub 用。一行 JSON：`{"format":1,"updates":[{"product":…,"from":…,"to":…}]}`（有不能用的發佈檔時多一個 `"unusable":n`，1 到 999），或 `{"format":1,"problem":"no-folder"}`、`"unreadable"`。查的是記住的資料夾；不寫錯誤日誌 |
+| `updates` | 給 FastHub 用。一行 JSON：`{"format":1,"updates":[{"product":…,"from":…,"to":…}]}`（有工具安裝狀態不明、又沒有列在 `updates` 裡可以裝完時多一個 `"unclear":n`；有不能用的發佈檔時多一個 `"unusable":n`，已算在 `unclear` 的不再算；兩個數字都是 1 到 999，0 時省略），或 `{"format":1,"problem":"no-folder"}`、`"unreadable"`。查的是記住的資料夾；不寫錯誤日誌 |
 | `raised-install`、`raised-remove` | 提權的部分。在 `main` 最先分出去，碰不到視窗的程式碼 |
+
+`FastSetup.exe` 是視窗子系統的程式（開視窗時才不會多出一個命令列視窗），所以命令列不會等它結束，也拿不到結束代碼。要等結果時，cmd 寫 `start /wait FastSetup …`，PowerShell 寫 `Start-Process FastSetup.exe -ArgumentList … -Wait -PassThru`，再看回傳物件的 `ExitCode`。用法說明的最後一行寫著同樣的事。
 
 因為同一個檔案含有畫面，匯入的元件比以前多，`tools/check_exe.py` 只多放行 Windows 內建的畫面元件，網路元件仍然一律不准。
 

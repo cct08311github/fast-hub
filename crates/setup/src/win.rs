@@ -141,11 +141,32 @@ pub fn is_in(path: &Path, folder: &Path) -> bool {
 }
 
 fn starts_with(path: &Path, folder: &Path) -> bool {
-    let mut parts = path.components();
-    folder.components().all(|wanted| {
-        let lower = |part: std::path::Component| part.as_os_str().to_string_lossy().to_lowercase();
-        parts.next().is_some_and(|part| lower(part) == lower(wanted))
-    })
+    let mut parts = comparable(path);
+    comparable(folder).all(|wanted| parts.next().is_some_and(|part| is_same_part(part, wanted)))
+}
+
+/// The parts of a path. A share has a root whether it is written or not, so that one is left out.
+fn comparable(path: &Path) -> impl Iterator<Item = Component<'_>> {
+    let is_share = matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)));
+    path.components().filter(move |part| !(is_share && *part == Component::RootDir))
+}
+
+/// Without case. A drive or a share is the same with `\\?\` before it and without.
+fn is_same_part(one: Component, other: Component) -> bool {
+    use Prefix::{Disk, VerbatimDisk, VerbatimUNC, UNC};
+    let lower = |text: &std::ffi::OsStr| text.to_string_lossy().to_lowercase();
+    let (Component::Prefix(one_prefix), Component::Prefix(other_prefix)) = (one, other) else {
+        return lower(one.as_os_str()) == lower(other.as_os_str());
+    };
+    match (one_prefix.kind(), other_prefix.kind()) {
+        (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
+        (
+            UNC(server, share) | VerbatimUNC(server, share),
+            UNC(its_server, its_share) | VerbatimUNC(its_server, its_share),
+        ) => lower(server) == lower(its_server) && lower(share) == lower(its_share),
+        _ => lower(one.as_os_str()) == lower(other.as_os_str()),
+    }
 }
 
 /// Which of the programs run now, only for showing: a process that cannot be asked is left out, and the raised part
@@ -435,6 +456,32 @@ mod tests {
         assert!(!starts_with(Path::new(r"C:\Program Files\Fast\FastPdf2\FastPdf.exe"), folder));
         assert!(!starts_with(Path::new(r"C:\Program Files\Fast"), folder));
         assert!(!starts_with(Path::new(r"D:\Program Files\Fast\FastPdf\a.exe"), folder));
+    }
+
+    #[test]
+    fn a_verbatim_path_is_the_same_place() {
+        let same = [
+            (r"\\?\C:\Fast\a.exe", r"C:\Fast"),
+            (r"C:\Fast\a.exe", r"\\?\c:\FAST"),
+            (r"\\?\c:\fast\a.exe", r"C:\Fast"),
+            (r"\\?\UNC\Server\Share\a.exe", r"\\server\share"),
+            (r"\\server\share\a.exe", r"\\?\UNC\SERVER\share"),
+            (r"\\server\share", r"\\?\UNC\server\share"),
+            (r"\\?\UNC\server\share", r"\\server\share"),
+        ];
+        for (path, folder) in same {
+            assert!(starts_with(Path::new(path), Path::new(folder)), "{path} in {folder}");
+        }
+        let other = [
+            (r"C:\FastX\a.exe", r"C:\Fast"),
+            (r"\\?\C:\FastX\a.exe", r"C:\Fast"),
+            (r"\\?\D:\Fast\a.exe", r"C:\Fast"),
+            (r"\\?\UNC\server\other\a.exe", r"\\server\share"),
+            (r"C:Fast\a.exe", r"C:\Fast"),
+        ];
+        for (path, folder) in other {
+            assert!(!starts_with(Path::new(path), Path::new(folder)), "{path} not in {folder}");
+        }
     }
 
     #[test]
