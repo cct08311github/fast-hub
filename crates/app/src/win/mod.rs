@@ -93,6 +93,8 @@ const WM_LEFT: u32 = WM_APP + 2;
 /// `WM_WTSSESSION_CHANGE`.
 const SESSION_LEFT: [usize; 3] = [2, 4, 7];
 const TIMER: usize = 1;
+/// After so many drawings that failed one after the other, it is no use to go on at once.
+const MOST_LOSSES: u8 = 3;
 /// Free between the window and the panel of FastNotes.
 const BESIDE: f32 = 8.0;
 /// How wide that panel is at least, or else it is left out, and at most.
@@ -161,6 +163,8 @@ struct App {
     renderer: Renderer,
     d2d: ID2D1Factory,
     target: Option<ID2D1HwndRenderTarget>,
+    /// How many drawings in a row were lost.
+    losses: u8,
     /// The picture in the pane: its entry, its size and itself.
     slide: Option<(u64, (usize, usize), ID2D1Bitmap)>,
     theme: Theme,
@@ -650,11 +654,16 @@ impl App {
                 target.DrawBitmap(picture, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
             // A lost device: the next drawing makes a new target.
-            if target.EndDraw(None, None).is_err() {
+            if let Err(error) = target.EndDraw(None, None) {
+                self.losses += 1;
+                if self.losses > MOST_LOSSES {
+                    return Err(error);
+                }
                 (self.target, self.slide) = (None, None);
                 _ = InvalidateRect(Some(self.window), None, false);
                 return Ok(());
             }
+            self.losses = 0;
             drawn
         }
     }
@@ -881,6 +890,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         // SAFETY: no pointers.
         d2d: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?,
         target: None,
+        losses: 0,
         slide: None,
         theme: LIGHT,
         scale: 1.0,

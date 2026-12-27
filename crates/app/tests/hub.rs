@@ -354,7 +354,14 @@ fn locking_is_told_whatever_else_is_running() {
         .filter_map(|act| if let Act::Run(errand) = act { Some(errand) } else { None })
         .collect();
     hub.ended(&locks[0], Outcome::Taken, 10);
-    hub.ended(&locks[1], Outcome::NoAnswer, 20);
+    // Asked for once more before the second one has told.
+    let more = hub.lock_all().into_iter().filter(|act| matches!(act, Act::Run(_))).count();
+    assert_eq!(more, 2);
+    assert_eq!(hub.ended(&locks[1], Outcome::NoAnswer, 20), []);
+    assert_eq!(hub.ended(&locks[0], Outcome::Taken, 20), []);
+    let told = hub.ended(&locks[1], Outcome::NoAnswer, 20);
+    // Beside the clock too, because the note closes the window.
+    assert!(matches!(&told[..], [Act::Tell(words)] if words.contains("FastVault 沒有回應")), "{told:?}");
     assert!(hub.notice().unwrap().contains("FastVault 沒有回應"));
     hub.ended(&note, Outcome::Taken, 30);
 

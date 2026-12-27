@@ -43,7 +43,7 @@ use windows::{
     },
 };
 
-use super::{draw::bitmap, files::save_picture};
+use super::{draw::bitmap, files::save_picture, MOST_LOSSES};
 use crate::shot::{Do, End, Picker, Tool};
 
 /// How much of the picture is left where nothing is chosen.
@@ -56,6 +56,8 @@ struct Overlay {
     theme: Theme,
     d2d: ID2D1Factory,
     target: Option<ID2D1HwndRenderTarget>,
+    /// How many drawings in a row were lost.
+    losses: u8,
     /// One for each screen.
     pictures: Vec<ID2D1Bitmap>,
     /// While the user chooses where to save, another window is in front.
@@ -103,8 +105,18 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
             None,
         )?
     };
-    let mut overlay =
-        Overlay { window, picker, renderer, theme, d2d, target: None, pictures: Vec::new(), is_asking: false, tell };
+    let mut overlay = Overlay {
+        window,
+        picker,
+        renderer,
+        theme,
+        d2d,
+        target: None,
+        losses: 0,
+        pictures: Vec::new(),
+        is_asking: false,
+        tell,
+    };
     // Before it is shown, so that the screen does not turn black meanwhile.
     if let Err(error) = overlay.prepare() {
         // SAFETY: a window of this thread.
@@ -242,11 +254,16 @@ impl Overlay {
             target.SetDpi(96.0 * scale, 96.0 * scale);
             let drawn = self.renderer.draw(&target, &shapes);
             // A lost device: everything is made anew, and only when that fails too is there an error.
-            if target.EndDraw(None, None).is_err() {
+            if let Err(error) = target.EndDraw(None, None) {
+                self.losses += 1;
+                if self.losses > MOST_LOSSES {
+                    return Err(error);
+                }
                 (self.target, self.pictures) = (None, Vec::new());
                 self.redraw();
                 return Ok(());
             }
+            self.losses = 0;
             drawn
         }
     }

@@ -655,7 +655,8 @@ impl Hub {
         let lock = |tool| Errand { tool, action: Action::Lock {}, is_starting: false, page: self.page };
         let errands: Vec<_> = tools.map(|tool| Act::Run(lock(tool))).collect();
         self.running += errands.len();
-        self.locking = Some((errands.len(), Vec::new()));
+        // Asked for twice in a row, all of them have to tell.
+        self.locking.get_or_insert_default().0 += errands.len();
         errands.into_iter().chain(clean).chain(self.finish_locking()).collect()
     }
 
@@ -674,7 +675,12 @@ impl Hub {
         if !failed.is_empty() {
             words += &format!("。{failed} 沒有回應，請自己確認它已經鎖定");
         }
-        self.say(&words)
+        let mut acts = self.say(&words);
+        if !failed.is_empty() && acts.is_empty() {
+            // Said where it stays, too: the window may close at any moment.
+            acts.push(Act::Tell(words));
+        }
+        acts
     }
 
     /// An errand came back.
@@ -686,6 +692,7 @@ impl Hub {
             let is_locked = matches!(outcome, Outcome::Taken | Outcome::NotRunning);
             if let Some((waiting, ended)) = &mut self.locking {
                 *waiting = waiting.saturating_sub(1);
+                ended.retain(|(tool, _)| *tool != errand.tool);
                 ended.push((errand.tool, is_locked));
             }
             return self.finish_locking();
