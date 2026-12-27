@@ -6,11 +6,11 @@
 //   sign_on_mac sign <key file>      the "command that signs" of make_release.py: bytes in, DER signature out
 //
 // The key file only holds what the Secure Enclave of this Mac needs to use the key; no other Mac can use it.
-// Every signature is approved with Touch ID or the password, and only releases are signed, so that the prompt
-// can say what is being signed.
+// No approval is asked: every program that runs as this user on this Mac can sign with the key file, also while
+// the screen is locked (after the first unlock since the start). The key cannot be copied to another computer.
+// Only releases are signed, so that the key signs nothing else.
 import CryptoKit
 import Foundation
-import LocalAuthentication
 import Security
 
 struct Failure: Error {
@@ -30,7 +30,7 @@ func printPublicKey(_ key: Key) throws {
     try output(Data((hex + "\n").utf8))
 }
 
-func load(_ path: String, _ context: LAContext? = nil) throws -> Key {
+func load(_ path: String) throws -> Key {
     let file = open(path, O_RDONLY)
     guard file >= 0 else { throw systemFailure("cannot open \(path)") }
     defer { close(file) }
@@ -44,7 +44,7 @@ func load(_ path: String, _ context: LAContext? = nil) throws -> Key {
         size += count
     }
     guard size <= mostKeyBytes else { throw Failure("\(path) is too large to be a key file") }
-    return try Key(dataRepresentation: Data(buffer[..<size]), authenticationContext: context)
+    return try Key(dataRepresentation: Data(buffer[..<size]))
 }
 
 // Writes a file that must not exist yet, readable only by the owner. A part of a file is removed again.
@@ -76,7 +76,7 @@ func create(_ path: String) throws {
     guard SecureEnclave.isAvailable else { throw Failure("this Mac has no Secure Enclave") }
     var error: Unmanaged<CFError>?
     guard let access = SecAccessControlCreateWithFlags(
-        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], &error)
+        nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, [.privateKeyUsage], &error)
     else {
         let reason = error.map { "\($0.takeRetainedValue())" } ?? "no reason given"
         throw Failure("cannot set who may use the key: \(reason)")
@@ -105,15 +105,13 @@ func sign(_ path: String) throws {
           isPlain(version, { (48...57).contains($0) || $0 == 46 })  // 0-9 and the dot
     else { throw Failure("this is not a release, so it is not signed") }
 
-    let context = LAContext()
-    context.localizedReason = "簽署 \(product) \(version) 的發佈檔"
-    context.touchIDAuthenticationAllowableReuseDuration = 0  // every signature is approved on its own
-    let key = try load(path, context)
+    let key = try load(path)
     let signature = try key.signature(for: data)
     guard key.publicKey.isValidSignature(signature, for: data) else {
         throw Failure("the signature does not fit the public key")
     }
     try output(signature.derRepresentation)
+    FileHandle.standardError.write(Data("signed \(product) \(version)\n".utf8))
 }
 
 let commands: [String: (String) throws -> Void] = [
