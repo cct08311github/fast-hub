@@ -121,14 +121,14 @@ fn clipboard() {
     assert_eq!(next(), Event::Skipped(Skipped::TooLarge));
 
     // What FastHub puts there itself is not recorded, and a password is marked for others.
-    put(window, &text, false).unwrap();
+    put(fasthub_win::Window(window as isize), &text, false).unwrap();
     nothing();
     let marks = || {
         ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
             .map(|name| read(window, named(name)))
     };
     assert_eq!(marks(), [None, None, None]);
-    put(window, &text, true).unwrap();
+    put(fasthub_win::Window(window as isize), &text, true).unwrap();
     nothing();
     // Some systems hand out more memory than was asked for.
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));

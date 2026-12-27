@@ -126,6 +126,31 @@ impl Image {
         dib
     }
 
+    /// Made smaller for showing it, in rows of four bytes for each pixel. Every pixel is the average of those it
+    /// stands for. None when it would be empty or larger than it is.
+    pub fn shrunk(&self, width: usize, height: usize) -> Option<Zeroizing<Vec<u8>>> {
+        if !(1..=self.width).contains(&width) || !(1..=self.height).contains(&height) {
+            return None;
+        }
+        let part = |at: usize, of: usize, all: usize| at * all / of..(at + 1) * all / of;
+        let mut rows = Zeroizing::new(Vec::with_capacity(width * height * 4));
+        for y in 0..height {
+            for x in 0..width {
+                let (xs, ys) = (part(x, width, self.width), part(y, height, self.height));
+                let count = (xs.len() * ys.len()) as u32;
+                let mut sums = [0u32; 3];
+                for y in ys {
+                    for pixel in self.row(y, xs.start, xs.len()).chunks_exact(3) {
+                        sums.iter_mut().zip(pixel).for_each(|(sum, value)| *sum += u32::from(*value));
+                    }
+                }
+                rows.extend(sums.map(|sum| (sum / count) as u8));
+                rows.push(0xFF);
+            }
+        }
+        Some(rows)
+    }
+
     /// The same picture for `capture`, the way the tools hand one over.
     pub fn to_message(&self) -> fast_protocol::Image {
         const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

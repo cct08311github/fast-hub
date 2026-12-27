@@ -1,0 +1,1154 @@
+//! What FastHub does with keys, clicks, copies and answers. It holds everything the window shows and calls nothing of
+//! Windows: what has to happen outside comes back as a list of `Act`.
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use fast_protocol::{Action, Capture, FileRef, Find, OpenItem, Program};
+use fast_ui::{
+    icons::Icon,
+    input::{Event, Key},
+    widgets::{Items, List, ListAction, Row},
+};
+use fasthub_core::{
+    clipboard::{Content, History, Item, Skipped},
+    image::Image,
+    pins::{NotPinned, Pins},
+    search::{Ask, Command, Line, Reply, Search, Source},
+    settings::{Hotkey, Settings, TOOLS},
+    text::shown,
+    when::{ago, Time},
+    Millis,
+};
+use zeroize::Zeroizing;
+
+/// The most lines a search shows, without the headings.
+const MOST_LINES: usize = 12;
+/// How long a message stays.
+const NOTICE: Millis = 6000;
+const NO_KEY: &str = "沒有設定";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Search,
+    Clipboard,
+    Settings,
+}
+
+/// The keys that work in every program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Search,
+    Clipboard,
+    Capture,
+}
+
+pub const SLOTS: [Slot; 3] = [Slot::Search, Slot::Clipboard, Slot::Capture];
+
+/// A key that is not text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Up, down and pages. Everything else is for the text.
+    Move(Key),
+    Enter,
+    ShiftEnter,
+    CtrlEnter,
+    Escape,
+    Delete,
+    Pin,
+    Note,
+    /// The line with this number, from 1.
+    Digit(usize),
+    F1,
+    F2,
+    F3,
+}
+
+/// Something to be done outside.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    /// Ask a tool. Has to be ended with `answered`.
+    Ask(Ask),
+    /// Hand something to a tool. Has to be ended with `ended`.
+    Run(Errand),
+    /// Close the window, put this on the clipboard and press Ctrl+V in the program that was in front.
+    Paste {
+        content: Content,
+        is_secret: bool,
+    },
+    /// Only put this on the clipboard, and close.
+    Copy {
+        content: Content,
+        is_secret: bool,
+    },
+    Capture,
+    Close,
+    /// What the input box is to hold now.
+    SetText(String),
+    /// Write the settings down and follow them.
+    Save,
+    SavePins,
+    /// Keep the damaged file under another name and begin with an empty one.
+    RenewPins,
+    /// Take or let go of the keys for all programs, as `hotkeys` says.
+    Hotkeys,
+    Autostart(bool),
+    /// Let the user show where this tool is.
+    Locate(Program),
+    /// The window is closed, so this has to be said elsewhere.
+    Tell(String),
+    /// Forget what was drawn.
+    Forget,
+}
+
+/// Something to hand to a tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Errand {
+    pub tool: Program,
+    pub action: Action,
+    /// Whether the tool is opened when it is not open yet.
+    pub is_starting: bool,
+}
+
+/// How an errand ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Taken,
+    /// This version cannot take the errand, so it was only opened.
+    OnlyOpened,
+    NotRunning,
+    /// It said no. The words are its own.
+    Refused(String),
+    /// The errand was sent, but it is not known what became of it.
+    NoAnswer,
+    TooLarge,
+    CannotStart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Key(Slot),
+    Records,
+    RenewPins,
+    Never(String),
+    AddNever,
+    Autostart,
+    Tool(Program),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Heading(&'static str),
+    Line(Line),
+    Copy(u64),
+    Pin(usize),
+    Setting(Setting),
+}
+
+/// The rows of the list.
+#[derive(Default)]
+pub struct Rows(Vec<(u64, Entry, Row)>);
+
+impl Rows {
+    fn add(&mut self, entry: Entry, row: Row) {
+        let mut hasher = DefaultHasher::new();
+        match &entry {
+            Entry::Heading(text) => (0, text).hash(&mut hasher),
+            Entry::Line(Line::Command(_, name)) => (1, name).hash(&mut hasher),
+            Entry::Line(Line::Item(source, item)) => (2, *source == Source::Files, &item.id).hash(&mut hasher),
+            Entry::Line(Line::FindIn(tool)) => (3, tool.name()).hash(&mut hasher),
+            Entry::Copy(id) => (4, id).hash(&mut hasher),
+            Entry::Pin(at) => (5, at).hash(&mut hasher),
+            Entry::Setting(setting) => (6, format!("{setting:?}")).hash(&mut hasher),
+        }
+        self.0.push((hasher.finish(), entry, row));
+    }
+
+    fn heading(&mut self, text: &'static str) {
+        self.add(Entry::Heading(text), Row::new(text).heading());
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.0.iter().map(|(_, entry, _)| entry)
+    }
+
+    fn position_of(&self, is_it: impl Fn(&Entry) -> bool) -> Option<usize> {
+        self.entries().position(is_it)
+    }
+}
+
+impl Items for Rows {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn id(&self, index: usize) -> u64 {
+        self.0[index].0
+    }
+
+    fn row(&self, index: usize) -> Row {
+        self.0[index].2.clone()
+    }
+
+    fn enabled(&self, index: usize) -> bool {
+        !matches!(self.0[index].1, Entry::Heading(_))
+    }
+}
+
+/// What the pane beside the clipboard list shows.
+pub enum Preview<'a> {
+    Nothing,
+    Secret,
+    Text(&'a str),
+    Files(&'a [String]),
+    Image(u64, &'a Image),
+}
+
+struct Notice {
+    words: String,
+    until: Millis,
+}
+
+pub struct Hub {
+    mode: Mode,
+    is_open: bool,
+    text: String,
+    search: Search,
+    history: History,
+    /// None when the file cannot be read. Nothing may be written then.
+    pins: Option<Pins>,
+    settings: Settings,
+    /// The tools that were found on this computer.
+    installed: Vec<Program>,
+    is_autostart: bool,
+    /// Keys that another program already has.
+    refused: Vec<Slot>,
+    pub rows: Rows,
+    pub list: List,
+    notice: Option<Notice>,
+    /// Errands that have not ended yet.
+    running: usize,
+    /// While everything is being locked: the tools that did not do it.
+    locking: Option<Vec<Program>>,
+    /// The key that is being chosen.
+    recording: Option<Slot>,
+    /// Whether the input box takes the name of a program that is not to be recorded.
+    is_adding: bool,
+    /// Something copied last was too large to be kept.
+    was_too_large: bool,
+    now: Millis,
+    /// The time now, and how a time in UTC is told here.
+    today: Time,
+    local: fn(Time) -> Time,
+}
+
+impl Hub {
+    pub fn new(settings: Settings, pins: Option<Pins>, today: Time, local: fn(Time) -> Time) -> Self {
+        let mut hub = Self {
+            mode: Mode::Search,
+            is_open: false,
+            text: String::new(),
+            search: Search::new(MOST_LINES, Vec::new()),
+            history: History::default(),
+            pins,
+            settings,
+            installed: Vec::new(),
+            is_autostart: false,
+            refused: Vec::new(),
+            rows: Rows::default(),
+            list: List::new(""),
+            notice: None,
+            running: 0,
+            locking: None,
+            recording: None,
+            is_adding: false,
+            was_too_large: false,
+            now: 0,
+            today,
+            local,
+        };
+        hub.refresh();
+        hub
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn pins(&self) -> Option<&Pins> {
+        self.pins.as_ref()
+    }
+
+    pub fn recording(&self) -> Option<Slot> {
+        self.recording
+    }
+
+    /// The keys to take from all programs now. None at all while a new one is being chosen, because otherwise the
+    /// present one could not be pressed.
+    pub fn hotkeys(&self) -> Vec<(Slot, Hotkey)> {
+        let all = SLOTS.into_iter().filter_map(|slot| Some((slot, self.hotkey(slot)?)));
+        all.filter(|_| self.recording.is_none()).collect()
+    }
+
+    fn hotkey(&self, slot: Slot) -> Option<Hotkey> {
+        match slot {
+            Slot::Search => Some(self.settings.search),
+            Slot::Clipboard => self.settings.clipboard,
+            Slot::Capture => self.settings.capture,
+        }
+    }
+
+    pub fn set_refused(&mut self, refused: Vec<Slot>) {
+        self.refused = refused;
+        self.refresh();
+    }
+
+    pub fn set_autostart(&mut self, is_on: bool) {
+        self.is_autostart = is_on;
+        self.refresh();
+    }
+
+    /// The tools that are there. The choice of tools to go on searching with follows from it.
+    pub fn set_installed(&mut self, installed: Vec<Program>) {
+        if self.installed != installed {
+            let finders = [Program::FastFiles, Program::FastPdf];
+            self.search =
+                Search::new(MOST_LINES, finders.into_iter().filter(|tool| installed.contains(tool)).collect());
+            self.search.set_text(if self.mode == Mode::Search { &self.text } else { "" }, self.now);
+            self.installed = installed;
+            self.refresh();
+        }
+    }
+
+    pub fn set_pins(&mut self, pins: Option<Pins>) {
+        self.pins = pins;
+        self.refresh();
+    }
+
+    // What the window shows.
+
+    /// Whether the input box is for typing now.
+    pub fn takes_text(&self) -> bool {
+        self.mode != Mode::Settings || self.is_adding
+    }
+
+    pub fn placeholder(&self) -> &'static str {
+        match self.mode {
+            _ if self.is_adding => "輸入程式的檔名，例如 bank.exe",
+            Mode::Search => "搜尋檔案、主機與指令",
+            Mode::Clipboard => "搜尋複製過的內容",
+            Mode::Settings => "設定",
+        }
+    }
+
+    /// The message or what is being waited for.
+    pub fn notice(&self) -> Option<&str> {
+        match &self.notice {
+            Some(notice) => Some(&notice.words),
+            None if self.recording.is_some() => Some("請按下新的組合鍵"),
+            None if self.running > 0 => Some("請稍候…"),
+            None => None,
+        }
+    }
+
+    /// The keys to tell about, and what they do. They can be clicked too.
+    pub fn hints(&self) -> Vec<(&'static str, &'static str, Press)> {
+        let enter = |words| ("Enter", words, Press::Enter);
+        let escape = |words| ("Esc", words, Press::Escape);
+        if self.recording.is_some() {
+            return vec![escape("取消")];
+        } else if self.is_adding {
+            return vec![enter("加入"), escape("取消")];
+        }
+        let mut hints = Vec::new();
+        match (self.mode, self.chosen()) {
+            (Mode::Search, chosen) => {
+                hints.extend(chosen.map(|_| enter("開啟")));
+                hints.push(("F1", "剪貼簿", Press::F1));
+                hints.push(("F2", "截圖", Press::F2));
+                hints.push(("F3", "記一筆", Press::F3));
+            }
+            (Mode::Clipboard, Some(Entry::Copy(id))) => {
+                let item = self.history.get(*id);
+                hints.push(enter("貼上"));
+                if item.is_some_and(|item| matches!(item.content, Content::Files(_))) {
+                    hints.push(("Shift Enter", "貼上路徑", Press::ShiftEnter));
+                }
+                hints.push(("Ctrl Enter", "只複製", Press::CtrlEnter));
+                if item.is_some_and(|item| !item.is_secret) {
+                    if matches!(item.map(|item| &item.content), Some(Content::Text(_))) {
+                        hints.push(("Ctrl P", "釘選", Press::Pin));
+                    }
+                    hints.push(("Ctrl N", "送進筆記", Press::Note));
+                }
+                hints.push(("Del", "刪除", Press::Delete));
+            }
+            (Mode::Clipboard, Some(Entry::Pin(_))) => {
+                hints.push(enter("貼上"));
+                hints.push(("Ctrl Enter", "只複製", Press::CtrlEnter));
+                hints.push(("Ctrl P", "取消釘選", Press::Pin));
+                hints.push(("Ctrl N", "送進筆記", Press::Note));
+            }
+            (Mode::Settings, Some(Entry::Setting(setting))) => {
+                hints.push(enter("變更"));
+                match setting {
+                    Setting::Key(slot) if *slot != Slot::Search && self.hotkey(*slot).is_some() => {
+                        hints.push(("Del", "清除", Press::Delete))
+                    }
+                    Setting::Never(_) => hints = vec![("Del", "移除", Press::Delete)],
+                    Setting::Tool(tool) if self.settings.tools.contains_key(tool.name()) => {
+                        hints.push(("Del", "改回預設位置", Press::Delete))
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        hints.push(escape("關閉"));
+        hints
+    }
+
+    /// What is good to know about what is shown.
+    pub fn remark(&self) -> &'static str {
+        match self.mode {
+            Mode::Search => "密碼不會出現在這裡",
+            Mode::Clipboard if !self.settings.records => "已暫停記錄",
+            Mode::Clipboard if self.was_too_large => "剛才那筆太大，沒有記錄",
+            Mode::Clipboard => "只在記憶體，8 小時後清除",
+            Mode::Settings => concat!("FastHub ", env!("CARGO_PKG_VERSION")),
+        }
+    }
+
+    pub fn preview(&self) -> Preview<'_> {
+        match self.chosen() {
+            Some(Entry::Copy(id)) => match self.history.get(*id) {
+                Some(item) if item.is_secret => Preview::Secret,
+                Some(item) => match &item.content {
+                    Content::Text(text) => Preview::Text(text),
+                    Content::Files(files) => Preview::Files(files),
+                    Content::Image(image) => Preview::Image(item.id, image),
+                },
+                None => Preview::Nothing,
+            },
+            Some(Entry::Pin(at)) => self.pin(*at).map_or(Preview::Nothing, |text| Preview::Text(text)),
+            _ => Preview::Nothing,
+        }
+    }
+
+    fn pin(&self, at: usize) -> Option<&Zeroizing<String>> {
+        self.pins.as_ref()?.texts().get(at)
+    }
+
+    fn chosen(&self) -> Option<&Entry> {
+        self.rows.0.get(self.list.selected()?).map(|(_, entry, _)| entry)
+    }
+
+    // What happens.
+
+    /// Shows the window anew. `today` is the time of day here.
+    pub fn open(&mut self, mode: Mode, now: Millis, today: Time) -> Vec<Act> {
+        self.today = today;
+        self.is_open = true;
+        self.notice = None;
+        self.go_to(mode, now)
+    }
+
+    fn go_to(&mut self, mode: Mode, now: Millis) -> Vec<Act> {
+        self.now = now;
+        let was_recording = self.recording.take().is_some();
+        self.mode = mode;
+        self.is_adding = false;
+        self.text.clear();
+        self.search.close();
+        self.history.expire(now);
+        self.list = List::new(match mode {
+            Mode::Search => "",
+            Mode::Clipboard => "還沒有複製過的內容",
+            Mode::Settings => "",
+        });
+        self.refresh();
+        let mut acts = vec![Act::SetText(String::new())];
+        acts.extend(was_recording.then_some(Act::Hotkeys));
+        acts
+    }
+
+    /// The window is gone, for whatever reason. What was found is forgotten.
+    pub fn closed(&mut self) -> Vec<Act> {
+        self.is_open = false;
+        self.notice = None;
+        let mut acts = self.go_to(Mode::Search, self.now);
+        acts.push(Act::Forget);
+        acts
+    }
+
+    /// The text in the input box has changed.
+    pub fn typed(&mut self, text: &str, now: Millis) {
+        self.now = now;
+        // Also told after `SetText`, and then nothing has changed.
+        if text == self.text {
+            return;
+        }
+        self.text = text.into();
+        match self.mode {
+            Mode::Search => self.search.set_text(text, now),
+            Mode::Clipboard => self.list.reset(),
+            Mode::Settings => {}
+        }
+        if !self.is_adding {
+            self.notice = None;
+        }
+        self.refresh();
+    }
+
+    pub fn press(&mut self, press: Press, now: Millis) -> Vec<Act> {
+        self.now = now;
+        if self.recording.is_some() {
+            if press == Press::Escape {
+                self.recording = None;
+                self.refresh();
+                return vec![Act::Hotkeys];
+            }
+            return Vec::new();
+        }
+        if self.is_adding {
+            return self.press_while_adding(press);
+        }
+        match press {
+            Press::Move(key) => {
+                let action = self.list.event(&Event::Key(key), &self.rows);
+                self.follow(action)
+            }
+            Press::Digit(number) => {
+                let row = self.rows.entries().enumerate().filter(|(_, entry)| !matches!(entry, Entry::Heading(_)));
+                let Some(at) = row.map(|(at, _)| at).nth(number.saturating_sub(1)) else { return Vec::new() };
+                self.list.select(at, &self.rows);
+                self.mark();
+                self.enter(Press::Enter)
+            }
+            Press::Enter | Press::ShiftEnter | Press::CtrlEnter => self.enter(press),
+            Press::Escape => vec![Act::Close],
+            Press::Delete => self.delete(),
+            Press::Pin => self.pin_or_not(),
+            Press::Note => self.send_to_notes(),
+            Press::F1 => self.go_to(Mode::Clipboard, now),
+            Press::F2 => vec![Act::Capture],
+            Press::F3 => self.run_command(Command::Note),
+        }
+    }
+
+    /// The mouse, in the coordinates of the window.
+    pub fn mouse(&mut self, event: Event, now: Millis) -> Vec<Act> {
+        self.now = now;
+        let action = self.list.event(&event, &self.rows);
+        if self.recording.is_some() || self.is_adding {
+            return Vec::new();
+        }
+        // One click opens what is found, as in every start menu. In the clipboard it shows the whole content first.
+        let is_open_at_once = self.mode != Mode::Clipboard;
+        match action {
+            Some(ListAction::Activated(..)) if is_open_at_once => Vec::new(),
+            Some(ListAction::Selected(..)) if is_open_at_once => {
+                self.mark();
+                self.enter(Press::Enter)
+            }
+            action => self.follow(action),
+        }
+    }
+
+    fn follow(&mut self, action: Option<ListAction>) -> Vec<Act> {
+        match action {
+            Some(ListAction::Activated(..)) => self.enter(Press::Enter),
+            Some(ListAction::Selected(..)) => {
+                self.mark();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Tells the search which line was chosen, so that the choice stays when others come in.
+    fn mark(&mut self) {
+        if let Some(Entry::Line(line)) = self.chosen().cloned() {
+            self.search.choose(&line);
+        }
+    }
+
+    fn enter(&mut self, press: Press) -> Vec<Act> {
+        let Some(entry) = self.chosen().cloned() else { return Vec::new() };
+        match entry {
+            Entry::Heading(_) => Vec::new(),
+            // Nothing is sent twice because of an impatient second Enter.
+            Entry::Line(_) if self.running > 0 => Vec::new(),
+            Entry::Line(Line::Command(command, _)) => self.run_command(command),
+            Entry::Line(Line::Item(source, item)) => {
+                let tool = match source {
+                    Source::Files => Program::FastFiles,
+                    Source::Hosts => Program::FastRemote,
+                };
+                // The id belongs to the program that is open now. One that starts anew does not know it.
+                self.run(tool, Action::OpenItem(OpenItem { id: item.id }), false)
+            }
+            Entry::Line(Line::FindIn(tool)) => {
+                let text = Some(self.search.text().to_owned());
+                self.run(tool, Action::Find(Find { text, folder: None }), true)
+            }
+            Entry::Copy(_) | Entry::Pin(_) => self.hand_out(press),
+            Entry::Setting(setting) => self.change(setting),
+        }
+    }
+
+    fn run_command(&mut self, command: Command) -> Vec<Act> {
+        match command {
+            Command::Clipboard => self.go_to(Mode::Clipboard, self.now),
+            Command::Settings => self.go_to(Mode::Settings, self.now),
+            Command::Capture => vec![Act::Capture],
+            Command::Note => self.run(Program::FastNotes, Action::QuickNote {}, true),
+            Command::OpenVault => self.run(Program::FastVault, Action::Show {}, true),
+            Command::LockAll => self.lock_all(),
+        }
+    }
+
+    fn run(&mut self, tool: Program, action: Action, is_starting: bool) -> Vec<Act> {
+        if !self.installed.contains(&tool) {
+            return self.say(&format!("找不到 {}，請到設定指定它的位置", tool.name()));
+        }
+        self.running += 1;
+        self.notice = None;
+        vec![Act::Run(Errand { tool, action, is_starting })]
+    }
+
+    /// Empties everything here, and locks the tools that keep secrets. It works without the window too.
+    pub fn lock_all(&mut self) -> Vec<Act> {
+        self.history.clear();
+        self.was_too_large = false;
+        self.search.close();
+        self.text.clear();
+        self.refresh();
+        let clean = [Act::SetText(String::new()), Act::Forget];
+        let tools = [Program::FastNotes, Program::FastVault].into_iter().filter(|tool| self.installed.contains(tool));
+        let errands: Vec<_> =
+            tools.map(|tool| Act::Run(Errand { tool, action: Action::Lock {}, is_starting: false })).collect();
+        if errands.is_empty() {
+            return self.finish_locking(Vec::new()).into_iter().chain(clean).collect();
+        }
+        self.running += errands.len();
+        self.locking = Some(Vec::new());
+        errands.into_iter().chain(clean).collect()
+    }
+
+    fn finish_locking(&mut self, failed: Vec<Program>) -> Vec<Act> {
+        if failed.is_empty() {
+            return self.say("已清空剪貼簿清單，並鎖定筆記與保險箱");
+        }
+        let names: Vec<_> = failed.iter().map(|tool| tool.name()).collect();
+        self.say(&format!("{} 沒有回應，請自己確認它已經鎖定", names.join(" 與 ")))
+    }
+
+    /// An errand came back.
+    pub fn ended(&mut self, errand: &Errand, outcome: Outcome, now: Millis) -> Vec<Act> {
+        self.now = now;
+        self.running = self.running.saturating_sub(1);
+        if errand.action == (Action::Lock {}) {
+            // A tool that is not open has nothing unlocked.
+            let is_locked = matches!(outcome, Outcome::Taken | Outcome::NotRunning);
+            let Some(failed) = &mut self.locking else { return Vec::new() };
+            failed.extend((!is_locked).then_some(errand.tool));
+            if self.running > 0 {
+                return Vec::new();
+            }
+            let failed = self.locking.take().unwrap_or_default();
+            return self.finish_locking(failed);
+        }
+        let name = errand.tool.name();
+        let is_capture = matches!(errand.action, Action::Capture(_));
+        let words = match outcome {
+            Outcome::Taken if is_capture => "已送進筆記的收件匣".into(),
+            Outcome::Taken => return self.close_if_open(),
+            Outcome::OnlyOpened if matches!(errand.action, Action::Show {} | Action::QuickNote {}) => {
+                return self.close_if_open()
+            }
+            Outcome::OnlyOpened => {
+                let mut acts = self.close_if_open();
+                acts.push(Act::Tell(format!("已開啟 {name}，但這一版還不能接收內容")));
+                return acts;
+            }
+            Outcome::NotRunning => format!("{name} 已經關閉，請再找一次"),
+            Outcome::Refused(words) if shown(&words).is_empty() => format!("{name} 沒有接受這個要求"),
+            Outcome::Refused(words) => format!("{name}：{}", shown(&words)),
+            Outcome::NoAnswer => format!("{name} 沒有回應，請到它的視窗確認"),
+            Outcome::TooLarge => format!("內容太大，送不進 {name}"),
+            Outcome::CannotStart => format!("無法開啟 {name}，請到設定檢查它的位置"),
+        };
+        self.say(&words)
+    }
+
+    fn close_if_open(&self) -> Vec<Act> {
+        self.is_open.then_some(Act::Close).into_iter().collect()
+    }
+
+    /// Says something in the window, or where it is seen while the window is closed.
+    pub fn say(&mut self, words: &str) -> Vec<Act> {
+        if self.is_open {
+            self.notice = Some(Notice { words: words.into(), until: self.now + NOTICE });
+            Vec::new()
+        } else {
+            vec![Act::Tell(words.into())]
+        }
+    }
+
+    // The search.
+
+    pub fn answered(&mut self, source: Source, number: u64, reply: Reply, now: Millis) {
+        self.now = now;
+        self.search.answer(source, number, reply);
+        self.refresh();
+    }
+
+    /// Everything that is due. To be called at `next_time`.
+    pub fn tick(&mut self, now: Millis) -> Vec<Act> {
+        self.now = now;
+        self.notice.take_if(|notice| now >= notice.until);
+        self.history.expire(now);
+        if !self.is_open {
+            return Vec::new();
+        }
+        self.search.drop_late(now);
+        self.refresh();
+        self.search.asks(now).into_iter().map(Act::Ask).collect()
+    }
+
+    pub fn next_time(&self, now: Millis) -> Option<Millis> {
+        let notice = self.notice.as_ref().map(|notice| notice.until);
+        let mut times = vec![self.history.next_expiry(), notice];
+        if self.is_open && self.mode == Mode::Search {
+            times.push(self.search.next_time(now));
+        }
+        if self.is_open && self.mode == Mode::Clipboard {
+            // The seconds that are left of a secret, and otherwise the minutes that have passed.
+            let has_secret = self.history.items().any(|item| item.is_secret);
+            times.push(Some(now + if has_secret { 1000 } else { 30_000 }));
+        }
+        times.into_iter().flatten().min()
+    }
+
+    // The clipboard.
+
+    pub fn copied(&mut self, content: Content, program: Option<String>, now: Millis) {
+        self.now = now;
+        if self.settings.records {
+            self.was_too_large = self.history.add(content, program, now) == Err(Skipped::TooLarge);
+            self.refresh_clipboard();
+        }
+    }
+
+    pub fn skipped(&mut self, why: Skipped) {
+        self.was_too_large = why == Skipped::TooLarge;
+        self.refresh_clipboard();
+    }
+
+    fn refresh_clipboard(&mut self) {
+        if self.is_open && self.mode == Mode::Clipboard {
+            self.refresh();
+        }
+    }
+
+    /// Windows was locked.
+    pub fn session_locked(&mut self) -> Vec<Act> {
+        self.history.clear_secrets();
+        self.refresh();
+        let mut acts = self.close_if_open();
+        acts.push(Act::Forget);
+        acts
+    }
+
+    fn hand_out(&mut self, press: Press) -> Vec<Act> {
+        let (content, is_secret) = match self.chosen() {
+            Some(Entry::Copy(id)) => match self.history.get(*id) {
+                Some(item) => (item.content.clone(), item.is_secret),
+                None => return Vec::new(),
+            },
+            Some(Entry::Pin(at)) => match self.pin(*at) {
+                Some(text) => (Content::Text(text.clone()), false),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let content = match content {
+            Content::Files(files) if press == Press::ShiftEnter => Content::Text(Zeroizing::new(files.join("\r\n"))),
+            content => content,
+        };
+        if press == Press::CtrlEnter {
+            vec![Act::Copy { content, is_secret }]
+        } else {
+            vec![Act::Paste { content, is_secret }]
+        }
+    }
+
+    fn delete(&mut self) -> Vec<Act> {
+        match self.chosen().cloned() {
+            Some(Entry::Copy(id)) => {
+                self.history.remove(id);
+                self.refresh();
+                vec![Act::Forget]
+            }
+            Some(Entry::Pin(_)) => self.say("要刪除釘選的內容，請按 Ctrl P 取消釘選"),
+            Some(Entry::Setting(setting)) => self.reset(setting),
+            _ => Vec::new(),
+        }
+    }
+
+    fn pin_or_not(&mut self) -> Vec<Act> {
+        if self.mode != Mode::Clipboard {
+            return Vec::new();
+        }
+        let entry = self.chosen().cloned();
+        let Some(pins) = &mut self.pins else {
+            return self.say("釘選檔讀不出來，請到設定處理");
+        };
+        let result = match entry {
+            Some(Entry::Pin(at)) => {
+                pins.remove(at);
+                Ok("已取消釘選")
+            }
+            Some(Entry::Copy(id)) => match self.history.get(id) {
+                Some(item) => pins.add(item).map(|()| "已釘選，會加密存檔"),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        match result {
+            Ok(words) => {
+                self.refresh();
+                let mut acts = vec![Act::SavePins];
+                acts.extend(self.say(words));
+                acts
+            }
+            Err(why) => self.say(match why {
+                NotPinned::Secret => "看起來像密碼的內容不能釘選",
+                NotPinned::NotText => "只能釘選文字",
+                NotPinned::TooLarge => "超過 64 KB 的文字不能釘選",
+                NotPinned::Full => "已經釘選 100 筆，請先取消幾筆",
+            }),
+        }
+    }
+
+    fn send_to_notes(&mut self) -> Vec<Act> {
+        if self.running > 0 {
+            return Vec::new();
+        }
+        let mut capture = capture_from("剪貼簿");
+        match self.preview() {
+            Preview::Nothing => return Vec::new(),
+            Preview::Secret => return self.say("看起來像密碼的內容不會送進筆記"),
+            Preview::Text(text) => capture.text = Some(text.into()),
+            Preview::Files(files) => {
+                let file = |path: &String| FileRef { path: path.clone(), ..FileRef::default() };
+                capture.files = Some(files.iter().map(file).collect());
+            }
+            Preview::Image(_, image) => capture.image = Some(image.to_message()),
+        }
+        self.run(Program::FastNotes, Action::Capture(capture), true)
+    }
+
+    /// Sends a finished screenshot.
+    pub fn send_shot(&mut self, image: &Image, now: Millis) -> Vec<Act> {
+        self.now = now;
+        let capture = Capture { image: Some(image.to_message()), ..capture_from("截圖") };
+        self.run(Program::FastNotes, Action::Capture(capture), true)
+    }
+
+    // The settings.
+
+    fn change(&mut self, setting: Setting) -> Vec<Act> {
+        match setting {
+            Setting::Key(slot) => {
+                self.recording = Some(slot);
+                self.notice = None;
+                self.refresh();
+                vec![Act::Hotkeys]
+            }
+            Setting::Records => self.set_records(!self.settings.records),
+            Setting::Autostart => vec![Act::Autostart(!self.is_autostart)],
+            Setting::AddNever => {
+                self.is_adding = true;
+                self.text.clear();
+                self.notice = None;
+                vec![Act::SetText(String::new())]
+            }
+            Setting::Never(_) => Vec::new(),
+            Setting::RenewPins => vec![Act::RenewPins],
+            Setting::Tool(tool) => vec![Act::Locate(tool)],
+        }
+    }
+
+    pub fn set_records(&mut self, is_on: bool) -> Vec<Act> {
+        self.settings.records = is_on;
+        self.refresh();
+        vec![Act::Save]
+    }
+
+    fn reset(&mut self, setting: Setting) -> Vec<Act> {
+        match setting {
+            Setting::Key(Slot::Clipboard) => self.settings.clipboard = None,
+            Setting::Key(Slot::Capture) => self.settings.capture = None,
+            Setting::Never(name) => self.settings.never_from.retain(|known| *known != name),
+            Setting::Tool(tool) => drop(self.settings.tools.remove(tool.name())),
+            _ => return Vec::new(),
+        }
+        self.refresh();
+        vec![Act::Save, Act::Hotkeys]
+    }
+
+    /// Keys were pressed while a new combination is being chosen.
+    pub fn record(&mut self, hotkey: Hotkey, now: Millis) -> Vec<Act> {
+        self.now = now;
+        let Some(slot) = self.recording else { return Vec::new() };
+        if let Err(words) = hotkey.check() {
+            return self.say(words);
+        }
+        if SLOTS.into_iter().any(|other| other != slot && self.hotkey(other) == Some(hotkey)) {
+            return self.say("這組按鍵已經用在另一個功能");
+        }
+        match slot {
+            Slot::Search => self.settings.search = hotkey,
+            Slot::Clipboard => self.settings.clipboard = Some(hotkey),
+            Slot::Capture => self.settings.capture = Some(hotkey),
+        }
+        self.recording = None;
+        self.refresh();
+        let mut acts = vec![Act::Save, Act::Hotkeys];
+        let words = match hotkey.taken_from() {
+            Some(what) => format!("已設定。注意：{what}也用這組按鍵，之後在那裡會失效"),
+            None => format!("已設定為 {}", hotkey.label()),
+        };
+        acts.extend(self.say(&words));
+        acts
+    }
+
+    fn press_while_adding(&mut self, press: Press) -> Vec<Act> {
+        match press {
+            Press::Escape => {
+                self.is_adding = false;
+                self.text.clear();
+                vec![Act::SetText(String::new())]
+            }
+            Press::Enter if self.settings.add_program(&self.text) => {
+                self.is_adding = false;
+                let name = std::mem::take(&mut self.text);
+                self.refresh();
+                let mut acts = vec![Act::SetText(String::new()), Act::Save];
+                acts.extend(self.say(&format!("從 {} 複製的內容不會再記錄", name.trim())));
+                acts
+            }
+            Press::Enter => self.say("請輸入還沒加入的程式檔名，以 .exe 結尾，不含資料夾"),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The user has shown where a tool is.
+    pub fn located(&mut self, tool: Program, path: String) -> Vec<Act> {
+        self.settings.tools.insert(tool.name(), path);
+        self.refresh();
+        vec![Act::Save]
+    }
+
+    // The rows.
+
+    /// Makes the rows anew. The choice stays on its entry.
+    fn refresh(&mut self) {
+        self.rows = Rows::default();
+        match self.mode {
+            Mode::Search => self.search_rows(),
+            Mode::Clipboard => self.clipboard_rows(),
+            Mode::Settings => self.settings_rows(),
+        }
+        if self.mode == Mode::Search {
+            self.list.set_empty(if self.search.text().is_empty() { "" } else { "沒有找到" }, None);
+        } else if self.mode == Mode::Clipboard {
+            self.list.set_empty(if self.text.is_empty() { "還沒有複製過的內容" } else { "沒有找到" }, None);
+        }
+        self.list.update(&self.rows);
+        let chosen = self.search.chosen().filter(|_| self.mode == Mode::Search);
+        let at = chosen
+            .and_then(|line| self.rows.position_of(|entry| matches!(entry, Entry::Line(other) if other.is_same(line))));
+        if let Some(at) = at.filter(|at| self.list.selected() != Some(*at)) {
+            self.list.select(at, &self.rows);
+        }
+    }
+
+    fn search_rows(&mut self) {
+        let text = self.search.text().to_owned();
+        let mut last = "";
+        for line in self.search.lines() {
+            let (heading, row) = match &line {
+                Line::Command(command, name) => ("指令", self.command_row(*command, name)),
+                Line::Item(source, item) => {
+                    let time = item.modified.as_deref().and_then(Time::from_text);
+                    let time = time.map(|time| (self.local)(time).label(&self.today));
+                    let about: Vec<_> = item.folder.iter().cloned().chain(time).collect();
+                    let icon = if item.is_folder { Icon::Folder } else { Icon::File };
+                    let row = Row::new(&item.name).trailing(about.join("　")).middle().sensitive();
+                    let row = row.matched(found(&item.name, &text));
+                    match source {
+                        Source::Files => ("檔案", row.icon(icon)),
+                        Source::Hosts => ("主機", row.icon(Icon::Monitor).detail("只選取，不會連線")),
+                    }
+                }
+                Line::FindIn(tool) => {
+                    let place = match tool {
+                        Program::FastPdf => "PDF 內文",
+                        Program::FastRemote => "FastRemote",
+                        _ => "檔案內容",
+                    };
+                    ("繼續找", Row::new(format!("在 {place} 中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
+                }
+            };
+            if heading != last {
+                self.rows.heading(heading);
+                last = heading;
+            }
+            self.rows.add(Entry::Line(line), row);
+        }
+        for source in [Source::Files, Source::Hosts] {
+            if self.search.is_late(source, self.now) {
+                // Said once, as the last row; it cannot be chosen.
+                self.rows.heading(match source {
+                    Source::Files => "FastFiles 沒有回應",
+                    Source::Hosts => "FastRemote 沒有回應",
+                });
+            }
+        }
+    }
+
+    fn command_row(&self, command: Command, name: &str) -> Row {
+        let (keys, slot) = match command {
+            Command::Clipboard => ("F1", Some(Slot::Clipboard)),
+            Command::Capture => ("F2", Some(Slot::Capture)),
+            Command::Note => ("F3", None),
+            _ => ("", None),
+        };
+        let own = slot.and_then(|slot| self.hotkey(slot)).map(|hotkey| hotkey.label());
+        let row = Row::new(name).trailing(own.unwrap_or(keys.into())).matched(found(name, self.search.text()));
+        let row = row.icon(match command {
+            Command::Clipboard => Icon::Clipboard,
+            Command::Capture => Icon::Capture,
+            Command::Note => Icon::Pencil,
+            Command::LockAll | Command::OpenVault => Icon::Lock,
+            Command::Settings => Icon::Settings,
+        });
+        match command {
+            Command::LockAll => row.detail("清空剪貼簿清單，並鎖定筆記與保險箱"),
+            Command::OpenVault => row.detail("FastVault"),
+            Command::Note => row.detail("FastNotes"),
+            _ => row,
+        }
+    }
+
+    fn clipboard_rows(&mut self) {
+        let text = self.text.trim().to_lowercase();
+        let row_of = |item: &Item| {
+            let row = Row::new(item.preview()).sensitive();
+            let row = row.icon(match item.content {
+                Content::Text(_) => Icon::Text,
+                Content::Files(_) => Icon::File,
+                Content::Image(_) => Icon::Image,
+            });
+            if item.is_secret {
+                let left = item.expires_at().saturating_sub(self.now).div_ceil(1000);
+                return row.icon(Icon::Lock).trailing(format!("看起來像密碼，{left} 秒後清除"));
+            }
+            let program = item.program.as_deref().map(|name| shown(name.rsplit_once('.').map_or(name, |n| n.0)));
+            let about: Vec<_> = program.into_iter().chain([ago(self.now.saturating_sub(item.copied_at()))]).collect();
+            row.trailing(about.join("　")).matched(found(&item.preview(), &text))
+        };
+        let copies: Vec<_> = self.history.find(&text).map(|item| (item.id, row_of(item))).collect();
+        let pins = self.pins.iter().flat_map(|pins| pins.texts().iter().enumerate());
+        let pins: Vec<_> = pins
+            .filter(|(_, pin)| text.is_empty() || Zeroizing::new(pin.to_lowercase()).contains(&text))
+            .map(|(at, pin)| {
+                let name = shown(pin);
+                let matched = found(&name, &text);
+                (at, Row::new(name).matched(matched).icon(Icon::Pin).trailing("加密存檔").sensitive())
+            })
+            .collect();
+        if !copies.is_empty() {
+            self.rows.heading("複製過的內容");
+            copies.into_iter().for_each(|(id, row)| self.rows.add(Entry::Copy(id), row));
+        }
+        if !pins.is_empty() {
+            self.rows.heading("已釘選");
+            pins.into_iter().for_each(|(at, row)| self.rows.add(Entry::Pin(at), row));
+        }
+    }
+
+    fn settings_rows(&mut self) {
+        let on_or_off = |is_on| if is_on { "開" } else { "關" };
+        let mut rows = Rows::default();
+        let add = |rows: &mut Rows, setting, row| rows.add(Entry::Setting(setting), row);
+        rows.heading("快速鍵，在任何程式都有效");
+        for (slot, name) in [(Slot::Search, "搜尋"), (Slot::Clipboard, "剪貼簿"), (Slot::Capture, "截圖")] {
+            let hotkey = self.hotkey(slot);
+            let row = Row::new(name).trailing(match hotkey {
+                _ if self.recording == Some(slot) => "請按下新的組合鍵".into(),
+                Some(hotkey) => hotkey.label(),
+                None => NO_KEY.into(),
+            });
+            let row = match hotkey.map(|hotkey| hotkey.taken_from()) {
+                Some(_) if self.refused.contains(&slot) => row.icon(Icon::Warning).detail("被另一個程式占用，沒有作用"),
+                Some(Some(what)) => row.icon(Icon::Warning).detail(format!("會搶走：{what}")),
+                _ => row,
+            };
+            add(&mut rows, Setting::Key(slot), row);
+        }
+        rows.heading("剪貼簿");
+        let row =
+            Row::new("記錄複製的內容").detail("只在記憶體，最多 200 筆").trailing(on_or_off(self.settings.records));
+        add(&mut rows, Setting::Records, row);
+        if self.pins.is_none() {
+            let row = Row::new("重新開始釘選").detail("現有的釘選檔讀不出來，會改名保留").icon(Icon::Warning);
+            add(&mut rows, Setting::RenewPins, row);
+        }
+        for name in &self.settings.never_from {
+            add(&mut rows, Setting::Never(name.clone()), Row::new(name).trailing("不記錄"));
+        }
+        let row = Row::new("新增不記錄的程式").icon(Icon::Plus).detail("密碼管理與遠端桌面程式本來就不記錄");
+        add(&mut rows, Setting::AddNever, row);
+        rows.heading("一般");
+        let row = Row::new("登入 Windows 時啟動").trailing(on_or_off(self.is_autostart));
+        add(&mut rows, Setting::Autostart, row);
+        rows.heading("工具的位置");
+        for tool in TOOLS {
+            let row = Row::new(tool.name()).middle();
+            let row = match self.settings.tools.get(tool.name()) {
+                Some(path) => row.detail(shown(path)),
+                None => row,
+            };
+            let is_there = self.installed.contains(&tool);
+            add(&mut rows, Setting::Tool(tool), row.trailing(if is_there { "已找到" } else { "沒有找到" }));
+        }
+        self.rows = rows;
+    }
+}
+
+fn capture_from(title: &str) -> Capture {
+    let source =
+        fast_protocol::Source { program: Program::FastHub.name().into(), title: Some(title.into()), path: None };
+    Capture { source, text: None, image: None, files: None }
+}
+
+/// Where the text stands in a name, in upper or lower case. Only for marking it.
+fn found(name: &str, text: &str) -> Vec<std::ops::Range<usize>> {
+    let wanted: Vec<char> = text.to_lowercase().chars().collect();
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq([b]);
+    let at = (0..chars.len())
+        .find(|at| wanted.iter().enumerate().all(|(n, b)| chars.get(at + n).is_some_and(|(_, a)| same(*a, *b))));
+    let end = |at: usize| chars.get(at + wanted.len()).map_or(name.len(), |(byte, _)| *byte);
+    at.filter(|_| !wanted.is_empty()).map(|at| chars[at].0..end(at)).into_iter().collect()
+}

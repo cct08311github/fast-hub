@@ -1,0 +1,223 @@
+//! Small questions to Windows: the time here, the version of a program, whether it runs with more rights.
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::{null, null_mut},
+};
+
+use fasthub_core::when::Time;
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, SYSTEMTIME,
+    },
+    Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+    Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO},
+    System::{
+        Registry::{
+            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
+            RRF_RT_REG_SZ,
+        },
+        SystemInformation::GetSystemTime,
+        Threading::{
+            CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+        Time::SystemTimeToTzSpecificLocalTime,
+    },
+    UI::WindowsAndMessaging::GetWindowThreadProcessId,
+};
+
+use crate::{wide, Window};
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "FastHub";
+
+/// A time in UTC as the clock here shows it. The same when Windows cannot tell.
+pub fn local_time(time: Time) -> Time {
+    let from = SYSTEMTIME {
+        wYear: time.year,
+        wMonth: time.month,
+        wDayOfWeek: 0,
+        wDay: time.day,
+        wHour: time.hour,
+        wMinute: time.minute,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY: both live through the call; none for the time zone means the one that is set.
+    unsafe {
+        let mut to = std::mem::zeroed();
+        if SystemTimeToTzSpecificLocalTime(null(), &from, &mut to) == 0 {
+            return time;
+        }
+        from_system(&to)
+    }
+}
+
+/// The time now, in UTC.
+pub fn utc_now() -> Time {
+    // SAFETY: only fills the value.
+    unsafe {
+        let mut now = std::mem::zeroed();
+        GetSystemTime(&mut now);
+        from_system(&now)
+    }
+}
+
+fn from_system(time: &SYSTEMTIME) -> Time {
+    Time { year: time.wYear, month: time.wMonth, day: time.wDay, hour: time.wHour, minute: time.wMinute }
+}
+
+/// The three parts of the version that stands in a program file.
+pub fn version_of(file: &Path) -> Option<[u16; 3]> {
+    let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the name ends with zero and the buffer is as long as is said. Windows checks what stands in the file and
+    // gives the place and length of the part asked for, inside the buffer.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), null_mut());
+        // Numbers of 32 bits, so that the buffer is aligned for them.
+        let mut buffer = vec![0u32; (size as usize).div_ceil(4)];
+        if size == 0 || GetFileVersionInfoW(name.as_ptr(), 0, size, buffer.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let (mut at, mut length) = (null_mut(), 0);
+        if VerQueryValueW(buffer.as_ptr().cast(), wide("\\").as_ptr(), &mut at, &mut length) == 0
+            || (length as usize) < size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let about = at.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        let high = |n: u32| (n >> 16) as u16;
+        Some([high(about.dwFileVersionMS), about.dwFileVersionMS as u16, high(about.dwFileVersionLS)])
+    }
+}
+
+/// Whether the apps of this user are to be dark.
+pub fn is_dark() -> bool {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let (mut light, mut size) = (1u32, 4u32);
+    // SAFETY: the texts end with zero, and four bytes are asked for.
+    unsafe {
+        let name = wide("AppsUseLightTheme");
+        let to = (&raw mut light).cast();
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), to, &mut size);
+    }
+    light == 0
+}
+
+/// Whether FastHub starts when the user signs in, from this very file.
+pub fn is_autostart(file: &Path) -> bool {
+    let mut value = vec![0u16; 1024];
+    let mut size = 2 * value.len() as u32;
+    // SAFETY: the texts end with zero, and the size is that of the buffer.
+    let result = unsafe {
+        let (key, name, to) = (wide(RUN), wide(NAME), value.as_mut_ptr().cast());
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), to, &mut size)
+    };
+    result == ERROR_SUCCESS && value.starts_with(&command(file))
+}
+
+pub fn set_autostart(file: &Path, is_on: bool) -> io::Result<()> {
+    let (key, name, value) = (wide(RUN), wide(NAME), command(file));
+    // SAFETY: the texts end with zero, and the size is that of the value.
+    let result = unsafe {
+        if is_on {
+            let size = 2 * value.len() as u32;
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), size)
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr())
+        }
+    };
+    match result {
+        ERROR_SUCCESS => Ok(()),
+        ERROR_FILE_NOT_FOUND if !is_on => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+/// In quotes, because otherwise Windows would also look for a program at every blank in the path.
+fn command(file: &Path) -> Vec<u16> {
+    let quote = u16::from(b'"');
+    [quote].into_iter().chain(file.as_os_str().encode_wide()).chain([quote]).chain(wide(" --background")).collect()
+}
+
+/// The file name of the program a window belongs to.
+pub fn program_of(window: Window) -> Option<String> {
+    let process = process_of(window)?;
+    // SAFETY: the buffer is as long as is said.
+    unsafe {
+        let mut path = vec![0u16; 1 << 15];
+        let mut length = path.len() as u32;
+        let is_known = QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) != 0;
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        is_known.then(|| path.rsplit('\\').next().unwrap_or_default().to_owned())
+    }
+}
+
+/// Whether the program of a window has more rights than this one. Windows drops keys sent to such a program without
+/// saying so. What cannot be found out counts as yes.
+pub fn is_above_us(window: Window) -> bool {
+    // SAFETY: a handle that needs no closing.
+    let own = unsafe { is_elevated(GetCurrentProcess()) };
+    let other = process_of(window).and_then(|process| is_elevated(process.0));
+    other.unwrap_or(true) && own != Some(true)
+}
+
+/// Whether this program was given more rights by User Account Control.
+pub fn are_we_elevated() -> bool {
+    // SAFETY: a handle that needs no closing.
+    unsafe { is_elevated(GetCurrentProcess()) == Some(true) }
+}
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: made by whoever wrapped it, and closed only here.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn process_of(window: Window) -> Option<Handle> {
+    // SAFETY: a window that is gone only gives an error.
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(window.raw(), &mut id);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        (!process.is_null()).then_some(Handle(process))
+    }
+}
+
+fn is_elevated(process: HANDLE) -> Option<bool> {
+    // SAFETY: the size is that of the value.
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let token = Handle(token);
+        let mut about = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = size_of::<TOKEN_ELEVATION>() as u32;
+        let is_told = GetTokenInformation(token.0, TokenElevation, (&raw mut about).cast(), size, &mut size) != 0;
+        is_told.then_some(about.TokenIsElevated != 0)
+    }
+}
+
+/// Writes a file so that after a crash or a power failure either the old or the new one is there, whole.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = File::create(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&new, path)
+}
+
+/// Whether no other FastHub of this user session runs. To be asked once: from then on this one counts as running.
+pub fn is_first() -> bool {
+    let name = wide("Local\\FastHub.Running");
+    // SAFETY: the name ends with zero and lives through the call. The handle is closed when the program ends.
+    unsafe { !CreateMutexW(null(), 0, name.as_ptr()).is_null() && GetLastError() != ERROR_ALREADY_EXISTS }
+}

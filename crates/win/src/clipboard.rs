@@ -13,7 +13,7 @@ use fasthub_core::{
     image::Image,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
     System::{
         DataExchange::{
             AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -22,15 +22,14 @@ use windows_sys::Win32::{
         },
         LibraryLoader::GetModuleHandleW,
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
     },
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
-        PostMessageW, RegisterClassW, HWND_MESSAGE, MSG, WM_APP, WM_CLIPBOARDUPDATE, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW,
+        HWND_MESSAGE, MSG, WM_APP, WM_CLIPBOARDUPDATE, WNDCLASSW,
     },
 };
 
-use crate::wide;
+use crate::{system::program_of, wide, Window};
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
@@ -188,8 +187,8 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
 
 /// Puts something on the clipboard, for pasting an entry. `owner` is a window of the calling thread. What is secret
 /// is marked, so that neither Windows nor other programs record it.
-pub fn put(owner: HWND, content: &Content, is_secret: bool) -> io::Result<()> {
-    let open = Open::new(owner).ok_or_else(io::Error::last_os_error)?;
+pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<()> {
+    let open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
     // SAFETY: the clipboard is open.
     if unsafe { EmptyClipboard() } == 0 {
         return Err(io::Error::last_os_error());
@@ -295,19 +294,6 @@ impl Drop for Open {
 
 /// The file name of the program whose window owns the clipboard.
 fn owner_program() -> Option<String> {
-    // SAFETY: the buffer is as long as is said, and the handle is closed.
-    unsafe {
-        let mut id = 0;
-        GetWindowThreadProcessId(GetClipboardOwner(), &mut id);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
-        if process.is_null() {
-            return None;
-        }
-        let mut path = vec![0u16; 1 << 15];
-        let mut length = path.len() as u32;
-        let is_known = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
-        CloseHandle(process);
-        let path = String::from_utf16_lossy(&path[..length as usize]);
-        is_known.then(|| path.rsplit('\\').next().unwrap_or_default().to_owned())
-    }
+    // SAFETY: no conditions.
+    program_of(Window(unsafe { GetClipboardOwner() } as isize))
 }

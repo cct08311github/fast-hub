@@ -1,0 +1,1014 @@
+//! The window of FastHub, and carrying out what the rest decides.
+mod draw;
+mod files;
+mod overlay;
+mod tools;
+mod tray;
+
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+};
+
+use fast_protocol::{Action, Answer, Code, Program, Receiver as Listener, Server};
+use fast_ui::{
+    d2d::{system_theme, wheel_step, EditStyle, Renderer},
+    input::{Event, Key},
+    paint::{Font, Painter},
+    theme::{Theme, DARK, LIGHT},
+};
+use fasthub_core::{
+    clipboard::Content,
+    pins::Pins,
+    settings::{is_tool_path, Hotkey, TOOLS},
+};
+use fasthub_win::{
+    clipboard::{self, put, Watcher},
+    keys, now,
+    pins::{set_aside, PinFile},
+    screen,
+    system::{
+        are_we_elevated, is_above_us, is_autostart, is_dark, is_first, local_time, program_of, set_autostart, utc_now,
+    },
+    Window,
+};
+use windows::{
+    core::{w, Result, HSTRING},
+    Win32::{
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::{
+            Direct2D::{
+                Common::{D2D_RECT_F, D2D_SIZE_U},
+                D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                D2D1_HWND_RENDER_TARGET_PROPERTIES,
+            },
+            Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND},
+            Gdi::{
+                GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect, HDC, MONITORINFO,
+                MONITOR_DEFAULTTONEAREST,
+            },
+        },
+        System::{
+            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
+        },
+        UI::{
+            Controls::{EM_EMPTYUNDOBUFFER, EM_LIMITTEXT, WM_MOUSELEAVE},
+            HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::{
+                GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+                VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_LWIN, VK_MENU, VK_NEXT,
+                VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SNAPSHOT, VK_UP,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+};
+use zeroize::Zeroizing;
+
+use self::{
+    draw::bitmap,
+    files::{choose_program, folder, read_settings, save_settings},
+    tools::{Beside, News, Tools},
+    tray::{Pick, Tray, WM_TRAY},
+};
+use crate::{
+    hub::{Act, Hub, Mode, Press, Slot, SLOTS},
+    shot::{End, Picker},
+    view::{pixels, View},
+};
+
+/// Sent to the window when something lies in its box.
+const WM_MAIL: u32 = WM_APP + 1;
+/// Sent by the window to itself, for what has to wait until the present message is done.
+const WM_LEFT: u32 = WM_APP + 2;
+/// Of the session, see `WM_WTSSESSION_CHANGE`.
+const SESSION_LOCKED: usize = 7;
+const TIMER: usize = 1;
+/// Free between the window and the panel of FastNotes, and how wide that is.
+const BESIDE: (f32, f32) = (8.0, 320.0);
+/// What is offered to other tools.
+const OFFERED: [&str; 1] = ["show"];
+
+pub enum Letter {
+    News(News),
+    Clipboard(clipboard::Event),
+    Show,
+}
+
+impl From<News> for Letter {
+    fn from(news: News) -> Self {
+        Self::News(news)
+    }
+}
+
+/// Lets other threads tell the window something.
+#[derive(Clone)]
+pub struct Mail {
+    box_: Sender<Letter>,
+    window: isize,
+}
+
+impl Mail {
+    pub fn tell(&self, letter: Letter) {
+        if self.box_.send(letter).is_ok() {
+            // SAFETY: only a number is posted. A window that is gone gives an error.
+            _ = unsafe { PostMessageW(Some(HWND(self.window as *mut _)), WM_MAIL, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+struct Door(Mutex<Mail>);
+
+impl Listener for Door {
+    fn offers(&self, action: &str) -> bool {
+        OFFERED.contains(&action)
+    }
+
+    fn take(&self, action: Action) -> Answer {
+        match (action, self.0.lock()) {
+            (Action::Show {}, Ok(mail)) => {
+                mail.tell(Letter::Show);
+                Code::TAKEN.into()
+            }
+            (Action::Show {}, Err(_)) => Code::BUSY.into(),
+            _ => Code::ACTION.into(),
+        }
+    }
+}
+
+/// What has to be done while the app is not borrowed, because messages come in meanwhile.
+enum Later {
+    Paste,
+    Capture,
+    Locate(Program),
+    Menu,
+}
+
+struct App {
+    window: HWND,
+    edit: HWND,
+    renderer: Renderer,
+    d2d: ID2D1Factory,
+    target: Option<ID2D1HwndRenderTarget>,
+    /// The picture in the pane: its entry, its size and itself.
+    slide: Option<(u64, (usize, usize), ID2D1Bitmap)>,
+    theme: Theme,
+    scale: f32,
+    style: EditStyle,
+    hub: Hub,
+    view: View,
+    tray: Tray,
+    tools: Tools,
+    mail: Mail,
+    letters: Receiver<Letter>,
+    /// The part of the screen that the window may use.
+    work: RECT,
+    /// Where the window is now, to move it only when something changes.
+    place: RECT,
+    /// The window the user worked in before.
+    before: Window,
+    folder: PathBuf,
+    may_save_settings: bool,
+    pin_file: Option<PinFile>,
+    watcher: Option<Watcher>,
+    never: Arc<Mutex<Vec<String>>>,
+    taken: Vec<Slot>,
+    later: Vec<Later>,
+    /// Another window of FastHub is in front.
+    is_asking: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Nothing when the app is busy: then a call it made sent the window a message at once.
+fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Changes something, carries out what follows from it, and draws.
+fn update(f: impl FnOnce(&mut App) -> Vec<Act>) {
+    let later = with(|app| {
+        let acts = f(app);
+        app.perform(acts);
+        app.refresh();
+        std::mem::take(&mut app.later)
+    });
+    later.unwrap_or_default().into_iter().for_each(do_later);
+}
+
+pub fn say(words: &str) {
+    update(|app| app.hub.say(words));
+}
+
+fn do_later(what: Later) {
+    match what {
+        Later::Paste => {
+            let Some(before) = with(|app| app.before) else { return };
+            let is_told = !is_above_us(before) && keys::paste_into(before);
+            if !is_told {
+                say("已複製。請到要貼上的視窗按 Ctrl+V");
+            }
+        }
+        Later::Capture => capture(),
+        Later::Locate(tool) => {
+            let Some(window) = with(|app| {
+                app.is_asking = true;
+                app.window
+            }) else {
+                return;
+            };
+            let path = choose_program(window, tool.name());
+            update(|app| {
+                app.is_asking = false;
+                match path {
+                    Some(path) if is_tool_path(&path) => app.hub.located(tool, path),
+                    Some(_) => app.hub.say("請選這台電腦磁碟上的 .exe 檔"),
+                    None => Vec::new(),
+                }
+            });
+        }
+        Later::Menu => {
+            let Some((window, is_recording)) = with(|app| (app.window, app.hub.settings().records)) else { return };
+            let Some(pick) = tray::menu(window, is_recording) else { return };
+            match pick {
+                // SAFETY: a window of this thread.
+                Pick::Quit => _ = unsafe { DestroyWindow(window) },
+                Pick::Search => show(Mode::Search),
+                Pick::Clipboard => show(Mode::Clipboard),
+                Pick::Settings => show(Mode::Settings),
+                Pick::Capture => capture(),
+                Pick::Records => update(|app| app.hub.set_records(!is_recording)),
+                Pick::LockAll => update(|app| app.hub.lock_all()),
+            }
+        }
+    }
+}
+
+/// Opens the window, or closes it when it shows just that already.
+fn toggle(mode: Mode) {
+    if with(|app| app.hub.is_open() && app.hub.mode() == mode) == Some(true) {
+        update(|_| vec![Act::Close]);
+    } else {
+        show(mode);
+    }
+}
+
+fn show(mode: Mode) {
+    if overlay::is_open() {
+        return;
+    }
+    update(|app| app.show(mode));
+}
+
+fn capture() {
+    if overlay::is_open() {
+        return;
+    }
+    update(|app| {
+        app.hide();
+        app.hub.closed()
+    });
+    // Until the window is really gone from the screen.
+    for _ in 0..2 {
+        // SAFETY: no conditions.
+        _ = unsafe { DwmFlush() };
+    }
+    let mut at = POINT::default();
+    // SAFETY: `at` outlives the call.
+    _ = unsafe { GetCursorPos(&mut at) };
+    let windows = screen::windows();
+    let pointer = fasthub_core::capture::Point { x: at.x, y: at.y };
+    let opened = match screen::screens() {
+        Ok(screens) => Picker::new(screens, windows, pointer)
+            .and_then(|picker| with(|app| overlay::open(picker, app.theme, app.d2d.clone(), captured).is_ok())),
+        Err(error) => {
+            fast_log::error("Capture", &error);
+            None
+        }
+    };
+    if opened != Some(true) {
+        say("無法擷取螢幕");
+    }
+}
+
+fn captured(end: End) {
+    match end {
+        End::Copy(image) => update(|app| match app.copy(&Content::Image(image), false) {
+            true => {
+                app.tray.tell("截圖已複製");
+                Vec::new()
+            }
+            false => app.hub.say("剪貼簿被別的程式占用，請再試一次"),
+        }),
+        End::Note(image) => update(|app| app.hub.send_shot(&image, now())),
+        End::Save(_) | End::Nothing => {}
+    }
+}
+
+impl App {
+    fn show(&mut self, mode: Mode) -> Vec<Act> {
+        if !self.hub.is_open() {
+            self.before = keys::window_in_front();
+        }
+        self.tools.look(self.hub.settings());
+        let acts = self.hub.open(mode, now(), local_time(utc_now()));
+        let mut at = POINT::default();
+        // SAFETY: windows of this thread, and values that outlive the calls.
+        unsafe {
+            _ = GetCursorPos(&mut at);
+            let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            _ = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut about);
+            self.work = about.rcWork;
+            // Moved there first, because the scaling belongs to the screen.
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            _ = SetWindowPos(self.window, None, self.work.left, self.work.top, 0, 0, flags);
+            self.place = RECT::default();
+            self.restyle();
+            self.arrange();
+            _ = ShowWindow(self.window, SW_SHOW);
+            _ = SetForegroundWindow(self.window);
+            self.focus();
+        }
+        acts
+    }
+
+    fn hide(&mut self) {
+        // SAFETY: a window of this thread.
+        _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+    }
+
+    fn focus(&self) {
+        let takes_text = self.hub.takes_text();
+        // SAFETY: windows of this thread.
+        unsafe {
+            _ = ShowWindow(self.edit, if takes_text { SW_SHOWNA } else { SW_HIDE });
+            if self.hub.is_open() {
+                _ = SetFocus(Some(if takes_text { self.edit } else { self.window }));
+            }
+        }
+    }
+
+    fn perform(&mut self, acts: Vec<Act>) {
+        // What follows from an act comes after the rest.
+        let mut acts = std::collections::VecDeque::from(acts);
+        while let Some(act) = acts.pop_front() {
+            acts.extend(self.act(act));
+        }
+    }
+
+    fn act(&mut self, act: Act) -> Vec<Act> {
+        match act {
+            Act::Ask(ask) => {
+                // FastNotes shows its own findings, so they come to nobody else.
+                let (gap, width) = (self.pixels(BESIDE.0), self.pixels(BESIDE.1));
+                let (x, y) = (self.place.right + gap, self.place.top);
+                if x + width <= self.work.right && ask.source == fasthub_core::search::Source::Files {
+                    let height = (self.work.bottom - y).min(self.pixels(480.0));
+                    self.tools.show_notes(Some(Beside { text: ask.text.clone(), x, y, width, height }));
+                }
+                self.tools.ask(ask);
+            }
+            Act::Run(errand) => self.tools.run(errand),
+            Act::Paste { content, is_secret } => {
+                if !self.copy(&content, is_secret) {
+                    return self.hub.say("剪貼簿被別的程式占用，請再試一次");
+                }
+                self.hide();
+                self.later.push(Later::Paste);
+                return self.hub.closed();
+            }
+            Act::Copy { content, is_secret } => {
+                return match self.copy(&content, is_secret) {
+                    true => vec![Act::Close],
+                    false => self.hub.say("剪貼簿被別的程式占用，請再試一次"),
+                };
+            }
+            Act::Capture => self.later.push(Later::Capture),
+            Act::Close => {
+                self.hide();
+                return self.hub.closed();
+            }
+            Act::SetText(text) => {
+                // SAFETY: windows of this thread. The notice of the change finds the app busy, and the hub knows.
+                unsafe {
+                    _ = SetWindowTextW(self.edit, &HSTRING::from(text));
+                    SendMessageW(self.edit, EM_EMPTYUNDOBUFFER, None, None);
+                }
+                self.style.apply(self.edit, self.hub.placeholder());
+                self.focus();
+            }
+            Act::Save => return self.follow_settings(true),
+            Act::SavePins => {
+                let result = match (&self.pin_file, self.hub.pins()) {
+                    (Some(file), Some(pins)) => file.save(pins),
+                    _ => Ok(()),
+                };
+                if let Err(error) = result {
+                    fast_log::error("SavePins", &error);
+                    return self.hub.say("釘選存不進磁碟，結束 FastHub 之後就會消失");
+                }
+            }
+            Act::RenewPins => {
+                let file = self.folder.join("pins.dat");
+                let renewed = set_aside(&file).and_then(|()| PinFile::open(&file));
+                match renewed {
+                    Ok((file, pins)) => {
+                        self.pin_file = Some(file);
+                        self.hub.set_pins(Some(pins));
+                    }
+                    Err(error) => {
+                        fast_log::error("RenewPins", &error);
+                        return self.hub.say("釘選檔無法改名，請稍後再試");
+                    }
+                }
+            }
+            Act::Hotkeys => self.take_hotkeys(),
+            Act::Autostart(is_on) => {
+                let done = std::env::current_exe().and_then(|file| set_autostart(&file, is_on));
+                match done {
+                    Ok(()) => self.hub.set_autostart(is_on),
+                    Err(error) => {
+                        fast_log::error("Autostart", &error);
+                        return self.hub.say("Windows 不允許變更這項設定");
+                    }
+                }
+            }
+            Act::Locate(tool) => self.later.push(Later::Locate(tool)),
+            Act::Tell(words) => self.tray.tell(&words),
+            Act::Forget => {
+                self.renderer.clear_cache();
+                self.slide = None;
+                if !self.hub.is_open() && !self.is_notes_in_front() {
+                    self.tools.show_notes(None);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// The user went on in the panel of FastNotes, which then stays.
+    fn is_notes_in_front(&self) -> bool {
+        let program = program_of(keys::window_in_front());
+        program.is_some_and(|name| name.eq_ignore_ascii_case(&format!("{}.exe", Program::FastNotes.name())))
+    }
+
+    fn copy(&self, content: &Content, is_secret: bool) -> bool {
+        let done = put(Window(self.window.0 as isize), content, is_secret);
+        if let Err(error) = &done {
+            fast_log::error("Copy", error.raw_os_error().unwrap_or_default());
+        }
+        done.is_ok()
+    }
+
+    /// Does as the settings say, and writes them down.
+    fn follow_settings(&mut self, is_new: bool) -> Vec<Act> {
+        let settings = self.hub.settings().clone();
+        if let Ok(mut never) = self.never.lock() {
+            never.clone_from(&settings.never_from);
+        }
+        self.tools.look(&settings);
+        if !settings.records {
+            self.watcher = None;
+        } else if self.watcher.is_none() {
+            let mail = self.mail.clone();
+            match Watcher::start(self.never.clone(), move |event| mail.tell(Letter::Clipboard(event))) {
+                Ok(watcher) => self.watcher = Some(watcher),
+                Err(error) => {
+                    fast_log::error("Watch", &error);
+                    return self.hub.say("Windows 不允許監看剪貼簿，所以沒有記錄");
+                }
+            }
+        }
+        if is_new && !self.may_save_settings {
+            return self.hub.say("設定檔讀不出來，也不能改名，所以這次的變更不會保留");
+        }
+        if is_new {
+            if let Err(error) = save_settings(&self.folder, &settings) {
+                fast_log::error("SaveSettings", &error);
+                return self.hub.say("設定存不進磁碟，結束 FastHub 之後就會消失");
+            }
+        }
+        Vec::new()
+    }
+
+    fn take_hotkeys(&mut self) {
+        let window = Window(self.window.0 as isize);
+        for slot in self.taken.drain(..) {
+            keys::give_back(window, slot as i32);
+        }
+        let mut refused = Vec::new();
+        for (slot, hotkey) in self.hub.hotkeys() {
+            match keys::take(window, slot as i32, hotkey) {
+                Ok(()) => self.taken.push(slot),
+                Err(_) => refused.push(slot),
+            }
+        }
+        self.hub.set_refused(refused);
+    }
+
+    fn read_mail(&mut self) -> Vec<Act> {
+        let mut acts = Vec::new();
+        while let Ok(letter) = self.letters.try_recv() {
+            match letter {
+                Letter::News(News::Answered { source, number, reply }) => {
+                    self.hub.answered(source, number, reply, now());
+                }
+                Letter::News(News::Ended(errand, outcome)) => acts.extend(self.hub.ended(&errand, outcome, now())),
+                Letter::News(News::Found(files)) => {
+                    let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
+                    self.hub.set_installed(there.collect());
+                }
+                Letter::Clipboard(clipboard::Event::Copied { content, program }) => {
+                    self.hub.copied(content, program, now());
+                }
+                Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
+                Letter::Show if overlay::is_open() => {}
+                Letter::Show => acts.extend(self.show(Mode::Search)),
+            }
+        }
+        acts
+    }
+
+    // What it looks like.
+
+    fn pixels(&self, dips: f32) -> i32 {
+        (dips * self.scale).round() as i32
+    }
+
+    /// Takes over the colors and the scaling.
+    fn restyle(&mut self) {
+        // SAFETY: a window of this thread.
+        self.scale = unsafe { GetDpiForWindow(self.window) }.max(96) as f32 / 96.0;
+        self.theme = system_theme().unwrap_or(if is_dark() { DARK } else { LIGHT });
+        self.style = self.renderer.edit_style(&self.theme, self.scale, Font::Title);
+        self.style.apply(self.edit, self.hub.placeholder());
+        let dips = |pixels: i32| pixels as f32 / self.scale;
+        let edge = 48.0;
+        let room = (dips(self.work.right - self.work.left) - edge, dips(self.work.bottom - self.work.top) - edge);
+        self.view = View::new(room);
+    }
+
+    /// Puts the window where it belongs: in the middle, with its upper edge always in the same place.
+    fn arrange(&mut self) {
+        let (width, height) = self.view.size(&self.hub);
+        self.view.place(&mut self.hub);
+        self.hub.list.wheel = wheel_step();
+        let (width, height) = (self.pixels(width), self.pixels(height));
+        let free = self.work.bottom - self.work.top;
+        let left = self.work.left + (self.work.right - self.work.left - width) / 2;
+        let top = (self.work.top + free / 6).min(self.work.bottom - height).max(self.work.top);
+        let place = RECT { left, top, right: left + width, bottom: top + height };
+        if place != self.place {
+            self.place = place;
+            // SAFETY: windows of this thread.
+            unsafe {
+                _ = SetWindowPos(self.window, None, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+                let input = View::input(width as f32 / self.scale);
+                let [x, y, w, h] = [input.x, input.y, input.w, input.h].map(|n| self.pixels(n));
+                _ = SetWindowPos(self.edit, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// Draws anew and asks to be woken when something is due next.
+    fn refresh(&mut self) {
+        let wake = self.hub.next_time(now()).map(|at| at.saturating_sub(now()).clamp(10, 1 << 30) as u32);
+        if self.hub.is_open() {
+            self.arrange();
+        }
+        // SAFETY: a window of this thread.
+        unsafe {
+            match wake {
+                Some(after) => _ = SetTimer(Some(self.window), TIMER, after, None),
+                None => _ = KillTimer(Some(self.window), TIMER),
+            }
+            _ = InvalidateRect(Some(self.window), None, false);
+        }
+    }
+
+    fn paint(&mut self) -> Result<()> {
+        let mut area = RECT::default();
+        // SAFETY: `area` outlives the call.
+        unsafe { GetClientRect(self.window, &mut area) }?;
+        let size = D2D_SIZE_U { width: area.right.max(1) as u32, height: area.bottom.max(1) as u32 };
+        if self.target.is_none() {
+            let window =
+                D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: self.window, pixelSize: size, ..Default::default() };
+            // SAFETY: the window is alive.
+            self.target = Some(unsafe { self.d2d.CreateHwndRenderTarget(&Default::default(), &window) }?);
+            self.slide = None;
+        }
+        let mut painter = Painter::new(self.theme, self.scale, &self.renderer);
+        let slide = self.view.paint(&mut self.hub, &mut painter);
+        let shapes = painter.finish();
+        let Some(target) = &self.target else { return Ok(()) };
+        if let (Some(slide), crate::hub::Preview::Image(_, image)) = (&slide, self.hub.preview()) {
+            let (width, height) = pixels(&slide.rect, self.scale);
+            let size = (width.min(image.width()), height.min(image.height()));
+            if self.slide.as_ref().is_none_or(|(id, old, _)| (*id, *old) != (slide.id, size)) {
+                self.slide = Some((slide.id, size, bitmap(target, image, size.0, size.1)?));
+            }
+        }
+        // SAFETY: drawing is between BeginDraw and EndDraw.
+        unsafe {
+            target.SetDpi(96.0 * self.scale, 96.0 * self.scale);
+            _ = target.Resize(&size);
+            target.BeginDraw();
+            let drawn = self.renderer.draw(target, &shapes);
+            if let (Some(slide), Some((.., picture))) = (&slide, &self.slide) {
+                let r = slide.rect;
+                let to = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+                target.DrawBitmap(picture, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+            // A lost device: the next drawing makes a new target.
+            if target.EndDraw(None, None).is_err() {
+                (self.target, self.slide) = (None, None);
+                _ = InvalidateRect(Some(self.window), None, false);
+            }
+            drawn
+        }
+    }
+}
+
+fn is_held(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: no pointers.
+    unsafe { GetKeyState(key.0.into()) < 0 }
+}
+
+/// Keys that belong to FastHub, also while the text has the keyboard. While an input method is composing, the code is
+/// none of these.
+fn take_key(message: &MSG) -> bool {
+    let is_down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let code = VIRTUAL_KEY(message.wParam.0 as u16);
+    // Windows tells of this key only when it is released.
+    let is_print = message.message == WM_KEYUP && code == VK_SNAPSHOT;
+    let is_ours = with(|app| app.hub.is_open() && (message.hwnd == app.window || message.hwnd == app.edit));
+    if !(is_down || is_print) || is_ours != Some(true) {
+        return false;
+    }
+    let (ctrl, alt, shift) = (is_held(VK_CONTROL), is_held(VK_MENU), is_held(VK_SHIFT));
+    let is_recording = with(|app| app.hub.recording().is_some()) == Some(true);
+    if is_recording && code != VK_ESCAPE {
+        let is_modifier = matches!(code.0, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+        if !is_modifier && !is_held(VK_LWIN) {
+            let hotkey = Hotkey { ctrl, alt, shift, key: u8::try_from(code.0).unwrap_or(0) };
+            update(|app| app.hub.record(hotkey, now()));
+        }
+        return true;
+    }
+    if alt || is_print {
+        return false;
+    }
+    // Held down keys come again and again. Only moving may.
+    let is_again = message.lParam.0 & (1 << 30) != 0;
+    // SAFETY: a window of this thread.
+    let is_empty = with(|app| unsafe { GetWindowTextLengthW(app.edit) } == 0 || !app.hub.takes_text()) == Some(true);
+    let press = match code {
+        VK_UP => Press::Move(Key::Up),
+        VK_DOWN => Press::Move(Key::Down),
+        VK_PRIOR => Press::Move(Key::PageUp),
+        VK_NEXT => Press::Move(Key::PageDown),
+        VK_RETURN if ctrl => Press::CtrlEnter,
+        VK_RETURN if shift => Press::ShiftEnter,
+        VK_RETURN => Press::Enter,
+        VK_ESCAPE => Press::Escape,
+        VK_F1 => Press::F1,
+        VK_F2 => Press::F2,
+        VK_F3 => Press::F3,
+        // With text in the box, it deletes there.
+        VK_DELETE if is_empty || ctrl => Press::Delete,
+        VIRTUAL_KEY(0x50) if ctrl => Press::Pin,
+        VIRTUAL_KEY(0x4E) if ctrl => Press::Note,
+        VIRTUAL_KEY(digit @ 0x31..=0x39) if ctrl => Press::Digit(usize::from(digit - 0x30)),
+        // Otherwise Windows makes a sound for it.
+        VIRTUAL_KEY(0x09) => return true,
+        _ => return false,
+    };
+    if !is_again || matches!(press, Press::Move(_) | Press::Delete) {
+        update(|app| app.hub.press(press, now()));
+    }
+    true
+}
+
+unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let mouse = |make: fn(f32, f32) -> Event| {
+        update(|app| {
+            let at = |shift: u32| f32::from((lparam.0 >> shift) as u16 as i16) / app.scale;
+            let event = make(at(0), at(16));
+            match app.view.mouse(&event) {
+                Some(press) => app.hub.press(press, now()),
+                None => app.hub.mouse(event, now()),
+            }
+        });
+    };
+    match message {
+        WM_PAINT => {
+            // Validated first, so that painting can ask for another one.
+            // SAFETY: a window of this thread.
+            _ = unsafe { ValidateRect(Some(window), None) };
+            if let Some(Err(error)) = with(App::paint) {
+                fast_log::error("Paint", error.code().0);
+            }
+            return LRESULT(0);
+        }
+        WM_MAIL => update(App::read_mail),
+        WM_TIMER => update(|app| app.hub.tick(now())),
+        WM_HOTKEY => match SLOTS.into_iter().find(|slot| *slot as usize == wparam.0) {
+            Some(Slot::Search) => toggle(Mode::Search),
+            Some(Slot::Clipboard) => toggle(Mode::Clipboard),
+            Some(Slot::Capture) => capture(),
+            None => {}
+        },
+        WM_TRAY => match lparam.0 as u32 & 0xFFFF {
+            WM_CONTEXTMENU => do_later(Later::Menu),
+            // NIN_SELECT and NIN_KEYSELECT.
+            0x400 | 0x401 => show(Mode::Search),
+            _ => {}
+        },
+        WM_ACTIVATE if wparam.0 as u16 == 0 => {
+            // Not now: hiding a window while Windows changes to another one confuses which one comes next.
+            // SAFETY: a window of this thread.
+            _ = unsafe { PostMessageW(Some(window), WM_LEFT, WPARAM(0), LPARAM(0)) };
+        }
+        WM_LEFT => {
+            // The user may have come back in between.
+            let is_gone = keys::window_in_front() != Window(window.0 as isize);
+            if is_gone && with(|app| app.hub.is_open() && !app.is_asking) == Some(true) {
+                update(|_| vec![Act::Close]);
+            }
+        }
+        WM_COMMAND if (wparam.0 >> 16) as u32 == EN_CHANGE => update(|app| {
+            let mut text = Zeroizing::new([0u16; 512]);
+            // SAFETY: a window of this thread, and the length goes with the buffer.
+            let length = unsafe { GetWindowTextW(app.edit, &mut text[..]) };
+            let text = Zeroizing::new(String::from_utf16_lossy(&text[..length.max(0) as usize]));
+            app.hub.typed(&text, now());
+            if text.trim().is_empty() {
+                app.tools.show_notes(None);
+            }
+            Vec::new()
+        }),
+        WM_CTLCOLOREDIT => {
+            if let Some(brush) = with(|app| app.style.colors(HDC(wparam.0 as *mut _))) {
+                return LRESULT(brush.0 as isize);
+            }
+        }
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: window,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `track` outlives the call.
+            _ = unsafe { TrackMouseEvent(&mut track) };
+            mouse(Event::Move);
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            // SAFETY: a window of this thread.
+            unsafe { SetCapture(window) };
+            mouse(if message == WM_LBUTTONDBLCLK { Event::DoubleClick } else { Event::Down });
+        }
+        WM_LBUTTONUP => {
+            mouse(Event::Up);
+            // SAFETY: no pointers.
+            _ = unsafe { ReleaseCapture() };
+        }
+        WM_MOUSELEAVE => mouse(|_, _| Event::Leave),
+        WM_CAPTURECHANGED => mouse(|_, _| Event::CaptureLost),
+        WM_MOUSEWHEEL => update(|app| {
+            let notches = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
+            let mut at = POINT { x: i32::from(lparam.0 as u16 as i16), y: i32::from((lparam.0 >> 16) as u16 as i16) };
+            // SAFETY: `at` outlives the call.
+            _ = unsafe { ScreenToClient(window, &mut at) };
+            app.hub.mouse(Event::Wheel(notches), now())
+        }),
+        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => update(|app| {
+            app.restyle();
+            app.place = RECT::default();
+            Vec::new()
+        }),
+        WM_WTSSESSION_CHANGE if wparam.0 == SESSION_LOCKED => {
+            overlay::close(End::Nothing);
+            update(|app| app.hub.session_locked());
+        }
+        // The user closes it with Alt+F4; the program goes on beside the clock.
+        WM_CLOSE => {
+            update(|_| vec![Act::Close]);
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            // SAFETY: no pointers.
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        _ if message != 0 && message == explorer_is_back() => {
+            with(|app| app.tray.show());
+        }
+        _ => {}
+    }
+    // SAFETY: the arguments are the ones received.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// The number of the message that Explorer sends to all when it has started anew.
+fn explorer_is_back() -> u32 {
+    thread_local!(static NUMBER: u32 = {
+        // SAFETY: a static text.
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+    });
+    NUMBER.with(|number| *number)
+}
+
+/// Runs until the user ends it. `is_hidden` leaves the window closed at first.
+pub fn run(is_hidden: bool) -> Result<()> {
+    let folder = folder().ok_or(windows::Win32::Foundation::E_FAIL)?;
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        fast_log::error("Folder", &error);
+    }
+    // SAFETY: plain window setup; every string is static.
+    let (window, edit) = unsafe {
+        // For the dialogs, which need it on this thread.
+        _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        make_windows()?
+    };
+    let (box_, letters) = mpsc::channel();
+    let mail = Mail { box_, window: window.0 as isize };
+    let loaded = read_settings(&folder);
+    let (pin_file, pins) = read_pins(&folder.join("pins.dat"));
+    let renderer = Renderer::new()?;
+    let style = renderer.edit_style(&LIGHT, 1.0, Font::Title);
+    let has_pins = pins.is_some();
+    let app = App {
+        window,
+        edit,
+        renderer,
+        // SAFETY: no pointers.
+        d2d: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?,
+        target: None,
+        slide: None,
+        theme: LIGHT,
+        scale: 1.0,
+        style,
+        hub: Hub::new(loaded.settings, pins, local_time(utc_now()), local_time),
+        view: View::new((0.0, 0.0)),
+        tray: Tray::new(window),
+        tools: Tools::new(mail.clone()),
+        mail: mail.clone(),
+        letters,
+        work: RECT::default(),
+        place: RECT::default(),
+        before: Window(0),
+        folder,
+        may_save_settings: loaded.may_be_saved,
+        pin_file,
+        watcher: None,
+        never: Arc::default(),
+        taken: Vec::new(),
+        later: Vec::new(),
+        is_asking: false,
+    };
+    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    // Without it the others cannot call this one, but everything else works.
+    let server = Server::start(Program::FastHub, Arc::new(Door(Mutex::new(mail))));
+    if let Err(error) = &server {
+        fast_log::error("Listen", error.raw_os_error().unwrap_or_default());
+    }
+    update(|app| {
+        app.restyle();
+        app.take_hotkeys();
+        let file = std::env::current_exe().unwrap_or_default();
+        app.hub.set_autostart(is_autostart(&file));
+        app.follow_settings(false)
+    });
+    if loaded.is_new_start {
+        say("設定檔讀不出來，已改用預設值。原來的檔案保留在旁邊");
+    } else if !has_pins {
+        say("釘選檔讀不出來，請到設定處理。原來的檔案沒有變動");
+    }
+    if !is_hidden {
+        show(Mode::Search);
+    }
+    let mut message = MSG::default();
+    // SAFETY: the message lives through the calls.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if !take_key(&message) {
+                _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+    drop(server);
+    APP.with(|slot| slot.borrow_mut().take());
+    Ok(())
+}
+
+fn read_pins(file: &Path) -> (Option<PinFile>, Option<Pins>) {
+    match PinFile::open(file) {
+        Ok((file, pins)) => (Some(file), Some(pins)),
+        Err(error) => {
+            fast_log::error("ReadPins", &error);
+            (None, None)
+        }
+    }
+}
+
+/// # Safety
+/// To be called once, on the thread that then takes the messages.
+unsafe fn make_windows() -> Result<(HWND, HWND)> {
+    // SAFETY: every string is static and the values outlive the calls.
+    unsafe {
+        let module: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW {
+            style: CS_DBLCLKS | CS_DROPSHADOW,
+            lpfnWndProc: Some(procedure),
+            hInstance: module,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: w!("FastHub"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let (name, style) = (class.lpszClassName, WS_POPUP | WS_CLIPCHILDREN);
+        let kind = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let window = CreateWindowExW(kind, name, w!("FastHub"), style, 0, 0, 10, 10, None, None, Some(module), None)?;
+        let style = WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        let kind = Default::default();
+        let edit = CreateWindowExW(kind, w!("EDIT"), None, style, 0, 0, 0, 0, Some(window), None, Some(module), None)?;
+        SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(400)), None);
+        // Only Windows 11 knows this.
+        let round = DWMWCP_ROUND;
+        let size = size_of_val(&round) as u32;
+        _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size);
+        _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        Ok((window, edit))
+    }
+}
+
+/// Tells why the program does not start.
+fn refuse(words: &str) {
+    // SAFETY: the text lives through the call.
+    unsafe { MessageBoxW(None, &HSTRING::from(words), w!("FastHub"), MB_OK | MB_ICONINFORMATION) };
+}
+
+/// Asks the FastHub that runs already to show its window. That one may just be starting.
+fn show_the_other() {
+    let Ok(file) = std::env::current_exe() else { return };
+    let request = fast_protocol::Request { id: "hub-start".into(), action: Action::Show {} };
+    for _ in 0..20 {
+        match fast_protocol::ask(Program::FastHub, &file, &request) {
+            Err(fast_protocol::Failed::NotRunning) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => return,
+        }
+    }
+}
+
+/// The whole program. Returns its exit code.
+pub fn main() -> i32 {
+    let argument = std::env::args().nth(1);
+    match argument.as_deref() {
+        Some("--capabilities") => {
+            use std::io::Write;
+            let text = fast_protocol::capabilities(Program::FastHub, env!("CARGO_PKG_VERSION"), &OFFERED);
+            return i32::from(std::io::stdout().write_all(text.as_bytes()).is_err());
+        }
+        Some("--request") => match fast_protocol::from_input(Program::FastHub, |action| OFFERED.contains(&action)) {
+            fast_protocol::Incoming::Done(code) => return code,
+            fast_protocol::Incoming::Mine(_, reply) => reply.send(&Code::TAKEN.into()),
+        },
+        Some("--background") | None => {}
+        // Nothing else is known, and nothing is opened by its name.
+        Some(_) => return 2,
+    }
+    let is_hidden = argument.as_deref() == Some("--background");
+    if are_we_elevated() {
+        refuse("FastHub 不需要系統管理員權限，請用一般方式開啟。");
+        return 1;
+    }
+    if !is_first() {
+        if !is_hidden {
+            show_the_other();
+        }
+        return 0;
+    }
+    if let Some(folder) = folder() {
+        fast_log::start(&folder, env!("CARGO_PKG_VERSION"));
+        fast_log::catch_crashes();
+    }
+    let result = run(is_hidden);
+    if let Err(error) = &result {
+        fast_log::error("Run", error.code().0);
+        refuse("FastHub 無法開啟視窗。請重新登入 Windows 後再試一次。");
+    }
+    fast_log::end();
+    i32::from(result.is_err())
+}
