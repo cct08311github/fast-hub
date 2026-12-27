@@ -117,6 +117,14 @@ struct Choice {
     is_chosen: bool,
 }
 
+impl Choice {
+    /// The row as it is now.
+    fn of(row: &Row) -> Self {
+        let Row { product, what, offered, is_chosen, .. } = *row;
+        Self { product, what, offered, is_chosen }
+    }
+}
+
 /// What is said instead of the usual sentence, until the user does the next thing.
 enum Notice {
     Said(String, Tone),
@@ -131,6 +139,8 @@ pub struct Panel {
     lines: Vec<Line>,
     selected: Option<usize>,
     choices: Vec<Choice>,
+    /// Whether any look found a tool installed, or could not tell.
+    has_seen_installed: bool,
     running: Vec<Product>,
     /// How many releases cannot be used, and what is said about the first.
     unusable: Option<String>,
@@ -155,6 +165,7 @@ impl Panel {
             lines: Vec::new(),
             selected: None,
             choices: Vec::new(),
+            has_seen_installed: false,
             running: Vec::new(),
             unusable: None,
             unreadable: None,
@@ -172,11 +183,6 @@ impl Panel {
     /// The folder with the releases, as it may be shown.
     pub fn folder(&self) -> Option<&str> {
         self.folder.as_deref()
-    }
-
-    /// Whether the last look could read the folder, so that it is known to answer.
-    pub fn is_folder_read(&self) -> bool {
-        self.folder.is_some() && self.stage != Stage::Looking && self.unreadable.is_none()
     }
 
     /// Only the text to show; the caller keeps the path, and looks into it next. Says whether the folder was taken: not
@@ -222,8 +228,9 @@ impl Panel {
     }
 
     fn fill(&mut self, look: &Look) {
-        // Only for a first installation is everything chosen.
-        let is_first = look.offers.iter().all(|offer| offer.installed == Some(Installed::No));
+        // Only for a first installation is everything chosen, and not again after all was removed.
+        self.has_seen_installed |= look.offers.iter().any(|offer| offer.installed != Some(Installed::No));
+        let is_first = !self.has_seen_installed;
         self.rows = look.offers.iter().map(row).collect();
         let is_same = |row: &Row, choice: &Choice| {
             (row.product, row.what, row.offered) == (choice.product, choice.what, choice.offered)
@@ -260,8 +267,7 @@ impl Panel {
         if let Some(row) = self.rows.get_mut(index).filter(|row| row.can_choose()) {
             row.is_chosen = !row.is_chosen;
             self.choices.retain(|choice| choice.product != row.product);
-            let Row { product, what, offered, is_chosen, .. } = *row;
-            self.choices.push(Choice { product, what, offered, is_chosen });
+            self.choices.push(Choice::of(row));
         }
         self.show();
     }
@@ -397,6 +403,12 @@ impl Panel {
             // Counted as running from now on, so that it is not started twice.
             self.running.push(Product::FastHub);
             return vec![Act::Open(Product::FastHub)];
+        }
+        // What was ticked by itself counts as chosen from now on, so that what is not done stays ticked, also when a
+        // part of a first installation has made it a later one.
+        for row in self.rows.iter().filter(|row| row.is_chosen) {
+            self.choices.retain(|choice| choice.product != row.product);
+            self.choices.push(Choice::of(row));
         }
         self.stage = Stage::Copying;
         self.is_removing = false;

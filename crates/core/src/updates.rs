@@ -20,6 +20,9 @@ pub enum Updates {
     Unknown,
     Looking,
     NoSetup,
+    /// FastSetup is there but is not run by itself, because this FastHub is not the installed one. Never read from a
+    /// report.
+    Unasked,
     NoFolder,
     Unreadable,
     Failed,

@@ -1482,6 +1482,7 @@ impl Hub {
             Updates::Unknown => String::new(),
             Updates::Looking => "正在查看…".into(),
             Updates::NoSetup => "沒有找到".into(),
+            Updates::Unasked => "沒有自動查看".into(),
             Updates::NoFolder => "還沒選資料夾".into(),
             Updates::Unreadable => "讀不到資料夾".into(),
             Updates::Failed => "無法查看".into(),
@@ -1494,6 +1495,7 @@ impl Hub {
         let row = Row::new("安裝與更新").trailing(words);
         let row = match self.updates {
             Updates::Unclear(_) => row.detail("按下開啟 FastSetup 修復"),
+            Updates::Unasked => row.detail("按下開啟 FastSetup 查看"),
             _ => row,
         };
         add(&mut rows, Setting::Setup, row);

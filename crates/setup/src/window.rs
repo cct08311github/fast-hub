@@ -34,7 +34,10 @@ use windows::{
             },
         },
         System::{
-            Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+                COINIT_APARTMENTTHREADED,
+            },
             LibraryLoader::GetModuleHandleW,
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemServices::{SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS},
@@ -252,8 +255,13 @@ fn perform(act: Act) {
 fn work(job: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
         // SAFETY: nothing is passed but the kind of the apartment. Asking for consent needs it.
-        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // Every COM object of the job is gone again when it returns.
         job();
+        if com.is_ok() {
+            // SAFETY: balances the call above.
+            unsafe { CoUninitialize() };
+        }
     });
 }
 
@@ -408,9 +416,10 @@ fn remember(folder: &Path) {
 }
 
 fn choose_folder(owner: HWND) {
-    let Some((current, is_read)) = with(|app| (app.folder.clone(), app.panel.is_folder_read())) else { return };
-    // To start the dialog in a folder of a computer that does not answer would freeze it, and the window with it.
-    let current = current.filter(|folder| is_read || !win::is_on_network(folder));
+    let Some(current) = with(|app| app.folder.clone()) else { return };
+    // To start the dialog in a folder of a computer that does not answer would freeze it, and the window with it. A
+    // computer that answered a while ago may not do so now, so none is started in.
+    let current = current.filter(|folder| !win::is_on_network(folder));
     // SAFETY: the texts live through the calls, and the one that Windows gives is freed once it was copied.
     let chosen = unsafe {
         (|| -> windows::core::Result<PathBuf> {
@@ -1368,14 +1377,18 @@ fn make_window(module: HINSTANCE) -> windows::core::Result<HWND> {
 }
 
 /// Brings the window of the FastSetup that runs already to the front, or the dialog that it has open. False when
-/// there is none to be seen.
+/// there is none to be seen, or it does not answer. It is never waited for.
 fn show_the_other() -> bool {
     // SAFETY: a static text, and calls that take a window that may be gone.
     unsafe {
         let found = FindWindowW(CLASS, PCWSTR::null()).ok().filter(|&other| IsWindowVisible(other).as_bool());
         let Some(other) = found else { return false };
+        if IsHungAppWindow(other).as_bool() {
+            return false;
+        }
         if IsIconic(other).as_bool() {
-            _ = ShowWindow(other, SW_RESTORE);
+            // Only asked for: the other may stop answering right now.
+            _ = ShowWindowAsync(other, SW_RESTORE);
         }
         _ = SetForegroundWindow(GetLastActivePopup(other));
         true

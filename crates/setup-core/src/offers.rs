@@ -186,11 +186,17 @@ pub fn updates(look: &Look) -> String {
         let is_known = matches!(offer.installed, Some(Installed::No | Installed::Version(_)));
         !is_known && !matches!(offer.kind, Kind::Finish)
     };
-    // One that is only older than what is installed is as it should be. An unclear one is counted as that only.
+    // One that is only older than what is installed is as it should be, and so is the installed version without its
+    // archive: nothing is waited for. An unclear one is counted as that only.
     let is_unusable = |offer: &&Offer| {
         let is_older = matches!(offer.kind, Kind::Refused(Refusal::Older { .. }));
         let is_refused = matches!(offer.kind, Kind::NoArchive | Kind::Refused(_));
-        offer.release.is_some() && is_refused && !is_older && !is_unclear(offer)
+        let is_installed_already = matches!(offer.kind, Kind::NoArchive)
+            && offer
+                .release
+                .as_ref()
+                .is_some_and(|found| offer.installed == Some(Installed::Version(found.release.version)));
+        offer.release.is_some() && is_refused && !is_older && !is_installed_already && !is_unclear(offer)
     };
     let unclear = look.offers.iter().filter(|offer| is_unclear(offer)).count().min(MOST_COUNT);
     let unusable = look.unusable.len() + look.offers.iter().filter(is_unusable).count();

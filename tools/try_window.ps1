@@ -301,6 +301,7 @@ $pdfWasThere = Test-Path $pdf
 $isInstalledHere = $false
 $blocker = $null
 $code = 0
+$hasFailed = $false
 try {
     Set-Theme 1
     Start-Window
@@ -412,11 +413,7 @@ try {
 catch {
     Write-Host "FAILED: $_"
     Write-Host $_.ScriptStackTrace
-    try {
-        Show-Windows
-        if ($script:window -and -not $script:process.HasExited) { Save-Screenshot 'failure' }
-    }
-    catch { Write-Host "the window cannot be shown: $_" }
+    $hasFailed = $true
     $code = 1
 }
 finally {
@@ -431,6 +428,13 @@ finally {
         else { [System.IO.File]::WriteAllBytes($setting, $folderBefore) }
     }
     catch { Write-Host "the remembered folder cannot be put back: $_"; $code = 1 }
+    # Only now, so that nothing that hangs here keeps what the user had set from coming back.
+    if ($hasFailed) {
+        try { Show-Windows }
+        catch { Write-Host "the windows cannot be listed: $_" }
+        try { if ($script:window -and -not $script:process.HasExited) { Save-Screenshot 'failure' } }
+        catch { Write-Host "no picture of the window: $_" }
+    }
     foreach ($own in $started) {
         try {
             if (-not $own.HasExited) {

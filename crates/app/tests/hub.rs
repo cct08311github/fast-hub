@@ -924,6 +924,7 @@ fn what_was_found_out_about_updates_is_told() {
         (Updates::Known(Vec::new()), "沒有更新"),
         (Updates::NoFolder, "還沒選資料夾"),
         (Updates::NoSetup, "沒有找到"),
+        (Updates::Unasked, "沒有自動查看"),
         (Updates::Unreadable, "讀不到資料夾"),
         (Updates::Failed, "無法查看"),
         (Updates::Late, "查看太久，請直接開啟"),
@@ -967,6 +968,14 @@ fn enter_on_an_update_opens_fast_setup_once() {
         assert_eq!(hub.press(Press::Delete, 1002), []);
         assert_eq!(hub.setup_opened(true, 1003), [Act::Close]);
     }
+}
+
+#[test]
+fn a_fast_setup_that_was_not_asked_is_opened_from_its_row() {
+    let (mut hub, _) = settings();
+    hub.set_updates(Updates::Unasked, 0);
+    assert_eq!(setup_row(&hub).detail, "按下開啟 FastSetup 查看");
+    assert_eq!(hub.press(Press::Enter, 1000), [Act::OpenSetup]);
 }
 
 #[test]

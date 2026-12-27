@@ -52,6 +52,11 @@ def powershell(command):
                           check=True).stdout.strip()
 
 
+def quoted(path):
+    """Between single quotes for PowerShell, where a quote in it is written twice."""
+    return "'" + str(path).replace("'", "''") + "'"
+
+
 def updates(expected):
     """What FastHub reads: exactly one line of JSON on the standard output."""
     done = subprocess.run([setup, "updates"], capture_output=True, timeout=120)
@@ -96,7 +101,7 @@ def held(path):
 
 def acl(path):
     return json.loads(powershell(
-        f"$a = Get-Acl -LiteralPath '{path}'; @{{owner=$a.Owner; closed=$a.AreAccessRulesProtected; "
+        f"$a = Get-Acl -LiteralPath {quoted(path)}; @{{owner=$a.Owner; closed=$a.AreAccessRulesProtected; "
         "rules=@($a.Access | % { $_.IdentityReference.Value + '|' + $_.FileSystemRights })} | ConvertTo-Json -Depth 4"))
 
 
@@ -351,22 +356,28 @@ assert left() == (False, ""), f"there is a FastHub of this user already: {left()
 try:
     release("FastHub", "1.0.0", {"FastHub.exe": "hub"})
     installed = programs / "FastHub" / "FastHub.exe"
-    for target, stays in ((installed, False), (pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe"), True)):
+    elsewhere = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe")
+    # Where the shortcut leads and what starts at sign-in, each apart from the other.
+    for linked, started in ((installed, installed), (elsewhere, elsewhere), (installed, elsewhere),
+                            (elsewhere, installed)):
         expect(0, "install", releases, "FastHub", says="已安裝")
-        powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{target}'; "
-                   f"$s.Save(); $q = [char]34; "
+        powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({quoted(link)}); "
+                   f"$s.TargetPath = {quoted(linked)}; $s.Save(); $q = [char]34; "
                    f"[Microsoft.Win32.Registry]::SetValue('{RUN_KEY}', 'FastHub', "
-                   f"$q + '{target}' + $q + ' --background')")
-        before = left()
-        assert before == (True, f'"{target}" --background'), before
+                   f"$q + {quoted(started)} + $q + ' --background')")
+        command = f'"{started}" --background'
+        assert left() == (True, command), left()
         expect(0, "remove", "FastHub", says="已移除")
         assert not installed.exists()
-        assert left() == (before if stays else (False, "")), left()
+        # Only what led to the removed program is gone.
+        assert left() == (linked != installed, command if started != installed else ""), left()
 finally:
     # Nothing of this was there before, so all of it is of this part.
-    link.unlink(missing_ok=True)
-    powershell(f"$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{RUN_PATH}', $true); "
-               "if ($k) { $k.DeleteValue('FastHub', $false); $k.Close() }")
+    try:
+        link.unlink(missing_ok=True)
+    finally:
+        powershell(f"$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{RUN_PATH}', $true); "
+                   "if ($k) { $k.DeleteValue('FastHub', $false); $k.Close() }")
 
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")

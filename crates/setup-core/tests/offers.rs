@@ -282,6 +282,20 @@ fn the_line_counts_the_releases_that_cannot_be_used() {
 }
 
 #[test]
+fn the_installed_version_without_its_archive_is_not_counted() {
+    let bench = Bench::new();
+    let line = || updates(&looked(&bench, Some(&folder(&bench))));
+    install(&bench, PDF, "1.1.0", None);
+    put(&bench, "p", PDF, "1.1.0", "1.1.0");
+    fs::remove_file(folder(&bench).join("p.zip")).unwrap();
+    assert_eq!(line(), r#"{"format":1,"updates":[]}"#);
+    // A newer one without its archive cannot be used.
+    put(&bench, "p", PDF, "1.2.0", "1.2.0");
+    fs::remove_file(folder(&bench).join("p.zip")).unwrap();
+    assert_eq!(line(), r#"{"format":1,"updates":[],"unusable":1}"#);
+}
+
+#[test]
 fn what_is_unclear_is_told_when_nothing_finishes_it() {
     let bench = Bench::new();
     let line = || updates(&looked(&bench, Some(&folder(&bench))));

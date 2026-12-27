@@ -467,7 +467,6 @@ fn a_report_line_keeps_its_length_and_the_blank_after_the_name() {
 fn a_folder_can_be_chosen_while_looking() {
     let mut panel = Panel::new("root".to_owned());
     assert!(panel.set_folder(Some(r"\\server\releases".to_owned())));
-    assert!(!panel.is_folder_read());
     assert!(panel.face(Button::Folder).is_enabled);
     assert_eq!(panel.press(Button::Folder), [Act::ChooseFolder]);
     assert_eq!(panel.stage(), Stage::Looking);
@@ -475,14 +474,7 @@ fn a_folder_can_be_chosen_while_looking() {
     assert!(panel.set_folder(Some(r"D:\releases".to_owned())));
     assert_eq!(panel.stage(), Stage::Looking);
     panel.looked(&first(), &[]);
-    assert!(panel.is_folder_read());
-
-    panel.press(Button::Again);
-    assert!(!panel.is_folder_read());
-    let mut troubled = first();
-    troubled.trouble = Some(io::Error::other("gone"));
-    panel.looked(&troubled, &[]);
-    assert!(!panel.is_folder_read());
+    assert_eq!(panel.stage(), Stage::Ready);
 }
 
 #[test]
@@ -576,6 +568,75 @@ fn what_was_done_of_a_failed_run_is_not_chosen_again() {
     panel.looked(&mixed(), &[]);
     let kept: Vec<Product> = asked.into_iter().filter(|product| *product != HUB).collect();
     assert_eq!(chosen(&panel), kept);
+}
+
+/// Four programs, none installed.
+fn four() -> Look {
+    let mut four = first();
+    four.offers.push(offer(EDIT, NO, "1.0.0", Kind::New));
+    four
+}
+
+#[test]
+fn what_a_first_installation_did_not_do_stays_chosen() {
+    let after = || {
+        look(vec![
+            offer(SETUP, is("1.0.0"), "1.0.0", Kind::Repair),
+            offer(HUB, is("1.0.0"), "1.0.0", Kind::Repair),
+            offer(PDF, NO, "1.9.0", Kind::New),
+            offer(EDIT, NO, "1.0.0", Kind::New),
+        ])
+    };
+    let mut panel = ready(&four(), &[]);
+    assert_eq!(panel.press(Button::Main), [Act::Install(vec![SETUP, HUB, PDF, EDIT])]);
+    // As `raised.rs` of FastSetup writes it.
+    let report = format!(
+        "{SETUP}\u{3000}已安裝\n{HUB}\u{3000}已安裝\n{PDF}\u{3000}{}\n{EDIT}\u{3000}{}\n",
+        Refusal::Content,
+        Refusal::InUse(EDIT)
+    );
+    panel.ended(Ended { is_done: false, text: report });
+    panel.looked(&after(), &[]);
+    assert_eq!(chosen(&panel), [PDF, EDIT]);
+    // Cancelled, and then blocked by a running program.
+    panel.press(Button::Main);
+    panel.ended(Ended { is_done: false, text: "已取消，沒有變更任何東西。".to_owned() });
+    panel.looked(&after(), &[]);
+    assert_eq!(chosen(&panel), [PDF, EDIT]);
+    panel.press(Button::Main);
+    panel.blocked(vec![PDF]);
+    panel.press(Button::Again);
+    panel.looked(&after(), &[]);
+    assert_eq!(chosen(&panel), [PDF, EDIT]);
+}
+
+#[test]
+fn what_the_user_unticked_is_not_ticked_again() {
+    let mut panel = ready(&four(), &[]);
+    panel.toggle(row(&panel, EDIT));
+    assert_eq!(panel.press(Button::Main), [Act::Install(vec![SETUP, HUB, PDF])]);
+    panel.ended(Ended { is_done: false, text: format!("{SETUP}\u{3000}已安裝\n") });
+    let mut after = four();
+    after.offers[0] = offer(SETUP, is("1.0.0"), "1.0.0", Kind::Repair);
+    panel.looked(&after, &[]);
+    assert_eq!(chosen(&panel), [HUB, PDF]);
+}
+
+#[test]
+fn removing_the_only_tool_does_not_tick_everything() {
+    let mut before = first();
+    before.offers[2] = offer(PDF, is("1.9.0"), "1.9.0", Kind::Repair);
+    let mut panel = ready(&before, &[]);
+    assert_eq!(chosen(&panel), [SETUP]);
+    panel.select(Some(row(&panel, PDF)));
+    panel.press(Button::Remove);
+    assert_eq!(panel.press(Button::Main), [Act::Remove(PDF)]);
+    panel.ended(Ended { is_done: true, text: format!("{PDF}\u{3000}已移除\n") });
+    panel.looked(&first(), &[]);
+    assert_eq!(chosen(&panel), [SETUP]);
+    panel.press(Button::Again);
+    panel.looked(&first(), &[]);
+    assert_eq!(chosen(&panel), [SETUP]);
 }
 
 #[test]

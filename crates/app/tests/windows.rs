@@ -358,18 +358,18 @@ fn like_a_user() {
     press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
 
-    // FastSetup is asked for updates when the settings open, and started from its row.
+    // Not the installed FastHub, so it runs no FastSetup by itself when the settings open, only from its row.
     let note = |name: &str| folder.0.join("FastSetup").join(name);
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
     b"update".iter().for_each(|key| press(&[letter(*key)]));
     press(&[VK_RETURN]);
-    soon("FastSetup is asked", || fs::read_to_string(note("asked.txt")).is_ok_and(|asked| asked == "updates"));
-    // Its answer has come by then.
+    // Anything it would have run has started by then.
     sleep(Duration::from_millis(500));
-    assert!(!note("opened.txt").exists());
+    assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
     press(&[VK_RETURN]);
     soon("FastSetup is opened", || note("opened.txt").exists());
+    assert!(!note("asked.txt").exists());
     soon("the window closes", || is_gone(HUB));
 
     // A program that was not installed makes no entry in the start menu by itself, but does when it is switched on.

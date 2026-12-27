@@ -1,4 +1,4 @@
-//! The entry of FastHub in the start menu of this user. Every function needs COM on its thread.
+//! The entry of FastHub in the start menu of this user. All but `is_installed` need COM on their thread.
 use std::{
     ffi::OsString,
     fs::{self, File},

@@ -23,7 +23,7 @@ use fasthub_core::{
 };
 use fasthub_win::system::{is_on_network, is_running, version_of};
 
-use super::Mail;
+use super::{shortcut, Mail};
 use crate::{
     child::{told, Unheard},
     hub::{Errand, Outcome},
@@ -222,8 +222,12 @@ fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mai
     while let Ok(first) = wished.recv() {
         // Only the latest question counts.
         let round = wished.try_iter().last().unwrap_or(first);
+        // Only the installed FastHub runs FastSetup without being asked to. Elsewhere it is not FastHub that decides
+        // who may put a folder beside its own.
+        let is_installed = || std::env::current_exe().is_ok_and(|own| shortcut::is_installed(&own));
         let updates = match setup() {
             None => Updates::NoSetup,
+            Some(_) if !is_installed() => Updates::Unasked,
             Some(mut command) => {
                 command.arg("updates").creation_flags(CREATE_NO_WINDOW);
                 // A question that a newer one waits behind is of no use any more.
