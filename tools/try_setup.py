@@ -16,6 +16,7 @@ programs = pathlib.Path(os.environ["ProgramFiles"]) / "Fast"
 releases = work / "releases"
 here = pathlib.Path(__file__).parent
 PDF = programs / "FastPdf"
+report = programs / "_state" / "report.txt"
 
 
 def release(product, version, files):
@@ -58,7 +59,11 @@ assert not programs.exists(), f"{programs} is there already"
 # Install, and see who owns the result and who may change it.
 release("FastPdf", "1.9.0", {"FastPdf.exe": "nine", "ocr/data.bin": b"\0" * 300_000})
 expect(0, "list", releases, says="FastPdf 1.9.0")
-expect(0, "install", releases, "FastPdf", says="已安裝")
+code, text = run("install", releases, "FastPdf")
+assert code == 0 and "已安裝" in text
+# The report begins with the number of the process that wrote it, which the user does not see.
+writer = report.read_text("utf-8").split("\n")[0]
+assert writer.isdigit() and writer not in text.splitlines()
 assert (PDF / "ocr/data.bin").read_bytes() == b"\0" * 300_000
 for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bin", programs / "_state/FastPdf.fastsig"):
     about = acl(path)
@@ -156,7 +161,6 @@ for version in ("1.0.0", "1.0.1"):
 expect(0, "list", releases, program=own)
 
 # The raised part does not follow what a user could have prepared.
-report = programs / "_state" / "report.txt"
 handed = work / "handed"
 
 
@@ -193,7 +197,13 @@ assert (PDF / "FastPdf.exe").read_text() == "thirteen"
 lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
-    failed = noted(1, "remove", "FastPdf", says="沒有回報結果")
+    failed = noted(1, "remove", "FastPdf", says="沒有回報結果（代碼 0x00000002）")
+    # A report of another run, which the raised part does not get to replace. No process of Windows has number 1.
+    stale = "1\nFastPdf　已安裝\n".encode()
+    report.write_bytes(stale)
+    code, text = run("remove", "FastPdf")
+    assert code == 1 and "沒有回報結果" in text and "已安裝" not in text
+    assert report.read_bytes() == stale
     unlogged(2, "raised-remove", "FastPdf")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x00000002" in failed
 assert PDF.exists()

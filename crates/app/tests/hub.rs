@@ -241,7 +241,7 @@ fn locking_empties_the_list_and_tells_who_did_not_lock() {
     assert!(errands.iter().all(|errand| !errand.is_starting));
     assert_eq!(hub.ended(&errands[0], Outcome::NotRunning, 200), []);
     let Act::Tell(words) = &hub.ended(&errands[1], Outcome::NoAnswer, 300)[0] else { panic!() };
-    assert_eq!(words, "已清空剪貼簿清單，FastNotes 已鎖定。FastVault 沒有回應，請自己確認它已經鎖定");
+    assert_eq!(words, "已清空剪貼簿清單，FastNotes 已鎖定。無法確認 FastVault 已鎖定，請到它的視窗確認");
     hub.open(Mode::Clipboard, 400, TODAY);
     assert_eq!(hub.press(Press::Enter, 400), []);
 }
@@ -361,8 +361,8 @@ fn locking_is_told_whatever_else_is_running() {
     assert_eq!(hub.ended(&locks[0], Outcome::Taken, 20), []);
     let told = hub.ended(&locks[1], Outcome::NoAnswer, 20);
     // Beside the clock too, because the note closes the window.
-    assert!(matches!(&told[..], [Act::Tell(words)] if words.contains("FastVault 沒有回應")), "{told:?}");
-    assert!(hub.notice().unwrap().contains("FastVault 沒有回應"));
+    assert!(matches!(&told[..], [Act::Tell(words)] if words.contains("無法確認 FastVault 已鎖定")), "{told:?}");
+    assert!(hub.notice().unwrap().contains("無法確認 FastVault 已鎖定"));
     hub.ended(&note, Outcome::Taken, 30);
 
     // Nothing is said about tools that are not there.

@@ -160,21 +160,23 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
         .find(|path| path.is_file())
         .map_or_else(std::env::current_exe, Ok)?;
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
-    let code = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
+    let (code, writer) = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
     if code > raised::REFUSED {
         fast_log::error("Raised", code as i32);
     }
-    match fs::read_to_string(raised::report(&place)) {
-        Ok(report) if raised::has_report(code) && !report.is_empty() => print!("{report}"),
-        unread => {
+    let read = fs::read_to_string(raised::report(&place));
+    let text = read.as_deref().ok().filter(|_| raised::has_report(code));
+    match text.and_then(|text| raised::report_of(text, writer)) {
+        Some(report) => print!("{report}"),
+        None => {
             // Only a code that promises a report makes its absence an error.
             if raised::has_report(code) {
-                match unread {
+                match read {
                     Err(error) => note_error(&error),
                     Ok(_) => fast_log::error("Setup", "NoReport"),
                 }
             }
-            println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。");
+            println!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請用 list 確認目前的版本，再試一次。");
         }
     }
     Ok(code == 0)

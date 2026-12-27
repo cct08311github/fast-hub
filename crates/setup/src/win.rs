@@ -28,7 +28,7 @@ use windows_sys::Win32::{
         LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
         SystemServices::{PROCESS_MITIGATION_CHILD_PROCESS_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY},
         Threading::{
-            GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ProcessChildProcessPolicy,
+            GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcessToken, ProcessChildProcessPolicy,
             ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy, WaitForSingleObject, INFINITE,
             PROCESS_MITIGATION_POLICY,
         },
@@ -215,8 +215,9 @@ fn final_path(file: &File) -> io::Result<String> {
     String::from_utf16(&text[..length as usize]).map_err(io::Error::other)
 }
 
-/// Starts a program as administrator, waits for it, and returns its exit code.
-pub fn run_raised(program: &Path, arguments: &str) -> io::Result<u32> {
+/// Starts a program as administrator, waits for it, and returns its exit code and the number of its process. That
+/// number is 0, which no process that writes a report has, when Windows does not tell it.
+pub fn run_raised(program: &Path, arguments: &str) -> io::Result<(u32, u32)> {
     let program = wide(real_path(program)?);
     let (verb, arguments) = (wide("runas"), wide(arguments));
     // SAFETY: the texts live through the call, and the handle is closed.
@@ -238,10 +239,11 @@ pub fn run_raised(program: &Path, arguments: &str) -> io::Result<u32> {
             });
         }
         let mut code = 0;
+        let id = GetProcessId(info.hProcess);
         WaitForSingleObject(info.hProcess, INFINITE);
         let result = check(GetExitCodeProcess(info.hProcess, &mut code));
         CloseHandle(info.hProcess);
-        result.map(|()| code)
+        result.map(|()| (code, id))
     }
 }
 

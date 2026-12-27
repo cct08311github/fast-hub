@@ -196,6 +196,40 @@ pub fn pixels(rect: &Rect, scale: f32) -> (usize, usize) {
     (whole(rect.w), whole(rect.h))
 }
 
+/// So many drawings that failed one after the other are tried again at once. After them it is no use to.
+const MOST_LOSSES: u8 = 3;
+
+/// What to do about a drawing that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterLoss {
+    /// Ask for another drawing.
+    Again,
+    /// Give up and say so. Only once for a row of failures.
+    Report,
+    /// It was told already; whatever draws next tries again.
+    Quiet,
+}
+
+/// How many drawings in a row were lost.
+#[derive(Default)]
+pub struct Losses(u8);
+
+impl Losses {
+    pub fn lost(&mut self) -> AfterLoss {
+        // A window that never draws again must not overflow the count, which would end the program.
+        self.0 = self.0.saturating_add(1);
+        match self.0 {
+            ..=MOST_LOSSES => AfterLoss::Again,
+            n if n == MOST_LOSSES + 1 => AfterLoss::Report,
+            _ => AfterLoss::Quiet,
+        }
+    }
+
+    pub fn drawn(&mut self) {
+        self.0 = 0;
+    }
+}
+
 /// For tests and for whoever has no screen: characters of the usual widths.
 pub struct Plain;
 
@@ -204,5 +238,26 @@ impl Measure for Plain {
         let width: f32 = text.chars().map(|c| if c.is_ascii() { 0.55 } else { 1.0 } * font.size()).sum();
         let lines = wrap.map_or(1.0, |room| (width / room.max(1.0)).ceil().max(1.0));
         (wrap.map_or(width, |room| width.min(room)), lines * font.line())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawings_that_fail() {
+        let mut losses = Losses::default();
+        for _ in 0..2 {
+            for _ in 0..3 {
+                assert_eq!(losses.lost(), AfterLoss::Again);
+            }
+            assert_eq!(losses.lost(), AfterLoss::Report);
+            for _ in 5..=300 {
+                assert_eq!(losses.lost(), AfterLoss::Quiet);
+            }
+            // The second round counts from the start again.
+            losses.drawn();
+        }
     }
 }

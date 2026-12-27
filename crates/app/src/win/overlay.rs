@@ -43,8 +43,11 @@ use windows::{
     },
 };
 
-use super::{draw::bitmap, files::save_picture, MOST_LOSSES};
-use crate::shot::{Do, End, Picker, Tool};
+use super::{draw::bitmap, files::save_picture};
+use crate::{
+    shot::{Do, End, Picker, Tool},
+    view::{AfterLoss, Losses},
+};
 
 /// How much of the picture is left where nothing is chosen.
 const DIM: f32 = 0.45;
@@ -56,8 +59,7 @@ struct Overlay {
     theme: Theme,
     d2d: ID2D1Factory,
     target: Option<ID2D1HwndRenderTarget>,
-    /// How many drawings in a row were lost.
-    losses: u8,
+    losses: Losses,
     /// One for each screen.
     pictures: Vec<ID2D1Bitmap>,
     /// While the user chooses where to save, another window is in front.
@@ -112,7 +114,7 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
         theme,
         d2d,
         target: None,
-        losses: 0,
+        losses: Losses::default(),
         pictures: Vec::new(),
         is_asking: false,
         tell,
@@ -255,15 +257,14 @@ impl Overlay {
             let drawn = self.renderer.draw(&target, &shapes);
             // A lost device: everything is made anew, and only when that fails too is there an error.
             if let Err(error) = target.EndDraw(None, None) {
-                self.losses += 1;
-                if self.losses > MOST_LOSSES {
+                if self.losses.lost() != AfterLoss::Again {
                     return Err(error);
                 }
                 (self.target, self.pictures) = (None, Vec::new());
                 self.redraw();
                 return Ok(());
             }
-            self.losses = 0;
+            self.losses.drawn();
             drawn
         }
     }
@@ -330,6 +331,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 Some(Err(error)) => {
                     fast_log::error("PaintCapture", error.code().0);
                     close(End::Nothing);
+                    super::say("無法顯示截圖畫面，請再試一次");
                 }
             }
             return LRESULT(0);

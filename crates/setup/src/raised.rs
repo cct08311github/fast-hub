@@ -42,6 +42,13 @@ pub fn report(place: &Place) -> PathBuf {
     place.root().join("_state").join("report.txt")
 }
 
+/// The content of the report, if the process `writer` wrote it. Its first line is the number of that process, so
+/// that what another run left behind is not taken for the result of this one.
+pub fn report_of(text: &str, writer: u32) -> Option<&str> {
+    let (first, content) = text.split_once('\n')?;
+    (first == writer.to_string() && !content.is_empty()).then_some(content)
+}
+
 pub fn install(handed: &str, products: &[&str]) -> io::Result<u32> {
     run(products, |place, product| install_one(place, handed, product))
 }
@@ -80,9 +87,9 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
     }
     let _lock = OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(private.join("lock"))?;
     // When this run is ended by force, no earlier report may stand for it.
-    fs::write(report(&place), "")?;
+    let mut text = format!("{}\n", std::process::id());
+    fs::write(report(&place), &text)?;
 
-    let mut text = String::new();
     let mut code = 0;
     for product in products {
         let result = place.recover().and_then(|()| work(&place, product));
@@ -99,6 +106,18 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_report_of_this_run() {
+        assert_eq!(report_of("12\nFastPdf　已安裝\n", 12), Some("FastPdf　已安裝\n"));
+        assert_eq!(report_of("13\nFastPdf　已安裝\n", 12), None);
+        // One number that begins another.
+        assert_eq!(report_of("123\nFastPdf　已安裝\n", 12), None);
+        assert_eq!(report_of("12\nFastPdf　已安裝\n", 123), None);
+        for text in ["12\n", "12", "", "FastPdf　已安裝\n"] {
+            assert_eq!(report_of(text, 12), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn exit_codes() {

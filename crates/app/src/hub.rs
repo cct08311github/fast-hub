@@ -673,7 +673,7 @@ impl Hub {
             words += &format!("，{locked} 已鎖定");
         }
         if !failed.is_empty() {
-            words += &format!("。{failed} 沒有回應，請自己確認它已經鎖定");
+            words += &format!("。無法確認 {failed} 已鎖定，請到它的視窗確認");
         }
         let mut acts = self.say(&words);
         if !failed.is_empty() && acts.is_empty() {

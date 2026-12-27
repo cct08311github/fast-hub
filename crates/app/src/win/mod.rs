@@ -82,7 +82,7 @@ use self::{
 use crate::{
     hub::{Act, Hub, Mode, Press, Slot, SLOTS},
     shot::{End, Picker},
-    view::{pixels, View},
+    view::{pixels, AfterLoss, Losses, View},
 };
 
 /// Sent to the window when something lies in its box.
@@ -93,8 +93,6 @@ const WM_LEFT: u32 = WM_APP + 2;
 /// `WM_WTSSESSION_CHANGE`.
 const SESSION_LEFT: [usize; 3] = [2, 4, 7];
 const TIMER: usize = 1;
-/// After so many drawings that failed one after the other, it is no use to go on at once.
-const MOST_LOSSES: u8 = 3;
 /// Free between the window and the panel of FastNotes.
 const BESIDE: f32 = 8.0;
 /// How wide that panel is at least, or else it is left out, and at most.
@@ -163,8 +161,7 @@ struct App {
     renderer: Renderer,
     d2d: ID2D1Factory,
     target: Option<ID2D1HwndRenderTarget>,
-    /// How many drawings in a row were lost.
-    losses: u8,
+    losses: Losses,
     /// The picture in the pane: its entry, its size and itself.
     slide: Option<(u64, (usize, usize), ID2D1Bitmap)>,
     theme: Theme,
@@ -619,7 +616,26 @@ impl App {
         }
     }
 
+    /// Draws, and sees to it when that fails. An error comes back only when it is to be noted.
     fn paint(&mut self) -> Result<()> {
+        let Err(error) = self.draw() else {
+            self.losses.drawn();
+            return Ok(());
+        };
+        // A lost device, as a rule: the next drawing makes a new target.
+        (self.target, self.slide) = (None, None);
+        match self.losses.lost() {
+            AfterLoss::Again => {
+                // SAFETY: a window of this thread.
+                _ = unsafe { InvalidateRect(Some(self.window), None, false) };
+                Ok(())
+            }
+            AfterLoss::Report => Err(error),
+            AfterLoss::Quiet => Ok(()),
+        }
+    }
+
+    fn draw(&mut self) -> Result<()> {
         let mut area = RECT::default();
         // SAFETY: `area` outlives the call.
         unsafe { GetClientRect(self.window, &mut area) }?;
@@ -653,17 +669,8 @@ impl App {
                 let to = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
                 target.DrawBitmap(picture, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
-            // A lost device: the next drawing makes a new target.
-            if let Err(error) = target.EndDraw(None, None) {
-                self.losses += 1;
-                if self.losses > MOST_LOSSES {
-                    return Err(error);
-                }
-                (self.target, self.slide) = (None, None);
-                _ = InvalidateRect(Some(self.window), None, false);
-                return Ok(());
-            }
-            self.losses = 0;
+            // Also after a failure, and its error counts first.
+            target.EndDraw(None, None)?;
             drawn
         }
     }
@@ -890,7 +897,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         // SAFETY: no pointers.
         d2d: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?,
         target: None,
-        losses: 0,
+        losses: Losses::default(),
         slide: None,
         theme: LIGHT,
         scale: 1.0,
