@@ -104,12 +104,24 @@
       {"at": 170, "answer": "hosts", "to": "b", "items": [], "chosen": "x", "ready": false},
       {"at": 180, "answer": "files", "to": "b", "items": ["y"], "chosen": "y", "ready": true}
     ]},
-    {"name": "an entry of an earlier text that the user chooses is ready", "steps": [
+    {"name": "an entry of an earlier text is not ready even when the user chooses it", "steps": [
       {"at": 0, "type": "a"},
       {"at": 60, "asks": ["files a", "hosts a"]},
       {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"]},
       {"at": 100, "type": "b", "ready": false},
-      {"at": 110, "choose": "y", "chosen": "y", "ready": true}
+      {"at": 110, "choose": "y", "chosen": "y", "ready": false},
+      {"at": 160, "asks": ["files b"]},
+      {"at": 170, "answer": "files", "to": "b", "items": ["y"], "lines": ["y"], "chosen": "y", "ready": true}
+    ]},
+    {"name": "a chosen entry of an earlier text goes when the tool does not answer", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"]},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "b"},
+      {"at": 110, "choose": "y", "chosen": "y", "ready": false},
+      {"at": 160, "asks": ["files b", "hosts b"]},
+      {"at": 1160, "late": ["files", "hosts"], "lines": ["find:FastFiles"], "chosen": "find:FastFiles", "ready": true}
     ]},
     {"name": "what the user chose is not taken away by a later answer", "finders": ["FastFiles"], "steps": [
       {"at": 0, "type": "a"},

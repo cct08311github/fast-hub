@@ -25,6 +25,8 @@ use zeroize::Zeroizing;
 
 /// The most lines a search shows, without the headings.
 const MOST_LINES: usize = 12;
+/// How long what could act on another entry than the one seen is held off, after the list changed by itself.
+const SETTLING: Millis = 400;
 /// How long a message stays.
 const NOTICE: Millis = 6000;
 /// How long nothing is recorded after a lock at which Windows did not give the number of the clipboard.
@@ -301,6 +303,15 @@ impl SessionWatch {
     }
 }
 
+/// Until when something is held off because the list changed by itself.
+#[derive(Default)]
+struct Settling {
+    /// The keys for the chosen entry: it has gone, and another one is chosen now.
+    choice: Millis,
+    /// Numbers and presses of the mouse: rows that were there hold something else now.
+    rows: Millis,
+}
+
 struct Notice {
     words: String,
     until: Millis,
@@ -323,6 +334,7 @@ pub struct Hub {
     pub rows: Rows,
     pub list: List,
     notice: Option<Notice>,
+    settling: Settling,
     /// Errands that have not ended yet.
     running: usize,
     /// While everything is being locked: how many tools have not told yet, and how the others ended.
@@ -365,6 +377,7 @@ impl Hub {
             rows: Rows::default(),
             list: List::new(""),
             notice: None,
+            settling: Settling::default(),
             running: 0,
             locking: None,
             locked_all: Boundary::default(),
@@ -436,12 +449,14 @@ impl Hub {
     }
 
     /// The tools that are there. The choice of tools to go on searching with follows from it.
-    pub fn set_installed(&mut self, installed: Vec<Program>) {
+    pub fn set_installed(&mut self, installed: Vec<Program>, now: Millis) {
         if self.installed != installed {
             let finders = [Program::FastFiles, Program::FastPdf];
-            self.search.set_finders(finders.into_iter().filter(|tool| installed.contains(tool)).collect());
-            self.installed = installed;
-            self.refresh();
+            self.unasked(now, |hub| {
+                hub.search.set_finders(finders.into_iter().filter(|tool| installed.contains(tool)).collect());
+                hub.installed = installed;
+                hub.refresh();
+            });
         }
     }
 
@@ -584,6 +599,7 @@ impl Hub {
         let was_recording = self.recording.take().is_some();
         self.mode = mode;
         self.is_adding = false;
+        self.settling = Settling::default();
         self.text.clear();
         self.search.close();
         self.history.expire(now);
@@ -617,6 +633,7 @@ impl Hub {
             return;
         }
         self.text = text.into();
+        self.settling = Settling::default();
         match self.mode {
             Mode::Search => self.search.set_text(text, now),
             Mode::Clipboard => self.list.reset(),
@@ -629,30 +646,56 @@ impl Hub {
     }
 
     pub fn press(&mut self, press: Press, now: Millis) -> Vec<Act> {
-        self.now = now;
-        // The entry this key is about, when it is about one: with a number that one, otherwise the chosen one.
-        let meant = |hub: &Self| {
-            let at = match press {
-                _ if hub.recording.is_some() || hub.is_adding => return None,
-                Press::Digit(number) => hub.numbered(number),
-                Press::Enter | Press::ShiftEnter | Press::CtrlEnter => hub.list.selected(),
-                Press::Delete | Press::Pin | Press::Note => hub.list.selected(),
-                Press::Move(_) | Press::Escape | Press::F1 | Press::F2 | Press::F3 => return None,
-            };
-            Some(at.and_then(|at| hub.rows.0.get(at)).map(|(_, entry, _)| entry.clone()))
-        };
-        let before = meant(self);
-        // What is too old goes first, also when the timer has not yet come.
-        if !self.history.expire(now) {
-            return self.pressed(press, now);
-        }
-        self.refresh();
-        let mut acts = vec![Act::Forget];
-        // When the entry that was meant went, the one that moved up must not be taken for it.
-        if meant(self) == before {
+        let mut acts: Vec<Act> = self.expire_first(now).then_some(Act::Forget).into_iter().collect();
+        if !self.is_held_off(press) {
             acts.extend(self.pressed(press, now));
         }
         acts
+    }
+
+    /// What is too old goes before a key or the mouse counts, also when the timer has not yet come.
+    fn expire_first(&mut self, now: Millis) -> bool {
+        self.unasked(now, |hub| {
+            let is_gone = hub.history.expire(now);
+            if is_gone {
+                hub.refresh();
+            }
+            is_gone
+        })
+    }
+
+    /// Makes a change that the user did not ask for, and notes whether a key or a click that is already under way
+    /// could now be taken for another entry than the one that was seen.
+    fn unasked<T>(&mut self, now: Millis, change: impl FnOnce(&mut Self) -> T) -> T {
+        self.now = now;
+        let before: Vec<Entry> = self.rows.entries().cloned().collect();
+        // Only a copy can go by itself. What a new answer marks in a search is meant to be opened by Enter.
+        let chosen = match self.chosen() {
+            Some(Entry::Copy(id)) => Some(*id),
+            _ => None,
+        };
+        let result = change(self);
+        if chosen.is_some_and(|id| self.history.get(id).is_none()) {
+            self.settling.choice = now + SETTLING;
+        }
+        // Rows added at the end move nothing.
+        if !before.iter().eq(self.rows.entries().take(before.len())) {
+            self.settling.rows = now + SETTLING;
+        }
+        result
+    }
+
+    fn is_held_off(&self, press: Press) -> bool {
+        if self.recording.is_some() || self.is_adding {
+            return false;
+        }
+        match press {
+            Press::Enter | Press::ShiftEnter | Press::CtrlEnter | Press::Delete | Press::Pin | Press::Note => {
+                self.now < self.settling.choice
+            }
+            Press::Digit(_) => self.now < self.settling.rows,
+            Press::Move(_) | Press::Escape | Press::F1 | Press::F2 | Press::F3 => false,
+        }
     }
 
     /// The row with this number, from 1. Headings have none.
@@ -675,6 +718,8 @@ impl Hub {
         }
         match press {
             Press::Move(key) => {
+                // The user looks for the entry anew.
+                self.settling.choice = 0;
                 let action = self.list.event(&Event::Key(key), &self.rows);
                 self.follow(action)
             }
@@ -699,14 +744,11 @@ impl Hub {
 
     /// The mouse, in the coordinates of the window.
     pub fn mouse(&mut self, event: Event, now: Millis) -> Vec<Act> {
-        self.now = now;
-        if !self.history.expire(now) {
-            return self.moused(event);
-        }
-        self.refresh();
-        let mut acts = vec![Act::Forget];
+        let mut acts: Vec<Act> = self.expire_first(now).then_some(Act::Forget).into_iter().collect();
         // The rows may have moved under the pointer.
-        if !matches!(event, Event::Down(..) | Event::DoubleClick(..)) {
+        let is_press = matches!(event, Event::Down(..) | Event::DoubleClick(..));
+        let is_held_off = is_press && self.recording.is_none() && !self.is_adding && now < self.settling.rows;
+        if !is_held_off {
             acts.extend(self.moused(event));
         }
         acts
@@ -805,7 +847,7 @@ impl Hub {
         self.text.clear();
         self.refresh();
         let clean = [Act::SetText(String::new()), Act::Forget];
-        // Also those that were not found: one may be open all the same.
+        // Also those that were not found: nothing can be sent to one, but whether it runs is still looked for.
         let tools = [Program::FastNotes, Program::FastVault].into_iter();
         let lock = |tool| Errand { tool, action: Action::Lock {}, is_starting: false, page: self.page };
         let errands: Vec<_> = tools.map(|tool| Act::Run(lock(tool))).collect();
@@ -905,21 +947,26 @@ impl Hub {
     // The search.
 
     pub fn answered(&mut self, source: Source, number: u64, reply: Reply, now: Millis) {
-        self.now = now;
-        self.search.answer(source, number, reply);
-        self.refresh();
+        self.unasked(now, |hub| {
+            hub.search.answer(source, number, reply);
+            hub.refresh();
+        });
     }
 
     /// Everything that is due. To be called at `next_time`.
     pub fn tick(&mut self, now: Millis) -> Vec<Act> {
-        self.now = now;
         self.notice.take_if(|notice| now >= notice.until);
-        let is_gone = self.history.expire(now);
+        let is_gone = self.unasked(now, |hub| {
+            let is_gone = hub.history.expire(now);
+            if hub.is_open {
+                hub.search.drop_late(now);
+                hub.refresh();
+            }
+            is_gone
+        });
         if !self.is_open {
             return Vec::new();
         }
-        self.search.drop_late(now);
-        self.refresh();
         let forget = is_gone.then_some(Act::Forget);
         forget.into_iter().chain(self.search.asks(now).into_iter().map(Act::Ask)).collect()
     }
@@ -949,8 +996,10 @@ impl Hub {
         if !self.settings.records || is_locked_away {
             return Vec::new();
         }
-        self.was_too_large = self.history.add(content, program, now) == Err(Skipped::TooLarge);
-        self.refresh_clipboard();
+        self.unasked(now, |hub| {
+            hub.was_too_large = hub.history.add(content, program, now) == Err(Skipped::TooLarge);
+            hub.refresh_clipboard();
+        });
         self.forget_dropped()
     }
 

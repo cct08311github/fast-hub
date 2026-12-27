@@ -24,7 +24,7 @@ const F9: Hotkey = Hotkey { ctrl: true, alt: false, shift: true, key: 0x78 };
 
 fn hub() -> Hub {
     let mut hub = Hub::new(Settings::default(), Some(Pins::default()), TODAY, |time| time);
-    hub.set_installed(TOOLS.to_vec());
+    hub.set_installed(TOOLS.to_vec(), 0);
     hub
 }
 
@@ -406,7 +406,7 @@ fn what_is_left_of_an_earlier_text_is_not_opened_by_enter() {
     hub.typed("reports", 1600);
     assert_eq!(hub.press(Press::Enter, 1600), []);
     // Finding the tools anew asks again, and an answer to a question from before is not taken.
-    hub.set_installed(vec![Program::FastFiles]);
+    hub.set_installed(vec![Program::FastFiles], 1600);
     hub.answered(Source::Files, asks[0].number, Reply::Items(vec![item("c", "old")]), 1700);
     assert!(!hub.rows.entries().any(|entry| format!("{entry:?}").contains("old")));
 
@@ -415,8 +415,18 @@ fn what_is_left_of_an_earlier_text_is_not_opened_by_enter() {
     answer(&mut hub, &asks, vec![item("a", "report.xlsx"), item("b", "report.pdf")], Vec::new());
     hub.typed("reports", 1600);
     hub.press(Press::Move(Key::Down), 1600);
-    let opened = errand(&hub.press(Press::Enter, 1600));
-    assert!(matches!(&opened.action, Action::OpenItem(item) if item.id == "b"));
+    // Not even when the user chose it: its number belongs to the answer to the earlier text.
+    assert_eq!(hub.press(Press::Enter, 1600), []);
+    assert_eq!(hub.press(Press::Digit(2), 1600), []);
+    // Once the tool does not answer in time, its old entries go, so Enter is not held back for good.
+    let at = hub.next_time(1600).unwrap();
+    let asks: Vec<_> =
+        hub.tick(at).into_iter().filter_map(|act| if let Act::Ask(ask) = act { Some(ask) } else { None }).collect();
+    assert_eq!(asks.len(), 2);
+    hub.tick(at + 1000);
+    assert!(
+        matches!(&hub.press(Press::Enter, at + 1400)[..], [Act::Run(errand)] if matches!(errand.action, Action::Find(_)))
+    );
 }
 
 #[test]
@@ -700,4 +710,154 @@ fn names_of_copied_files_cannot_turn_around_in_the_pane() {
     let mut painter = Painter::new(LIGHT, 1.0, &Plain);
     view.paint(&mut hub, &mut painter);
     assert!(!format!("{:?}", painter.finish()).contains("\\u{202e}"));
+}
+
+/// The second line of the clipboard list, in the coordinates of the window.
+fn second_line(hub: &mut Hub) -> (f32, f32) {
+    View::new((1200.0, 800.0)).place(hub);
+    let list = hub.list.rect();
+    (list.x + 20.0, list.y + 2.5 * hub.list.row_height())
+}
+
+const ON_THE_CHOSEN: [Press; 6] =
+    [Press::Enter, Press::ShiftEnter, Press::CtrlEnter, Press::Delete, Press::Pin, Press::Note];
+
+#[test]
+fn keys_wait_a_moment_when_the_timer_took_the_chosen_entry() {
+    let end = 100 + 30_000;
+    let mut hub = secret_over_older();
+    assert_eq!(hub.tick(end), [Act::Forget]);
+    for press in ON_THE_CHOSEN {
+        assert_eq!(hub.press(press, end), [], "{press:?}");
+        assert_eq!(hub.press(press, end + 399), [], "{press:?}");
+    }
+    assert!(hub.pins().unwrap().texts().is_empty());
+    assert!(matches!(hub.preview(), Preview::Text("older")));
+    assert_eq!(hub.press(Press::Enter, end + 400), [Act::Paste { content: text("older"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Pin, end + 400), [Act::SavePins]);
+    assert_eq!(hub.press(Press::Delete, end + 400), [Act::Forget]);
+}
+
+#[test]
+fn enter_goes_on_when_another_entry_than_the_chosen_one_went() {
+    let end = 100 + 30_000;
+    let mut hub = hub();
+    hub.copied(text("aB3$xK9!qLm2"), None, 1, 100);
+    hub.copied(text("newer"), None, 2, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    hub.tick(end);
+    assert_eq!(hub.press(Press::Enter, end), [Act::Paste { content: text("newer"), is_secret: false }]);
+    // A row is gone all the same.
+    assert_eq!(hub.press(Press::Digit(1), end + 399), []);
+    assert_eq!(hub.press(Press::Digit(1), end + 400).len(), 1);
+}
+
+#[test]
+fn numbers_and_clicks_wait_a_moment_after_a_new_copy() {
+    let mut hub = hub();
+    hub.open(Mode::Clipboard, 50, TODAY);
+    hub.copied(text("first"), None, 1, 100);
+    let first = Act::Paste { content: text("first"), is_secret: false };
+    assert_eq!(hub.press(Press::Digit(1), 100), [first], "nothing was there that could move");
+    hub.copied(text("second"), None, 2, 200);
+    // The choice stays on its entry, which is now in the second line.
+    hub.copied(text("third"), None, 3, 1000);
+    assert!(matches!(hub.preview(), Preview::Text("first")));
+    assert_eq!(hub.press(Press::Digit(2), 1399), []);
+    let (x, y) = second_line(&mut hub);
+    for event in [Event::Down(x, y), Event::Up(x, y), Event::DoubleClick(x, y), Event::Up(x, y)] {
+        assert_eq!(hub.mouse(event, 1399), []);
+    }
+    assert!(matches!(hub.preview(), Preview::Text("first")));
+    assert_eq!(hub.press(Press::Enter, 1001), [Act::Paste { content: text("first"), is_secret: false }]);
+    hub.mouse(Event::Down(x, y), 1400);
+    hub.mouse(Event::Up(x, y), 1400);
+    assert!(matches!(hub.preview(), Preview::Text("second")));
+    assert_eq!(hub.press(Press::Digit(2), 1400), [Act::Paste { content: text("second"), is_secret: false }]);
+}
+
+#[test]
+fn keys_wait_a_moment_when_the_chosen_entry_was_one_too_many() {
+    let mut hub = hub();
+    for n in 0..200 {
+        hub.copied(text(&format!("entry {n}")), None, 1, 100);
+    }
+    hub.open(Mode::Clipboard, 200, TODAY);
+    hub.press(Press::Move(Key::End), 200);
+    assert!(matches!(hub.preview(), Preview::Text("entry 0")));
+    hub.copied(text("one more"), None, 2, 1000);
+    assert_eq!(hub.press(Press::Enter, 1399), []);
+    assert_eq!(hub.press(Press::Enter, 1400).len(), 1);
+}
+
+#[test]
+fn what_the_user_does_ends_the_wait() {
+    let end = 100 + 30_000;
+    let removed = || {
+        let mut hub = secret_over_older();
+        hub.tick(end);
+        hub
+    };
+    let pasted = [Act::Paste { content: text("older"), is_secret: false }];
+
+    // Moving ends the wait for the chosen entry, not the one for the rows.
+    let mut hub = removed();
+    hub.press(Press::Move(Key::Down), end);
+    assert_eq!(hub.press(Press::Digit(1), end), []);
+    assert_eq!(hub.press(Press::Enter, end), pasted);
+
+    let mut hub = removed();
+    hub.typed("old", end);
+    assert_eq!(hub.press(Press::Enter, end), pasted);
+    assert_eq!(hub.press(Press::Digit(1), end), pasted);
+
+    for mode in [Mode::Clipboard, Mode::Search] {
+        let mut hub = removed();
+        hub.open(mode, end, TODAY);
+        if mode == Mode::Search {
+            hub.press(Press::F1, end);
+        }
+        assert_eq!(hub.press(Press::Digit(1), end), pasted, "{mode:?}");
+        assert_eq!(hub.press(Press::Enter, end), pasted, "{mode:?}");
+    }
+}
+
+#[test]
+fn numbers_wait_a_moment_after_an_answer_and_enter_does_not() {
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    // Only offers to search on are there, and what is found comes in above them.
+    answer(&mut hub, &asks, vec![item("a", "report.xlsx")], Vec::new());
+    assert_eq!(hub.press(Press::Digit(1), 1899), []);
+    let (x, y) = second_line(&mut hub);
+    assert_eq!(hub.mouse(Event::Down(x, y), 1899), []);
+    assert_eq!(hub.mouse(Event::Up(x, y), 1899), []);
+    assert_eq!(errand(&hub.press(Press::Enter, 1501)).tool, Program::FastFiles);
+
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    answer(&mut hub, &asks, vec![item("a", "report.xlsx")], Vec::new());
+    assert_eq!(errand(&hub.press(Press::Digit(1), 1900)).tool, Program::FastFiles);
+}
+
+#[test]
+fn rows_added_at_the_end_hold_nothing_off() {
+    let mut hub = open(Mode::Search);
+    let asks = ask(&mut hub, "report");
+    let files = asks.iter().find(|ask| ask.source == Source::Files).unwrap();
+    hub.answered(Source::Files, files.number, Reply::Items(vec![item("a", "report.xlsx")]), 1500);
+    let rows = hub.rows.entries().count();
+    let late = 1060 + 1000;
+    hub.tick(late);
+    assert_eq!(hub.rows.entries().count(), rows + 1, "that the hosts do not answer is said");
+    assert_eq!(errand(&hub.press(Press::Digit(1), late)).tool, Program::FastFiles);
+}
+
+#[test]
+fn numbers_wait_a_moment_when_the_tools_change() {
+    let mut hub = open(Mode::Search);
+    hub.typed("zzz", 0);
+    hub.set_installed(vec![Program::FastPdf, Program::FastNotes], 1000);
+    assert_eq!(hub.press(Press::Digit(1), 1399), []);
+    assert_eq!(errand(&hub.press(Press::Digit(1), 1400)).tool, Program::FastPdf);
 }

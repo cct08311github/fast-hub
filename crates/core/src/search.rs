@@ -259,10 +259,11 @@ impl Search {
             self.chosen.as_ref().is_some_and(|line| !matches!(line, Line::FindIn(_)) && !self.is_stale(line));
     }
 
-    /// Whether Enter may open the marked line. An entry left from an earlier text is not opened unless the user has
-    /// chosen it, because it is not what was typed for.
+    /// Whether Enter may open the marked line. An entry left from an earlier text is not opened, also when the user
+    /// has chosen it: its id is only good for the answer that gave it. It can be opened once the tool has answered
+    /// the present text, and is dropped when that takes too long.
     pub fn is_ready(&self) -> bool {
-        self.is_settled || !self.chosen.as_ref().is_some_and(|line| self.is_stale(line))
+        !self.chosen.as_ref().is_some_and(|line| self.is_stale(line))
     }
 
     /// Whether the tool of this entry has not yet answered the present text.

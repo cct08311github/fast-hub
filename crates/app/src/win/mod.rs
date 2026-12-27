@@ -590,7 +590,7 @@ impl App {
                 Letter::News(News::Ended(errand, outcome)) => acts.extend(self.hub.ended(&errand, outcome, now())),
                 Letter::News(News::Found(files)) => {
                     let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
-                    self.hub.set_installed(there.collect());
+                    self.hub.set_installed(there.collect(), now());
                 }
                 Letter::Clipboard(clipboard::Event::Copied { content, program, state }) => {
                     acts.extend(self.hub.copied(content, program, state, now()));

@@ -7,9 +7,11 @@ nothing is ever signed that was not seen. The format is described in crates/setu
 
 Files with symbols (.pdb) are left out. The programs and libraries of FastSetup and FastHub must pass check_exe.py,
 with their .pdb beside them in the folder; the other products are checked where they are built. Nothing that takes
-releases signed with a test key is signed. --test leaves out these checks, for releases that only tests use.
+releases signed with a test key is signed. --test leaves out these checks, for releases that only tests use; a release
+that is published must never be made with it.
 """
 import hashlib
+import io
 import json
 import pathlib
 import re
@@ -55,10 +57,9 @@ def pack(folder, path):
             archive.writestr(info, file.read_bytes())
 
 
-def describe(path):
-    data = path.read_bytes()
+def describe(data):
     files = []
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for info in archive.infolist():
             # In front of the packed bytes: 30 fixed ones, the name, and a part whose length stands at 28.
             at = info.header_offset
@@ -70,10 +71,10 @@ def describe(path):
     return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, files
 
 
-def unfit(product, folder, path):
+def unfit(product, folder, packed):
     """Why the packed files must not be released. Looks at the bytes in the archive, which are what is signed."""
     reasons = []
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(io.BytesIO(packed)) as archive:
         for info in archive.infolist():
             name, data = info.filename, archive.read(info)
             if b"FASTSETUP-TEST-KEY" in data:
@@ -111,17 +112,29 @@ def main():
     folder, to = pathlib.Path(folder), pathlib.Path(to)
     to.mkdir(parents=True, exist_ok=True)
     archive = to / f"{product}-{version}.zip"
-    pack(folder, archive)
-    about, files = describe(archive)
-    check(product, version, about, files)
-    if is_test:
-        print("TEST RELEASE: the programs were not checked", file=sys.stderr)
-    elif reasons := unfit(product, folder, archive):
-        archive.unlink()
-        sys.exit("not signed because of " + "; ".join(reasons))
-    text = json.dumps({"product": product, "version": version, "archive": about, "files": files}, separators=(",", ":")).encode()
-    signature = subprocess.run(arguments[split + 1:], input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
-    (to / f"{product}-{version}.fastsig").write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)
+    signed = to / f"{product}-{version}.fastsig"
+    # One from an earlier run would not fit the new archive.
+    signed.unlink(missing_ok=True)
+    try:
+        pack(folder, archive)
+        # Read once, so that what is described, checked and signed is the same bytes.
+        data = archive.read_bytes()
+        about, files = describe(data)
+        check(product, version, about, files)
+        if is_test:
+            print("TEST RELEASE: the programs were not checked", file=sys.stderr)
+        elif reasons := unfit(product, folder, data):
+            sys.exit("not signed because of " + "; ".join(reasons))
+        release = {"product": product, "version": version, "archive": about, "files": files}
+        text = json.dumps(release, separators=(",", ":")).encode()
+        command = arguments[split + 1:]
+        signature = subprocess.run(command, input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
+        signed.write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)
+    except BaseException:
+        # An archive without its signature is no release, and must not be taken for one.
+        archive.unlink(missing_ok=True)
+        signed.unlink(missing_ok=True)
+        raise
     print(f"{archive.name}  {about['sha256']}")
 
 
