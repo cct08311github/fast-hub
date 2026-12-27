@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中（Claude，2026-12-28 05:55（UTC+8）起），做 FastHub 免安裝版：隱藏「安裝與更新」、zip、指紋與更新說明。分支 claude/project-thread-5a1g41，從 claude/project-thread-v3ild6（草稿 PR 10，疊在 PR 9 上）接著做。
+**接力棒：** 可接手（Claude 於 2026-12-28 06:00（UTC+8）交棒）。最新的程式在 claude/project-thread-5a1g41（草稿 PR 11，疊在 PR 10、PR 9 上，包含它們的全部提交），還沒合併。**下一階段從 PR 11 的分支接著做，不是從工作分支。** 檢查結果看 PR 11。
 
 最後更新：2026-12-28，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
@@ -9,6 +9,7 @@
 - FastHub `crates/app`：搜尋、剪貼簿、截圖、設定、系統匣、錯誤日誌。畫面用 fast-ui。
 - FastSetup：驗章、版本規則、替換與中斷復原、更新自己、移除、錯誤日誌、視窗與命令列（PR 8）。FastHub 的設定頁列出更新並開啟 FastSetup（PR 8）。
 - 開始功能表捷徑：安裝版的 FastHub 啟動時建立，設定可以關閉；移除 FastHub 後由 FastSetup 的一般權限部分清掉捷徑與登入啟動值（PR 9）。
+- 免安裝版（PR 11）：沒有 FastSetup 時不顯示「安裝與更新」；`tools/make_portable.py` 做出 zip、指紋與下載頁文字；`tools/licences.py` 產生第三方授權檔。做法與剩下的風險見 `docs/design.md` 第 5b 節。`afa9bb2` 的 Linux 與 Windows 檢查全部通過，操作測試用的是從 zip 解出來的程式。
 - 錯誤日誌：兩個程式都用 fast-common 的 `fast-log`。FastSetup 只有一般權限的部分寫日誌，因為日誌資料夾使用者改得到；錯誤經 `?` 時自動記下，只顯示不往上傳的要呼叫 `note` 或 `note_error`。結束代碼的意思見 `docs/design.md`。
 - fast-common 全部固定用 `3778f46`（未合併；其中 `log/` 經 Fable 與 Gemini 審查）。
 - 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`141943a` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
@@ -17,7 +18,7 @@
 
 - Fable：`db49db8` 以前全部程式審過，含安全；`e3696d9..3fc99fd` 也審過。沒有高風險意見，中低風險都已修。
 - 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7..e3696d9` 的差異沒有送過。
-- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212`、`483cb6c`、`fb0e479`、`141943a` 各審過一次，由付費 Claude API 完成，都沒有高風險；最後三次也沒有中風險。查證屬實的意見都已修正，但 `141943a` 之後的修正還沒審，所以 PR 9 沒有收據、不能合併。
+- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212`、`483cb6c`、`fb0e479`、`141943a` 各審過一次，由付費 Claude API 完成，都沒有高風險；最後三次也沒有中風險。查證屬實的意見都已修正，但 `141943a` 之後的修正還沒審，所以 PR 9 沒有收據、不能合併。PR 10 與 PR 11 的內容完全沒審過。
 - 使用者決定（2026-12-28）：有未修的意見時不破例確認收據；儘量整合後一起審查。所以不再為 PR 9 單獨送審。
 - **待審**：發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
 - Claude 與 Codex 互看：還沒做。
@@ -28,13 +29,14 @@
 
 ## 下一步
 
-1. 從 PR 9 的分支接著做發佈前還會改程式的項目（下面第 3、4 項，以及 fast-common 換到最終提交），不要先送審。
+1. 從 PR 11 的分支接著做發佈前還會改程式的項目：fast-common 換到最終提交（之後重跑 `tools/licences.py`），再做第 3 項。不要先送審。
 2. 全部做完、Linux 與 Windows 檢查都過、提交凍結後，用 ai-review 一次審完整個版本（含安全）。收據綁定提交，審完後不要再推送；圖示檔 `crates/setup/fast-setup.ico` 的清單摘要會隨提交改變，在最後的版本請使用者確認一次。屬實的意見要修完重審，取得收據後才合併。
 3. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
-4. **第一個正式版只出免安裝版，FastSetup 擱置**（使用者 2026-12-28 決定）。免安裝版不需要金鑰，現在不要建立任何金鑰。FastSetup 的程式、測試與檢查都保留，不放進發佈檔。要做的事：
-   - FastHub 的免安裝版旁邊沒有 FastSetup 時，不要顯示「安裝與更新」的設定區塊與搜尋指令；現在按下去只會說找不到 FastSetup。
-   - 做出 FastHub 免安裝版的 zip 與下載頁的 SHA-256 指紋，說明寫明更新方式是關閉程式、解壓縮、覆蓋舊檔。
-   - 每版的 `.pdb` 要長期保存，發佈檔不含它。
+4. 發佈免安裝版（**要先得到使用者同意**，審查也要先通過）：
+   - 決定版本號並改 `Cargo.toml`（現在是 0.1.0）與 `tools/使用說明.txt` 裡的範例檔名。
+   - 從合併後那一次檢查下載 `FastHub-portable`（zip、指紋、下載頁文字）與 `FastHub`（程式與 `.pdb`）。重算 zip 的指紋，確認和下載頁文字一致，再上傳 zip。
+   - `.pdb` 要和那一版一起長期保存，不公開附在下載頁；檢查的成品 90 天後會刪除。放在哪裡還沒決定。
+   - FastSetup 擱置，不放進發佈檔，現在不要建立任何金鑰。
 5. 恢復 FastSetup 時才做：簽章工具 `tools/sign_on_mac.swift`（未審查，實際簽章還沒試過）與金鑰步驟見 [signing.md](signing.md)。兩把公鑰都要放進 FastSetup 的第一個正式版。**建立金鑰要再得到使用者同意，不可自行建立。**
 
 ## 已試過，不要重做
@@ -57,6 +59,7 @@
 
 ## 未解決與待確認
 
+- `tools/licences.py` 和 fast-edit 的同名工具大半相同，日後可以考慮移到 fast-common。
 - fast-common 的 Rust 部分鎖在未合併的提交 `3778f46`，合併後要換。
 - 遠端桌面全螢幕時，全域快速鍵是否有效，還沒驗證。
 - `docs/suite.md` 與 `docs/plans/` 從 2026-12-24 起是整套工具設計的唯一版本；先前 claude.ai 上的文件只當歷史紀錄。
