@@ -204,7 +204,8 @@ impl Release {
         let is_absent =
             |error: &io::Error| matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
         for entry in &self.list.files {
-            // A link is not what was installed, so it is not followed.
+            // A link is not what was installed, so it is not followed. Only whether the last part of the path is a link
+            // is seen: the folders above can be changed by administrators only, and the result only serves to show.
             match fs::symlink_metadata(entry.place(folder)) {
                 Ok(about) if about.is_file() && about.len() == entry.size => {}
                 Err(error) if !is_absent(&error) => return Err(error),

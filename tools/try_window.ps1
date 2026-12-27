@@ -368,6 +368,15 @@ function Assert([bool] $holds, [string] $what) {
     if (-not $holds) { throw "expected: $what" }
 }
 
+# Puts back the remembered folder of the user.
+function Restore-Folder {
+    try {
+        if ($null -eq $folderBefore) { Remove-Item -LiteralPath $setting -ErrorAction SilentlyContinue }
+        else { [System.IO.File]::WriteAllBytes($setting, $folderBefore) }
+    }
+    catch { Write-Host "the remembered folder cannot be put back: $_"; $script:code = 1 }
+}
+
 function Set-Theme($light) {
     Set-ItemProperty -LiteralPath $themes -Name AppsUseLightTheme -Value $light -Type DWord
 }
@@ -515,11 +524,7 @@ finally {
         else { Set-Theme $lightBefore }
     }
     catch { Write-Host "the theme cannot be put back: $_"; $code = 1 }
-    try {
-        if ($null -eq $folderBefore) { Remove-Item -LiteralPath $setting -ErrorAction SilentlyContinue }
-        else { [System.IO.File]::WriteAllBytes($setting, $folderBefore) }
-    }
-    catch { Write-Host "the remembered folder cannot be put back: $_"; $code = 1 }
+    Restore-Folder
     # Only now, so that nothing that hangs here keeps what the user had set from coming back.
     if ($hasFailed) {
         try { Show-Windows }
@@ -545,5 +550,7 @@ finally {
         }
         catch { Write-Host "what was installed cannot be removed: $_"; $code = 1 }
     }
+    # Once more: a FastSetup that still ran may have written it after the first time.
+    Restore-Folder
 }
 exit $code

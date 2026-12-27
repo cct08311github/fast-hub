@@ -406,10 +406,10 @@ def end_processes_of(path):
 
 
 def clean_up_after_window():
-    """For when the script of the window was ended from outside, so that it could not do this itself. Trouble here is
-    only printed: the timeout stays the error that is seen."""
+    """For when the script of the window did not end well: it was ended from outside, or failed, so that it may not have
+    done this itself. Trouble here is only printed: the error of the script stays the one that is seen."""
     for step in (lambda: end_processes_of(setup), lambda: end_processes_of(PDF / "FastPdf.exe"),
-                 lambda: subprocess.run([setup, "remove", "FastPdf"], check=True, timeout=60)):
+                 lambda: PDF.exists() and subprocess.run([setup, "remove", "FastPdf"], check=True, timeout=60)):
         try:
             step()
         except (OSError, subprocess.SubprocessError) as error:
@@ -456,7 +456,7 @@ def put_back_setting(before):
 
 light_before = light_theme()
 setting_before = setting.read_bytes() if setting.exists() else None
-# So that what is removed after a timeout can only be what the window test installed.
+# So that what is removed after a failure can only be what the window test installed.
 assert not PDF.exists()
 try:
     setting.write_bytes(str(releases).encode())
@@ -467,9 +467,9 @@ try:
         subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
                         "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
                        check=True, timeout=330)
-    except subprocess.TimeoutExpired:
-        # Only the script was ended. What runs from the file under test, or from what was installed here, was started
-        # by this run.
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        # The script was ended, or ended with an error. What runs from the file under test, or from what was installed
+        # here, was started by this run.
         clean_up_after_window()
         raise
 finally:

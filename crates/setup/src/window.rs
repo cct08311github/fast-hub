@@ -362,6 +362,16 @@ fn is_with_the_raised_part() -> bool {
     shown(|shown| shown.stage) == Some(Stage::Raised) || with(is_handing_over) == Some(true)
 }
 
+/// Whether to agree when Windows asks if the user may sign out. Copying is cancelled first, as by the button: another
+/// program may hold the sign-out up, and the copying must not finish meanwhile and go on to be raised. The one swap of
+/// `stop` decides which of the two came first.
+fn agrees_to_end_the_session() -> bool {
+    if with(|app| app.panel.stage()) == Some(Stage::Copying) {
+        press(Button::Cancel);
+    }
+    !is_with_the_raised_part()
+}
+
 /// Stops the copying and waits a while for the worker to delete what it handed over.
 fn wait_for_the_end(app: &mut App) {
     let until = Instant::now() + STOPPING;
@@ -1305,7 +1315,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(0);
         }
         // The raised part is not to be cut off: Windows asks the user, and shows the reason that was given.
-        WM_QUERYENDSESSION if is_with_the_raised_part() => return LRESULT(0),
+        WM_QUERYENDSESSION if !agrees_to_end_the_session() => return LRESULT(0),
         // Windows ends the program right after this.
         WM_ENDSESSION if wparam.0 != 0 => {
             if with(|app| app.panel.stage()) == Some(Stage::Copying) && with(stop_copying) == Some(true) {

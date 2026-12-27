@@ -1059,27 +1059,37 @@ fn nothing_is_changed_while_the_start_menu_is_looked_at() {
 fn a_change_of_the_start_menu_is_saved_once() {
     let mut hub = start_menu(true);
     assert_eq!(row_of(&hub, &START_MENU).trailing, "開");
-    assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(false)]);
+    // The wish is saved first, and only then is the entry changed.
+    assert_eq!(hub.press(Press::Enter, 1), [Act::Save, Act::StartMenu(false)]);
+    assert!(!hub.settings().start_menu);
     assert_eq!(row_of(&hub, &START_MENU).trailing, "處理中");
     assert_eq!(hub.press(Press::Enter, 2), [], "an impatient second Enter does nothing");
-    assert_eq!(hub.start_menu_is(Some(false), Some(false), 3), [Act::Save]);
+    assert_eq!(hub.start_menu_is(Some(false), Some(false), 3), []);
     assert!(!hub.settings().start_menu);
     assert_eq!(row_of(&hub, &START_MENU).trailing, "關");
 
-    assert_eq!(hub.press(Press::Enter, 4), [Act::StartMenu(true)]);
-    assert_eq!(hub.start_menu_is(Some(true), Some(true), 5), [Act::Save]);
+    assert_eq!(hub.press(Press::Enter, 4), [Act::Save, Act::StartMenu(true)]);
+    assert_eq!(hub.start_menu_is(Some(true), Some(true), 5), []);
     assert!(hub.settings().start_menu);
-    // As it is wished already, such as after making the entry that had gone.
-    assert_eq!(hub.press(Press::Enter, 6), [Act::StartMenu(false)]);
-    assert_eq!(hub.start_menu_is(Some(true), Some(true), 7), []);
+}
+
+#[test]
+fn nothing_is_saved_for_a_wish_that_the_settings_hold_already() {
+    // The entry is gone though it is wished.
+    let mut hub = start_menu(false);
+    assert!(hub.settings().start_menu);
+    assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(true)]);
+    assert_eq!(hub.start_menu_is(Some(true), Some(true), 2), []);
+    assert!(hub.settings().start_menu);
 }
 
 #[test]
 fn a_start_menu_that_cannot_be_changed_is_told() {
     for is_there in [None, Some(true)] {
         let mut hub = start_menu(true);
-        assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(false)]);
-        assert_eq!(hub.start_menu_is(Some(false), is_there, 2), []);
+        assert_eq!(hub.press(Press::Enter, 1), [Act::Save, Act::StartMenu(false)]);
+        // The setting from before is put back and saved.
+        assert_eq!(hub.start_menu_is(Some(false), is_there, 2), [Act::Save]);
         assert_eq!(hub.notice(), Some("Windows 不允許變更這項設定"));
         assert!(hub.settings().start_menu);
         // When it cannot be told, it shows what it showed before the wish.
@@ -1090,6 +1100,18 @@ fn a_start_menu_that_cannot_be_changed_is_told() {
     hub.closed();
     let words = "Windows 不允許變更這項設定".into();
     assert_eq!(hub.start_menu_is(Some(true), None, 2), [Act::Tell(words)]);
+}
+
+#[test]
+fn a_wish_to_show_in_the_start_menu_that_fails_is_taken_back() {
+    let mut hub = start_menu(true);
+    assert_eq!(hub.press(Press::Enter, 1), [Act::Save, Act::StartMenu(false)]);
+    assert_eq!(hub.start_menu_is(Some(false), Some(false), 2), []);
+    assert_eq!(hub.press(Press::Enter, 3), [Act::Save, Act::StartMenu(true)]);
+    hub.closed();
+    let words = "Windows 不允許變更這項設定".into();
+    assert_eq!(hub.start_menu_is(Some(true), Some(false), 4), [Act::Save, Act::Tell(words)]);
+    assert!(!hub.settings().start_menu);
 }
 
 #[test]
@@ -1117,7 +1139,7 @@ fn a_start_menu_that_could_not_be_looked_at_can_be_tried_again() {
     hub.open(Mode::Settings, 0, TODAY);
     go_to(&mut hub, |entry| *entry == START_MENU);
     assert_eq!(row_of(&hub, &START_MENU).trailing, "無法確認");
-    assert_eq!(row_of(&hub, &START_MENU).detail, "按下再試一次");
+    assert_eq!(row_of(&hub, &START_MENU).detail, "按下會加入開始功能表");
 
     assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(true)]);
     assert_eq!(row_of(&hub, &START_MENU).trailing, "處理中");

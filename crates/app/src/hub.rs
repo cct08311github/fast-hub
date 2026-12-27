@@ -354,6 +354,8 @@ pub struct Hub {
     opening_setup: Option<u64>,
     is_autostart: bool,
     start_menu: StartMenu,
+    /// What the settings held before the wish for the start menu that is under way.
+    start_menu_before: bool,
     /// Keys that another program already has.
     refused: Vec<Slot>,
     pub rows: Rows,
@@ -401,6 +403,7 @@ impl Hub {
             opening_setup: None,
             is_autostart: false,
             start_menu: StartMenu::Busy(None),
+            start_menu_before: false,
             refused: Vec::new(),
             rows: Rows::default(),
             list: List::new(""),
@@ -1218,7 +1221,15 @@ impl Hub {
                 };
                 self.start_menu = StartMenu::Busy(before);
                 self.refresh();
-                vec![Act::StartMenu(before != Some(true))]
+                let is_on = before != Some(true);
+                // Saved before the entry is changed: should this program end in between, the next start does not go
+                // against the wish.
+                self.start_menu_before = std::mem::replace(&mut self.settings.start_menu, is_on);
+                let mut acts = vec![Act::StartMenu(is_on)];
+                if self.start_menu_before != is_on {
+                    acts.insert(0, Act::Save);
+                }
+                acts
             }
             Setting::AddNever => {
                 self.is_adding = true;
@@ -1269,14 +1280,16 @@ impl Hub {
         let (StartMenu::Busy(before) | StartMenu::Known(before)) = self.start_menu;
         self.start_menu = StartMenu::Known(is_there.or(asked.and(before)));
         self.refresh();
-        match asked {
-            Some(is_on) if is_there != Some(is_on) => self.say("Windows 不允許變更這項設定"),
-            Some(is_on) if self.settings.start_menu != is_on => {
-                self.settings.start_menu = is_on;
-                vec![Act::Save]
-            }
-            _ => Vec::new(),
+        if asked.is_none_or(|is_on| is_there == Some(is_on)) {
+            return Vec::new();
         }
+        let mut acts = self.say("Windows 不允許變更這項設定");
+        // The wish was saved when it was made, so what was there before is saved again.
+        if self.settings.start_menu != self.start_menu_before {
+            self.settings.start_menu = self.start_menu_before;
+            acts.insert(0, Act::Save);
+        }
+        acts
     }
 
     pub fn set_records(&mut self, is_on: bool) -> Vec<Act> {
@@ -1561,7 +1574,7 @@ impl Hub {
         let row = match self.start_menu {
             StartMenu::Busy(_) => row.trailing("處理中"),
             StartMenu::Known(Some(is_on)) => row.trailing(on_or_off(is_on)),
-            StartMenu::Known(None) => row.trailing("無法確認").detail("按下再試一次"),
+            StartMenu::Known(None) => row.trailing("無法確認").detail("按下會加入開始功能表"),
         };
         add(&mut rows, Setting::StartMenu, row);
         rows.heading("工具的位置");

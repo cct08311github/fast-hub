@@ -1,8 +1,8 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中，Claude，2026-12-27 23:50（UTC+8）。工作分支：claude/project-thread-u2b89o；FastSetup 的視窗、開始功能表捷徑與審查修正在 claude/project-thread-fnuqzu（草稿 PR 9，包含 PR 8 的全部提交，目標是工作分支）。審查與合併的結果看 PR 9。
+**接力棒：** 可接手（Claude 於 2026-12-28 05:00（UTC+8）交棒）。最新的程式在 claude/project-thread-fnuqzu（草稿 PR 9，包含 PR 8 的全部提交，目標是工作分支 claude/project-thread-u2b89o），還沒合併。**下一階段從 PR 9 的分支接著做，不是從工作分支。** 檢查結果看 PR 9。
 
-最後更新：2026-12-27，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
+最後更新：2026-12-28，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
 ## 已完成
 
@@ -11,13 +11,14 @@
 - 開始功能表捷徑：安裝版的 FastHub 啟動時建立，設定可以關閉；移除 FastHub 後由 FastSetup 的一般權限部分清掉捷徑與登入啟動值（PR 9）。
 - 錯誤日誌：兩個程式都用 fast-common 的 `fast-log`。FastSetup 只有一般權限的部分寫日誌，因為日誌資料夾使用者改得到；錯誤經 `?` 時自動記下，只顯示不往上傳的要呼叫 `note` 或 `note_error`。結束代碼的意思見 `docs/design.md`。
 - fast-common 全部固定用 `3778f46`（未合併；其中 `log/` 經 Fable 與 Gemini 審查）。
-- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`fb0e479` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
+- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`141943a` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
 
 ## 審查狀態
 
 - Fable：`db49db8` 以前全部程式審過，含安全；`e3696d9..3fc99fd` 也審過。沒有高風險意見，中低風險都已修。
 - 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7..e3696d9` 的差異沒有送過。
-- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212`、`483cb6c`、`fb0e479` 各審過一次，都沒有高風險；屬實的意見都已修正。最後的修正要重審，拿到 PR 9 的審查收據才能合併，結果寫在 PR 9。
+- ai-review：`e3696d9..` 到 `eeb74b1`、`d9c08ad`、`60ff212`、`483cb6c`、`fb0e479`、`141943a` 各審過一次，由付費 Claude API 完成，都沒有高風險；最後三次也沒有中風險。查證屬實的意見都已修正，但 `141943a` 之後的修正還沒審，所以 PR 9 沒有收據、不能合併。
+- 使用者決定（2026-12-28）：有未修的意見時不破例確認收據；儘量整合後一起審查。所以不再為 PR 9 單獨送審。
 - **待審**：發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
 - Claude 與 Codex 互看：還沒做。
 
@@ -27,8 +28,8 @@
 
 ## 下一步
 
-1. PR 9 取得 ai-review 收據後合併進工作分支（PR 8 會一起完成）。收據綁定提交，審完後不要再推送。
-2. 發佈前的 ai-review 完整審查。相同內容不重送。
+1. 從 PR 9 的分支接著做發佈前還會改程式的項目（下面第 3、4 項，以及 fast-common 換到最終提交），不要先送審。
+2. 全部做完、Linux 與 Windows 檢查都過、提交凍結後，用 ai-review 一次審完整個版本（含安全）。收據綁定提交，審完後不要再推送；圖示檔 `crates/setup/fast-setup.ico` 的清單摘要會隨提交改變，在最後的版本請使用者確認一次。屬實的意見要修完重審，取得收據後才合併。
 3. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
 4. 第一個正式版前：每版的 `.pdb` 要長期保存，發佈檔不含它；確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
 
