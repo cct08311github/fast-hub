@@ -76,6 +76,17 @@ impl Place {
         self.root.join(product.name())
     }
 
+    /// Whether `file` of a program is really gone. False also when that cannot be told: only "not found" counts.
+    ///
+    /// While a program is replaced, its folder is away for a moment and the version before lies in `_old`, so both
+    /// places are looked at. The first is looked at again at the end, because a replacement that ended between the two
+    /// looks has moved the new version in and the old one out, which only that sees.
+    pub fn is_gone(&self, product: Product, file: &str) -> bool {
+        let is_missing = |path: &Path| matches!(exists(path), Ok(false));
+        let program = self.program(product).join(file);
+        is_missing(&program) && is_missing(&self.old(product)) && is_missing(&program)
+    }
+
     /// Puts right what an interrupted run has left. To be called before anything else; when it fails, stop.
     pub fn recover(&self) -> Result<(), Refusal> {
         for product in Product::ALL {

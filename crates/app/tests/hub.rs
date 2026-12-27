@@ -1099,8 +1099,35 @@ fn the_look_at_the_start_menu_says_and_saves_nothing() {
         assert_eq!(hub.start_menu_is(None, is_there, 1), []);
         assert_eq!(hub.notice(), None);
         assert!(hub.settings().start_menu);
-        assert_eq!(row_of(&hub, &START_MENU).trailing, if is_there == Some(true) { "開" } else { "關" });
+        let words = match is_there {
+            Some(true) => "開",
+            Some(false) => "關",
+            None => "無法確認",
+        };
+        assert_eq!(row_of(&hub, &START_MENU).trailing, words);
         hub.closed();
         assert_eq!(hub.start_menu_is(None, is_there, 2), []);
     }
+}
+
+#[test]
+fn a_start_menu_that_could_not_be_looked_at_can_be_tried_again() {
+    let mut hub = hub();
+    assert_eq!(hub.start_menu_is(None, None, 0), []);
+    hub.open(Mode::Settings, 0, TODAY);
+    go_to(&mut hub, |entry| *entry == START_MENU);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "無法確認");
+    assert_eq!(row_of(&hub, &START_MENU).detail, "按下再試一次");
+
+    assert_eq!(hub.press(Press::Enter, 1), [Act::StartMenu(true)]);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "處理中");
+    assert_eq!(hub.press(Press::Enter, 2), []);
+    // Still not told: as before the wish.
+    assert_eq!(hub.start_menu_is(Some(true), None, 3), []);
+    assert_eq!(hub.notice(), Some("Windows 不允許變更這項設定"));
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "無法確認");
+
+    assert_eq!(hub.press(Press::Enter, 4), [Act::StartMenu(true)]);
+    assert_eq!(hub.start_menu_is(Some(true), Some(true), 5), []);
+    assert_eq!(row_of(&hub, &START_MENU).trailing, "開");
 }

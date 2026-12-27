@@ -250,8 +250,7 @@ pub fn remove(products: &[Product], owner: isize) -> Result<Ended> {
 
 /// Only when the program is really gone, whatever the report says.
 fn clear_after_hub(place: &Place) {
-    let program = place.program(Product::FastHub).join("FastHub.exe");
-    if fs::symlink_metadata(program).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+    if place.is_gone(Product::FastHub, "FastHub.exe") {
         tidy::after_removal(place);
     }
 }

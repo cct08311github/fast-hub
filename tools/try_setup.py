@@ -66,7 +66,7 @@ def updates(expected):
     assert done.returncode == 0 and text.endswith("\n") and text.count("\n") == 1 and json.loads(text) == expected, expected
 
 
-def unread(*arguments):
+def run_unread(*arguments):
     """Runs with nobody to read what it says: the reading end of the pipe is closed before the program starts."""
     read, write = os.pipe()
     os.close(read)
@@ -143,8 +143,8 @@ assert not (programs / "_incoming").exists()
 assert pathlib.Path(setting.read_text("utf-8")) == releases
 updates(NOTHING_NEWER)
 # Output that nobody reads ends nothing and changes no exit code.
-unread("updates")
-unread("list", releases)
+run_unread("updates")
+run_unread("list", releases)
 shutil.copytree(releases, work / "elsewhere")
 expect(0, "install", work / "elsewhere", "FastPdf", says="已安裝")
 assert pathlib.Path(setting.read_text("utf-8")) == releases
@@ -398,6 +398,24 @@ finally:
 release("FastPdf", "1.12.0", {"FastPdf.exe": "twelve"})
 expect(1, "install", releases, "FastPdf", says="較舊")
 
+
+def end_processes_of(path):
+    """Ends what runs from exactly this file."""
+    powershell(f"Get-Process | Where-Object {{ $_.Path -eq {quoted(path)} }} | "
+               "Stop-Process -Force -ErrorAction SilentlyContinue")
+
+
+def clean_up_after_window():
+    """For when the script of the window was ended from outside, so that it could not do this itself. Trouble here is
+    only printed: the timeout stays the error that is seen."""
+    for step in (lambda: end_processes_of(setup), lambda: end_processes_of(PDF / "FastPdf.exe"),
+                 lambda: subprocess.run([setup, "remove", "FastPdf"], check=True, timeout=60)):
+        try:
+            step()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"could not clean up: {error}", flush=True)
+
+
 # The window, used as a screen reader would use it. The folder is remembered beforehand; the program of the first
 # release is one that can be left running.
 release("FastPdf", "1.17.0", {"FastPdf.exe": "seventeen"})
@@ -438,6 +456,8 @@ def put_back_setting(before):
 
 light_before = light_theme()
 setting_before = setting.read_bytes() if setting.exists() else None
+# So that what is removed after a timeout can only be what the window test installed.
+assert not PDF.exists()
 try:
     setting.write_bytes(str(releases).encode())
     sys.stdout.flush()
@@ -448,9 +468,9 @@ try:
                         "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
                        check=True, timeout=330)
     except subprocess.TimeoutExpired:
-        # Only the script was ended. What runs from the very file under test was started by this run.
-        powershell(f"Get-Process | Where-Object {{ $_.Path -eq {quoted(setup)} }} | "
-                   "Stop-Process -Force -ErrorAction SilentlyContinue")
+        # Only the script was ended. What runs from the file under test, or from what was installed here, was started
+        # by this run.
+        clean_up_after_window()
         raise
 finally:
     try:

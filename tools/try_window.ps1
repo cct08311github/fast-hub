@@ -20,7 +20,8 @@ function Full-Path([string] $path) {
 function Is-In([string] $path, [string] $folder) {
     $path.StartsWith($folder + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
 }
-$work = Split-Path -Parent (Full-Path $Shots)
+$shotsPath = Full-Path $Shots
+$work = [System.IO.Path]::GetDirectoryName($shotsPath)
 $releasesPath = Full-Path $Releases
 $newerPath = Full-Path $Newer
 if (-not (Test-Path -LiteralPath $releasesPath -PathType Container)) { throw "-Releases is no folder: $Releases" }
@@ -49,15 +50,15 @@ catch { Write-Host "UI Automation cannot load what knows the controls of Win32: 
 
 Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint message, IntPtr wparam, IntPtr lparam);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
-[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
-[DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
-[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr w, uint flags);
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint process);
+[StructLayout(LayoutKind.Sequential)] public struct RECT {
+    public int Left; public int Top; public int Right; public int Bottom;
+}
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out RECT area);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
 '@
 # So that the screenshots are of the whole window at any scaling.
 [void][FastTry.Native]::SetProcessDPIAware()
@@ -291,34 +292,47 @@ function Close-Window {
     Assert ($script:process.ExitCode -eq 0) "the window ends with 0, not $($script:process.ExitCode)"
 }
 
+# Draws our own window into a file, so that nothing that lies over it gets into the picture. Returns the average
+# brightness of the picture, from 0 for black to 1 for white, or $null when there is no picture.
 function Save-Screenshot([string] $name) {
-    $handle = [IntPtr] $script:window.Current.NativeWindowHandle
-    # A picture of the screen is only taken while it shows our window, not what may lie over it.
-    # Above all other windows (-1), neither moved nor sized (3).
-    if (-not [FastTry.Native]::SetWindowPos($handle, [IntPtr] -1, 0, 0, 0, 0, 3)) {
-        Write-Host "no screenshot '$name': the window cannot be put above the others"
-        return
+    $picture = $null
+    $drawing = $null
+    try {
+        $handle = [IntPtr] $script:window.Current.NativeWindowHandle
+        $area = [FastTry.Native+RECT]::new()
+        if (-not [FastTry.Native]::GetWindowRect($handle, [ref] $area)) { throw 'the size of the window is not told' }
+        Start-Sleep -Milliseconds 500
+        $picture = New-Object System.Drawing.Bitmap(($area.Right - $area.Left), ($area.Bottom - $area.Top))
+        $drawing = [System.Drawing.Graphics]::FromImage($picture)
+        $dc = $drawing.GetHdc()
+        try {
+            # 2 is PW_RENDERFULLCONTENT: also what is drawn without the old kind of painting.
+            if (-not [FastTry.Native]::PrintWindow($handle, $dc, 2)) { throw 'the window does not draw itself' }
+        }
+        finally { $drawing.ReleaseHdc($dc) }
+        # Every eighth pixel each way is enough to tell light from dark.
+        $sum = 0.0
+        $count = 0
+        for ($y = 0; $y -lt $picture.Height; $y += 8) {
+            for ($x = 0; $x -lt $picture.Width; $x += 8) {
+                $pixel = $picture.GetPixel($x, $y)
+                $sum += (0.299 * $pixel.R + 0.587 * $pixel.G + 0.114 * $pixel.B) / 255
+                $count++
+            }
+        }
+        $brightness = $sum / $count
+        $file = Join-Path $shotsPath "$name.png"
+        $picture.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
     }
-    Start-Sleep -Milliseconds 500
-    $area = $script:window.Current.BoundingRectangle
-    $center = [FastTry.Native+POINT]::new()
-    $center.X = [int] ($area.X + $area.Width / 2)
-    $center.Y = [int] ($area.Y + $area.Height / 2)
-    # The window at the top (2) of what is there; a dialog of ours belongs to our process too.
-    $there = [FastTry.Native]::GetAncestor([FastTry.Native]::WindowFromPoint($center), 2)
-    $owner = [uint32] 0
-    [void][FastTry.Native]::GetWindowThreadProcessId($there, [ref] $owner)
-    if ($owner -ne $script:process.Id) {
-        Write-Host "no screenshot '$name': another window lies over ours"
-        return
+    catch {
+        Write-Host "no screenshot '$name': $_"
+        return $null
     }
-    $picture = New-Object System.Drawing.Bitmap([int] $area.Width, [int] $area.Height)
-    $drawing = [System.Drawing.Graphics]::FromImage($picture)
-    $drawing.CopyFromScreen([int] $area.X, [int] $area.Y, 0, 0, $picture.Size)
-    $file = Join-Path $Shots "$name.png"
-    $picture.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
-    $drawing.Dispose()
-    $picture.Dispose()
+    finally {
+        if ($drawing) { $drawing.Dispose() }
+        if ($picture) { $picture.Dispose() }
+    }
+    Write-Host ("screenshot '{0}' has the brightness {1:N2}" -f $name, $brightness)
     # Also into the log, for whoever can read that but not download the files.
     $text = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file))
     Write-Host "::group::screenshot $name"
@@ -328,6 +342,7 @@ function Save-Screenshot([string] $name) {
     }
     Write-Host 'end of picture'
     Write-Host '::endgroup::'
+    $brightness
 }
 
 # All that the windows of the running FastSetup show, to be read in the log of a failed run.
@@ -354,16 +369,17 @@ function Assert([bool] $holds, [string] $what) {
 }
 
 function Set-Theme($light) {
-    Set-ItemProperty -Path $themes -Name AppsUseLightTheme -Value $light -Type DWord
+    Set-ItemProperty -LiteralPath $themes -Name AppsUseLightTheme -Value $light -Type DWord
 }
 
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
-[void](New-Item -ItemType Directory -Force $Shots)
-if (-not (Test-Path $themes)) { [void](New-Item -Path $themes -Force) }
-$lightBefore = (Get-ItemProperty -Path $themes).AppsUseLightTheme
+[void][System.IO.Directory]::CreateDirectory($shotsPath)
+# Opens the key where it is there already, and changes nothing in it then.
+[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($themes.Substring('HKCU:\'.Length)).Dispose()
+$lightBefore = (Get-ItemProperty -LiteralPath $themes).AppsUseLightTheme
 $folderBefore = if (Test-Path -LiteralPath $setting) { , [System.IO.File]::ReadAllBytes($setting) }
 # Only what was not there before is removed afterwards.
-$pdfWasThere = Test-Path $pdf
+$pdfWasThere = Test-Path -LiteralPath $pdf
 $isInstalledHere = $false
 $blocker = $null
 $code = 0
@@ -386,40 +402,43 @@ try {
     # FastSetup is installed already, so a new program is not chosen by itself.
     Switch-Row 'FastPdf'
     [void](Wait-Button $MainId '安裝 1 項')
-    Save-Screenshot 'light'
+    $lightShot = Save-Screenshot 'light'
 
     # Forgotten here, to see that the installation remembers the folder again.
-    Remove-Item $setting
+    Remove-Item -LiteralPath $setting
     $isInstalledHere = $true
     Press $MainId '安裝 1 項'
     Wait-Sentence '已安裝 FastPdf。' 30
-    $cmd = Get-FileHash (Join-Path $env:SystemRoot 'System32\cmd.exe')
-    Assert ((Get-FileHash $pdf).Hash -eq $cmd.Hash) "$pdf is the released file"
+    $cmd = Get-FileHash -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe')
+    Assert ((Get-FileHash -LiteralPath $pdf).Hash -eq $cmd.Hash) "$pdf is the released file"
     Assert ([System.IO.File]::ReadAllText($setting) -eq $Releases) "$setting names $Releases"
     Wait-Row 'FastPdf' '已是最新 1.16.0'
-    Save-Screenshot 'installed'
+    [void](Save-Screenshot 'installed')
 
     # A program that runs is not replaced.
     $blocker = Start-Process -FilePath $pdf -ArgumentList '/d', '/k' -WindowStyle Hidden -PassThru
     [void]$started.Add($blocker)
-    Copy-Item (Join-Path $Newer '*') $Releases -Force
-    Get-ChildItem $Releases | Where-Object { -not (Test-Path (Join-Path $Newer $_.Name)) } | Remove-Item
+    Get-ChildItem -LiteralPath $newerPath |
+        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $releasesPath -Force }
+    Get-ChildItem -LiteralPath $releasesPath |
+        Where-Object { -not (Test-Path -LiteralPath (Join-Path $newerPath $_.Name)) } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName }
     Press $AgainId
     Wait-Row 'FastPdf' '1.16.0 → 1.17.0'
     Press $MainId '安裝 1 項'
     Wait-Sentence '請先存檔並關閉 FastPdf，再試一次。'
     Wait-Row 'FastPdf' '執行中，請先關閉'
-    Assert ((Get-FileHash $pdf).Hash -eq $cmd.Hash) "$pdf is unchanged while it runs"
-    Save-Screenshot 'running'
+    Assert ((Get-FileHash -LiteralPath $pdf).Hash -eq $cmd.Hash) "$pdf is unchanged while it runs"
+    [void](Save-Screenshot 'running')
     $blocker.Kill()
     Assert ($blocker.WaitForExit(10000)) 'the program that was run has ended'
 
     # F5 looks again, which shows when the release is put aside and back.
-    $signed = Get-ChildItem (Join-Path $Releases 'FastPdf-*.fastsig')
-    $signed | ForEach-Object { Rename-Item $_.FullName "$($_.Name).aside" }
+    $signed = Get-ChildItem -LiteralPath $releasesPath -Filter 'FastPdf-*.fastsig'
+    $signed | ForEach-Object { Rename-Item -LiteralPath $_.FullName -NewName "$($_.Name).aside" }
     Send-Keys '{F5}'
     Wait-Row 'FastPdf' '已安裝 1.16.0'
-    $signed | ForEach-Object { Rename-Item "$($_.FullName).aside" $_.Name }
+    $signed | ForEach-Object { Rename-Item -LiteralPath "$($_.FullName).aside" -NewName $_.Name }
     Send-Keys '{F5}'
     Wait-Row 'FastPdf' '1.16.0 → 1.17.0'
 
@@ -433,7 +452,8 @@ try {
     [void](Wait-Button $MainId '安裝 1 項')
 
     # Now that it is closed, the newer version replaces it.
-    $archive = [System.IO.Compression.ZipFile]::OpenRead((Get-ChildItem (Join-Path $newerPath 'FastPdf-*.zip')).FullName)
+    $zip = Get-ChildItem -LiteralPath $newerPath -Filter 'FastPdf-*.zip'
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
     try {
         $stream = $archive.GetEntry('FastPdf.exe').Open()
         $newerHash = (Get-FileHash -InputStream $stream).Hash
@@ -443,7 +463,7 @@ try {
     Assert ($newerHash -ne $cmd.Hash) 'the two versions differ'
     Press $MainId '安裝 1 項'
     Wait-Sentence '已安裝 FastPdf。' 30
-    Assert ((Get-FileHash $pdf).Hash -eq $newerHash) "$pdf is the newer released file"
+    Assert ((Get-FileHash -LiteralPath $pdf).Hash -eq $newerHash) "$pdf is the newer released file"
     Wait-Row 'FastPdf' '已是最新 1.17.0'
 
     # Esc takes the question about a removal back.
@@ -456,24 +476,28 @@ try {
             -not (Window-Text).Contains('要移除 FastPdf 嗎？') -and (By-Id $MainId).Current.Name -ne '移除 FastPdf'
         })
     Start-Sleep -Milliseconds 500
-    Assert (Test-Path $pdf) "$pdf is still there after Esc"
+    Assert (Test-Path -LiteralPath $pdf) "$pdf is still there after Esc"
 
     # Removal needs a second press.
     Press $RemoveId
     Wait-Sentence '要移除 FastPdf 嗎？'
     [void](Wait-Button $MainId '移除 FastPdf')
     Start-Sleep -Milliseconds 500
-    Assert (Test-Path $pdf) "$pdf is still there before the second press"
-    Save-Screenshot 'asking-to-remove'
+    Assert (Test-Path -LiteralPath $pdf) "$pdf is still there before the second press"
+    [void](Save-Screenshot 'asking-to-remove')
     Press $MainId '移除 FastPdf'
     Wait-Sentence '已移除 FastPdf。' 30
-    Assert (-not (Test-Path $pdf)) "$pdf is gone"
+    Assert (-not (Test-Path -LiteralPath $pdf)) "$pdf is gone"
     Close-Window
 
     Set-Theme 0
     Start-Window
-    Save-Screenshot 'dark'
+    $darkShot = Save-Screenshot 'dark'
     Close-Window
+    # The backgrounds in draw.rs are about 0.92 to 0.99 bright in light colors and 0.12 to 0.16 in dark ones.
+    Assert ($null -ne $lightShot -and $null -ne $darkShot) 'there are pictures of the light and the dark window'
+    Assert ($lightShot -gt 0.7) "the light window is light, not $lightShot"
+    Assert ($darkShot -lt 0.4) "the dark window is dark, not $darkShot"
     Write-Host ("the window did as expected, in {0:N0} s" -f $clock.Elapsed.TotalSeconds)
 }
 catch {
@@ -485,7 +509,9 @@ catch {
 finally {
     # What the user had set comes first, and each step on its own, so that one that fails holds up no other.
     try {
-        if ($null -eq $lightBefore) { Remove-ItemProperty -Path $themes -Name AppsUseLightTheme -ErrorAction SilentlyContinue }
+        if ($null -eq $lightBefore) {
+            Remove-ItemProperty -LiteralPath $themes -Name AppsUseLightTheme -ErrorAction SilentlyContinue
+        }
         else { Set-Theme $lightBefore }
     }
     catch { Write-Host "the theme cannot be put back: $_"; $code = 1 }
@@ -498,7 +524,7 @@ finally {
     if ($hasFailed) {
         try { Show-Windows }
         catch { Write-Host "the windows cannot be listed: $_" }
-        try { if ($script:window -and -not $script:process.HasExited) { Save-Screenshot 'failure' } }
+        try { if ($script:window -and -not $script:process.HasExited) { [void](Save-Screenshot 'failure') } }
         catch { Write-Host "no picture of the window: $_" }
     }
     foreach ($own in $started) {
@@ -511,11 +537,11 @@ finally {
         catch { Write-Host "a program cannot be ended: $_"; $code = 1 }
     }
     # Left only after a failure: a run that went well has removed it.
-    if ($isInstalledHere -and -not $pdfWasThere -and (Test-Path $pdf)) {
+    if ($isInstalledHere -and -not $pdfWasThere -and (Test-Path -LiteralPath $pdf)) {
         try {
-            $removal = Start-Process -FilePath $Setup -ArgumentList 'remove', 'FastPdf' -PassThru
+            $removal = [System.Diagnostics.Process]::Start($Setup, 'remove FastPdf')
             if (-not $removal.WaitForExit(60000)) { throw 'the removal does not end' }
-            if (Test-Path $pdf) { throw "$pdf is still there" }
+            if (Test-Path -LiteralPath $pdf) { throw "$pdf is still there" }
         }
         catch { Write-Host "what was installed cannot be removed: $_"; $code = 1 }
     }

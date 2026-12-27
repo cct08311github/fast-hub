@@ -331,6 +331,39 @@ fn running_programs_are_named() {
 }
 
 #[test]
+fn a_fast_hub_that_blocked_is_not_offered_to_be_opened() {
+    let mut panel = ready(&mixed(), &[]);
+    panel.press(Button::Main);
+    panel.blocked(vec![HUB]);
+    for product in chosen(&panel) {
+        panel.choose(product, false);
+    }
+    assert_eq!(main_words(&panel), ("安裝".to_owned(), false));
+    // The next look says anew what runs.
+    panel.press(Button::Again);
+    panel.looked(&mixed(), &[]);
+    assert_eq!(main_words(&panel), ("開啟 FastHub".to_owned(), true));
+}
+
+#[test]
+fn a_newer_installation_counts_as_current() {
+    let newer = || {
+        let older = Kind::Refused(Refusal::Older { installed: version("2.0.0"), offered: version("1.9.0") });
+        offer(PDF, is("2.0.0"), "1.9.0", older)
+    };
+    let current = "已安裝的工具都是最新的。";
+    assert_eq!(ready(&look(vec![newer()]), &[]).status().0, current);
+    let with_current = look(vec![newer(), offer(HUB, is("1.0.0"), "1.0.0", Kind::Repair)]);
+    assert_eq!(ready(&with_current, &[]).status().0, current);
+    // A tool that is not installed does not change what is said about the installed ones.
+    let with_new =
+        look(vec![newer(), offer(HUB, is("1.0.0"), "1.0.0", Kind::Repair), offer(EDIT, NO, "1.0.0", Kind::New)]);
+    let panel = ready(&with_new, &[]);
+    assert_eq!(panel.status().0, current);
+    assert!(!panel.lines()[row(&panel, PDF)].can_choose);
+}
+
+#[test]
 fn what_the_status_says() {
     let mut panel = Panel::new("root".to_owned());
     assert_eq!(panel.status().0, "正在查看…");
@@ -545,8 +578,7 @@ fn a_report_stays_while_another_row_is_selected_during_the_look() {
 
 #[test]
 fn nothing_to_choose_is_said() {
-    let older = Kind::Refused(Refusal::Older { installed: version("2.0.0"), offered: version("1.9.0") });
-    let panel = ready(&look(vec![offer(PDF, is("2.0.0"), "1.9.0", older)]), &[]);
+    let panel = ready(&look(vec![offer(PDF, NO, "1.9.0", Kind::NoArchive)]), &[]);
     assert_eq!(panel.status().0, "沒有可以安裝的項目，原因列在各工具的狀態。");
 }
 

@@ -12,6 +12,8 @@ use fast_protocol::Program;
 use windows::{
     core::{w, Interface, Result, HSTRING},
     Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
+        Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS},
         System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
         UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_Programs, IShellLinkW, ShellLink, SLGP_RAWPATH},
     },
@@ -76,9 +78,28 @@ fn set_at(link: &Path, program: &Path, is_on: bool) -> io::Result<()> {
 
 fn add_at(link: &Path, program: &Path) -> io::Result<()> {
     if find_at(link, program)? == Found::Missing {
-        make(link, program)?;
+        create(link, program)?;
     }
     Ok(())
+}
+
+/// Makes the entry without ever writing over one, also one that has appeared since the look for it: written under
+/// another name beside it first, and then renamed, which Windows refuses when the name is taken.
+fn create(link: &Path, program: &Path) -> io::Result<()> {
+    // Always the same name, so that one that a crash has left is written over the next time.
+    let new = link.with_extension("lnk.new");
+    let made = make(&new, program).and_then(|()| {
+        let (from, to) = (HSTRING::from(new.as_os_str()), HSTRING::from(link.as_os_str()));
+        // SAFETY: the texts end with zero and live through the call.
+        unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }
+    });
+    let Err(error) = made else { return Ok(()) };
+    let _ = fs::remove_file(&new);
+    if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS].iter().any(|code| error.code() == code.to_hresult()) {
+        Ok(())
+    } else {
+        Err(error.into())
+    }
 }
 
 fn find_at(link: &Path, program: &Path) -> io::Result<Found> {
@@ -127,7 +148,8 @@ fn make(link: &Path, program: &Path) -> Result<()> {
         }
         shortcut.SetDescription(w!("搜尋、剪貼簿與截圖"))?;
         shortcut.SetIconLocation(&file, 0)?;
-        shortcut.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+        // Not remembered by the object, which may have been written under a name that is soon gone.
+        shortcut.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), false)
     }
 }
 
@@ -203,6 +225,32 @@ mod tests {
             add_at(&link, &program).unwrap();
             assert_eq!(fs::read(&link).unwrap(), damaged);
         }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn creating_never_writes_over_an_entry() {
+        let folder = scratch("create");
+        let link = folder.join("FastHub.lnk");
+        let new = folder.join("FastHub.lnk.new");
+        let program = std::env::current_exe().unwrap();
+
+        create(&link, &program).unwrap();
+        assert!(is_ours_at(&link, &program));
+        assert!(!new.exists());
+
+        // One that has appeared since the look for it.
+        fs::write(&link, "another one").unwrap();
+        create(&link, &program).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"another one");
+        assert!(!new.exists());
+
+        // What a crash has left is in nobody's way.
+        fs::remove_file(&link).unwrap();
+        fs::write(&new, "left behind").unwrap();
+        create(&link, &program).unwrap();
+        assert!(is_ours_at(&link, &program));
+        assert!(!new.exists());
         fs::remove_dir_all(&folder).unwrap();
     }
 

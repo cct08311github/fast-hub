@@ -324,6 +324,15 @@ struct Settling {
     rows: Millis,
 }
 
+/// What is known of the entry in the start menu. The value is whether it is there, and None when that could not be
+/// told.
+#[derive(Clone, Copy)]
+enum StartMenu {
+    /// Being looked at or changed, with what was known before.
+    Busy(Option<bool>),
+    Known(Option<bool>),
+}
+
 struct Notice {
     words: String,
     until: Millis,
@@ -344,8 +353,7 @@ pub struct Hub {
     /// FastSetup is being started, from the page with this number.
     opening_setup: Option<u64>,
     is_autostart: bool,
-    /// Whether the start menu holds the entry. None while that is being looked at or changed.
-    start_menu: Option<bool>,
+    start_menu: StartMenu,
     /// Keys that another program already has.
     refused: Vec<Slot>,
     pub rows: Rows,
@@ -392,7 +400,7 @@ impl Hub {
             updates: Updates::Unknown,
             opening_setup: None,
             is_autostart: false,
-            start_menu: None,
+            start_menu: StartMenu::Busy(None),
             refused: Vec::new(),
             rows: Rows::default(),
             list: List::new(""),
@@ -1203,10 +1211,14 @@ impl Hub {
             Setting::Records => self.set_records(!self.settings.records),
             Setting::Autostart => vec![Act::Autostart(!self.is_autostart)],
             Setting::StartMenu => {
-                // Not while it is unknown what a press would change.
-                let Some(is_on) = self.start_menu.take() else { return Vec::new() };
+                // Not while it is being looked at or changed. When that could not be told, a press asks for the entry.
+                let before = match self.start_menu {
+                    StartMenu::Busy(_) => return Vec::new(),
+                    StartMenu::Known(before) => before,
+                };
+                self.start_menu = StartMenu::Busy(before);
                 self.refresh();
-                vec![Act::StartMenu(!is_on)]
+                vec![Act::StartMenu(before != Some(true))]
             }
             Setting::AddNever => {
                 self.is_adding = true;
@@ -1253,8 +1265,9 @@ impl Hub {
     /// wanted, and None for the look at the start, which says nothing.
     pub fn start_menu_is(&mut self, asked: Option<bool>, is_there: Option<bool>, now: Millis) -> Vec<Act> {
         self.now = now;
-        // When it cannot be told, the state from before the wish is shown.
-        self.start_menu = Some(is_there.unwrap_or(asked.is_some_and(|is_on| !is_on)));
+        // When it cannot be told after a wish, the state from before is shown.
+        let (StartMenu::Busy(before) | StartMenu::Known(before)) = self.start_menu;
+        self.start_menu = StartMenu::Known(is_there.or(asked.and(before)));
         self.refresh();
         match asked {
             Some(is_on) if is_there != Some(is_on) => self.say("Windows 不允許變更這項設定"),
@@ -1544,7 +1557,12 @@ impl Hub {
         rows.heading("一般");
         let row = Row::new("登入 Windows 時啟動").trailing(on_or_off(self.is_autostart));
         add(&mut rows, Setting::Autostart, row);
-        let row = Row::new("顯示在開始功能表").trailing(self.start_menu.map_or("處理中", on_or_off));
+        let row = Row::new("顯示在開始功能表");
+        let row = match self.start_menu {
+            StartMenu::Busy(_) => row.trailing("處理中"),
+            StartMenu::Known(Some(is_on)) => row.trailing(on_or_off(is_on)),
+            StartMenu::Known(None) => row.trailing("無法確認").detail("按下再試一次"),
+        };
         add(&mut rows, Setting::StartMenu, row);
         rows.heading("工具的位置");
         for tool in TOOLS {

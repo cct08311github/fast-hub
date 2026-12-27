@@ -154,6 +154,24 @@ fn write_protected_files_and_links_do_not_count_as_running() {
 }
 
 #[test]
+fn a_program_is_gone_only_when_no_version_of_it_is_left() {
+    let bench = Bench::new();
+    let is_gone = || bench.place.is_gone(Product::FastHub, "FastHub.exe");
+    assert!(is_gone());
+    let program = bench.place.root().join("FastHub");
+    fs::create_dir_all(&program).unwrap();
+    fs::write(program.join("FastHub.exe"), "hub").unwrap();
+    assert!(!is_gone());
+    // As in the middle of a replacement, or after it was cut off.
+    let old = bench.place.root().join("_old/FastHub");
+    fs::create_dir_all(bench.place.root().join("_old")).unwrap();
+    fs::rename(&program, &old).unwrap();
+    assert!(!is_gone());
+    fs::remove_dir_all(&old).unwrap();
+    assert!(is_gone());
+}
+
+#[test]
 fn removal_is_never_undone() {
     let bench = Bench::new();
     bench.run(PDF, "1.0.0", &[("FastPdf.exe", "one")], None).unwrap();

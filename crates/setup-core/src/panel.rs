@@ -85,6 +85,8 @@ enum What {
     Repair,
     Finish,
     NoArchive,
+    /// What is installed is newer than what lies in the folder.
+    Newer,
     Refused,
 }
 
@@ -435,6 +437,12 @@ impl Panel {
         }
         self.stage = Stage::Ready;
         self.is_stopping = false;
+        // Newer than the last look, so that a FastHub that was found running is not offered to be opened.
+        for &product in &running {
+            if !self.running.contains(&product) {
+                self.running.push(product);
+            }
+        }
         self.notice = Some(Notice::Running(running));
         self.show();
     }
@@ -538,9 +546,9 @@ impl Panel {
         let updates = self.rows.iter().filter(|row| row.what == What::Update).count();
         let installed = || self.rows.iter().filter(|row| row.is_installed());
         // One without a release does not count, but it must be whole.
-        let is_current = installed().any(|row| row.what == What::Repair)
+        let is_current = installed().any(|row| matches!(row.what, What::Repair | What::Newer))
             && installed().all(|row| match row.what {
-                What::Repair => true,
+                What::Repair | What::Newer => true,
                 What::Alone => matches!(row.installed, Some(Installed::Version(_))),
                 _ => false,
             });
@@ -601,7 +609,7 @@ fn row(offer: &Offer) -> Row {
         Kind::NoArchive => (What::NoArchive, "缺少壓縮檔".to_owned(), Tone::Warning),
         // Nothing is wrong when what runs is newer than what lies in the folder.
         Kind::Refused(Refusal::Older { .. }) if installed > offered && offered.is_some() => {
-            (What::Refused, format!("已安裝 {old}，資料夾裡是較舊的 {new}"), Tone::Dim)
+            (What::Newer, format!("已安裝 {old}，資料夾裡是較舊的 {new}"), Tone::Dim)
         }
         Kind::Refused(refusal) => (What::Refused, clean(&refusal.to_string()), Tone::Warning),
     };
