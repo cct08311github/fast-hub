@@ -341,7 +341,7 @@ releases.rename(newer)
 release("FastPdf", "1.16.0", {"FastPdf.exe": program})
 setting.write_bytes(str(releases).encode())
 sys.stdout.flush()
-subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
+subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", here / "try_window.ps1",
                 "-Setup", setup, "-Releases", releases, "-Newer", newer, "-Shots", work / "shots"],
                check=True, timeout=180)
 assert not PDF.exists()

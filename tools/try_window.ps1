@@ -1,7 +1,7 @@
 ﻿# Uses the window of FastSetup through UI Automation, as a screen reader would. Called by try_setup.py, which made the
 # releases and remembered -Releases as the folder. -Newer holds the next version of FastPdf; the one in -Releases is a
-# copy of cmd.exe, so that it can be left running. This file has a byte order mark: without it Windows PowerShell
-# would misread the Chinese sentences.
+# copy of cmd.exe, so that it can be left running. For PowerShell 7 (pwsh). The byte order mark of this file is for
+# Windows PowerShell, which would misread the Chinese sentences without it.
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [Parameter(Mandatory)] [string] $Releases,
@@ -11,39 +11,19 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders, System.Drawing
-# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
-# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
-$script:isBlind = $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
 
-# What knows the controls of Win32. Left to find it by itself, UI Automation finds nothing when called from PowerShell,
-# and every control is a Pane. RegisterClientSideProviderAssembly, which looks for the type by the name of the
-# assembly, threw a NullReferenceException on the build machine. So the type is found without regard to case, and its
-# table is registered, before anything of UI Automation is used.
-$assembly = $null
+# At its first use UI Automation loads what knows the controls of Win32, after asking the stack who calls. A method of
+# a script has no type to ask for, which ends in a NullReferenceException and leaves every control a Pane
+# (LoadDefaultProxies in ProxyManager.cs). So the first use comes through reflection, whose caller is .NET itself. The
+# empty table adds nothing of its own.
 try {
-    $assembly = [AppDomain]::CurrentDomain.GetAssemblies() |
-        Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1
-    $type = $assembly.GetTypes() | Where-Object { $_.Name -eq 'UIAutomationClientSideProviders' } |
-        Select-Object -First 1
-    $flags = [System.Reflection.BindingFlags] 'Static, Public, NonPublic'
-    $table = [System.Windows.Automation.ClientSideProviderDescription[]] `
-        $type.GetField('ClientSideProviderDescriptionTable', $flags).GetValue($null)
-    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($table)
-    Write-Host "client-side providers of UI Automation are registered: $($table.Count) from $($type.FullName)"
+    $register = [System.Windows.Automation.ClientSettings].GetMethod('RegisterClientSideProviders')
+    $nothing = [System.Windows.Automation.ClientSideProviderDescription[]]::new(0)
+    [void]$register.Invoke($null, [object[]] @(, $nothing))
+    Write-Host 'UI Automation has loaded what knows the controls of Win32'
 }
-catch {
-    $script:isBlind = $true
-    Write-Host "FAILED: the client-side providers of UI Automation cannot be registered. $($_.Exception)"
-    if ($assembly) {
-        Write-Host "assembly: $($assembly.FullName)"
-        # Some types of an assembly may not load; those that do are still named.
-        try { $types = $assembly.GetTypes() }
-        catch { $types = $_.Exception.GetBaseException().Types }
-        $types | Where-Object { $_ -and $_.FullName -like '*Provider*' } | Select-Object -First 20 |
-            ForEach-Object { Write-Host "  type: $($_.FullName)" }
-    }
-}
+catch { Write-Host "UI Automation cannot load what knows the controls of Win32: $($_.Exception)" }
 
 Add-Type -Namespace FastTry -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -66,7 +46,9 @@ $RemoveId = 103
 $CloseId = 105
 $MainId = 106
 
-# The places of the rows, for when they cannot be read.
+# Set when UI Automation does not know the controls. The run then goes on with window messages, to tell as much as it
+# can, and fails at the end: screen readers depend on UI Automation. The rows are then known by their place only.
+$script:isBlind = $false
 $rowAt = @{ FastSetup = 0; FastPdf = 1 }
 
 $programs = Join-Path $env:ProgramFiles 'Fast'

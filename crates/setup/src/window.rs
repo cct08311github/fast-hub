@@ -989,12 +989,45 @@ fn draw_item(item: &DRAWITEMSTRUCT) {
     }
 }
 
+/// The theme of Windows draws lines between the columns, also where there is no row, so that part is painted over.
+/// The list gathers its picture before it is shown, so nothing flickers.
+fn cover_below_rows(list: HWND, dc: HDC) {
+    let mut below = client(list);
+    let count = usize::try_from(send(list, LVM_GETITEMCOUNT, 0, 0)).unwrap_or(0);
+    if let Some(last) = count.checked_sub(1) {
+        // Its `left` says which part of the row is asked for: 0, all of it.
+        let mut row = RECT::default();
+        if send(list, LVM_GETITEMRECT, last, &raw mut row as isize) == 0 {
+            return;
+        }
+        below.top = below.top.max(row.bottom);
+    }
+    if below.top < below.bottom {
+        style(|style| style.fill(dc, &below, style.colors.pane));
+    }
+}
+
 /// What the list tells. Returns what the list is answered.
 fn notified(lparam: LPARAM) -> isize {
     let Some(ui) = ui() else { return 0 };
     // SAFETY: with WM_NOTIFY comes a structure that begins with this one.
     let header = unsafe { &*(lparam.0 as *const NMHDR) };
-    if header.hwndFrom != ui.list || IS_SETTING.get() {
+    if header.hwndFrom != ui.list {
+        return 0;
+    }
+    if header.code == NM_CUSTOMDRAW {
+        // SAFETY: with this code comes a structure that begins with this one.
+        let draw = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
+        return match draw.dwDrawStage {
+            CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+            CDDS_POSTPAINT => {
+                cover_below_rows(ui.list, draw.hdc);
+                CDRF_DODEFAULT as isize
+            }
+            _ => CDRF_DODEFAULT as isize,
+        };
+    }
+    if IS_SETTING.get() {
         return 0;
     }
     if header.code != LVN_ITEMCHANGING && header.code != LVN_ITEMCHANGED {
