@@ -94,8 +94,12 @@ def unlogged(*what):
         expect(*what)
         assert not folder.exists(), f"a log was started: {folder} was made again"
     finally:
-        if not folder.exists():
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)  # made by this run
             aside.rename(folder)
+        except OSError as error:
+            print(f"could not put {folder} back from {aside}: {error}", flush=True)
 
 
 missing = noted(2, "list", work / "nobody has this")
