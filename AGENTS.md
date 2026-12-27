@@ -18,13 +18,8 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 - `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
 - `cargo deny --locked check`。
-- 不花額度的 Windows 靜態檢查，在 Linux 執行：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
+- Windows 程式碼也可以在 Linux 做靜態檢查：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
 - FastSetup 的實際安裝測試只能在 Windows，見 `.github/workflows/check.yml` 的 `setup`。
-- **GitHub 檢查要付費，PR 上不會自動跑。** 上面各項在本機通過、一段工作做完後，才在 PR 貼標籤；要再跑一次就先拿掉再貼。
-  - `check`：只跑 Windows 測試。
-  - `check-release`：全部項目。改到 FastSetup 或相依套件時，以及每次出版前都要跑；出版的那個提交一定要通過。
-  - 同一輪的問題收齊、一次修完再跑；連續兩次失敗就先在本機查原因。
-  - 最新提交的訊息不要寫 `[skip ci]`，否則貼了標籤也不會跑。
 
 ## 這個儲存庫要注意的事
 
