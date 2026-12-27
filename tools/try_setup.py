@@ -198,7 +198,8 @@ lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
     failed = noted(1, "remove", "FastPdf", says="沒有回報結果（代碼 0x00000002）")
-    # A report of another run, which the raised part does not get to replace. No process of Windows has number 1.
+    # A report of another run stays as it is and is not shown, because code 2 promises none. That the number has to be
+    # the right one is held to a test of raised.rs.
     stale = "1\nFastPdf　已安裝\n".encode()
     report.write_bytes(stale)
     code, text = run("remove", "FastPdf")
