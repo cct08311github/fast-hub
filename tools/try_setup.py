@@ -90,16 +90,23 @@ def unlogged(*what):
     aside = folder.with_name(folder.name + ".aside")
     assert not aside.exists(), f"{aside} is there already"
     folder.rename(aside)
+
+    def put_back():
+        if folder.exists():
+            shutil.rmtree(folder)  # made by this run
+        aside.rename(folder)
+
     try:
         expect(*what)
         assert not folder.exists(), f"a log was started: {folder} was made again"
-    finally:
+    except BaseException:
+        # What went wrong first stays the error that is seen.
         try:
-            if folder.exists():
-                shutil.rmtree(folder)  # made by this run
-            aside.rename(folder)
+            put_back()
         except OSError as error:
             print(f"could not put {folder} back from {aside}: {error}", flush=True)
+        raise
+    put_back()
 
 
 missing = noted(2, "list", work / "nobody has this")
@@ -194,7 +201,8 @@ state.write_bytes(b"damaged")
 failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
 unlogged(0x8007000D, "raised-install", real, "FastPdf")
-# Several programs give the highest code. There are no files of FastSetup here, so alone it ends with 0x80070002.
+# Several programs give the highest code. There are no files of FastSetup here.
+unlogged(0x80070002, "raised-install", real, "FastSetup")
 for products in (("FastPdf", "FastSetup"), ("FastSetup", "FastPdf")):
     unlogged(0x8007000D, "raised-install", real, *products)
 state.write_bytes(good)

@@ -94,3 +94,26 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
     fs::write(report(&place), text)?;
     Ok(code)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes() {
+        assert_eq!(exit_code(&Refusal::Signature), REFUSED);
+        assert_eq!(exit_code(&Refusal::Files(io::Error::from_raw_os_error(2))), 0x8007_0002);
+        assert_eq!(exit_code(&Refusal::Files(io::Error::other("no number"))), 0x8007_000D);
+        assert_eq!(exit_code(&Refusal::StateDamaged(Product::FastSetup)), 0x8007_000D);
+    }
+
+    #[test]
+    fn which_codes_have_a_report() {
+        for code in [0, 1, 0x8007_0002, 0x8007_000D] {
+            assert!(has_report(code), "{code:#x}");
+        }
+        for code in [2, 101, 0xC000_0005, 0x8008_0000] {
+            assert!(!has_report(code), "{code:#x}");
+        }
+    }
+}
