@@ -78,12 +78,14 @@ def noted(*what, says=""):
     """The lines that the given run adds to the log."""
     before = len(log.read_bytes()) if log.exists() else 0
     expect(*what, says=says)
-    lines = log.read_bytes()[before:].decode()
+    lines = log.read_bytes()[before:].decode() if log.exists() else ""
     print(lines)
     return lines
 
 
 missing = noted(2, "list", work / "nobody has this")
+assert log.exists(), ("there is no error log: FastSetup writes none when it was raised through UAC, so this script "
+                      "needs a computer like the build machine, where UAC does not split the administrator's rights")
 assert missing.count("\n") == 1 and "nobody" not in missing
 assert "kind=error stage=Setup at=setup/user.rs:" in missing and "code=0x00000003" in missing
 # What FastSetup answers in its own words is no error of the program.
@@ -128,9 +130,9 @@ report = programs / "_state" / "report.txt"
 handed = work / "handed"
 
 
-def hand_over(folder):
+def hand_over(folder, expected=0x8007000D):
     code, _ = run("raised-install", folder, "FastPdf")
-    assert code >> 16 == 0x8007 and "已安裝" not in report.read_text("utf-8")
+    assert code == expected and "已安裝" not in report.read_text("utf-8")
     assert (PDF / "FastPdf.exe").read_text() == "eleven"
 
 
@@ -145,20 +147,24 @@ for end in ("fastsig", "zip"):
 hand_over(handed)
 subprocess.run(["cmd", "/c", "mklink", "/J", work / "junction", real], check=True, stdout=subprocess.DEVNULL)
 hand_over(work / "junction")
-for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "C:", "relative", str(real) + r"\..\real", str(real).replace("\\", "/")):
+for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "relative",
+               str(real) + r"\..\real", str(real).replace("\\", "/")):
     hand_over(folder)
+# "C:" names a file in the root of the drive, which is not there.
+hand_over("C:", 0x80070002)
 # It writes no log: the folder belongs to the user.
 assert noted(2, "raised-install", real, "..\\FastPdf") == ""
 assert noted(2, "raised-install", real) == ""
 # The same folder without any trick is taken, so it was the tricks that were refused.
-code, _ = run("raised-install", real, "FastPdf")
-assert code == 0 and (PDF / "FastPdf.exe").read_text() == "thirteen"
+assert noted(0, "raised-install", real, "FastPdf") == ""
+assert (PDF / "FastPdf.exe").read_text() == "thirteen"
 
 # While another run is at work, nothing is done, and its report is not taken for this one.
 lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
     failed = noted(1, "remove", "FastPdf", says="沒有回報結果")
+    assert noted(2, "raised-remove", "FastPdf") == ""
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x00000002" in failed
 assert PDF.exists()
 
@@ -168,6 +174,10 @@ good = state.read_bytes()
 state.write_bytes(b"damaged")
 failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
+assert noted(0x8007000D, "raised-install", real, "FastPdf") == ""
+# Several programs give the highest code. There are no files of FastSetup here, so alone it ends with 0x80070002.
+for products in (("FastPdf", "FastSetup"), ("FastSetup", "FastPdf")):
+    assert noted(0x8007000D, "raised-install", real, *products) == ""
 state.write_bytes(good)
 
 # What would be refused is not signed in the first place.
@@ -182,7 +192,8 @@ for product, version, name in (("FastPdf", "1.08.0", "FastPdf.exe"), ("FastPdf",
 
 # The private folder is private from the start: stop a run in the middle by a missing archive and look.
 (real / "FastPdf.zip").unlink()
-run("raised-install", real, "FastPdf")
+code, _ = run("raised-install", real, "FastPdf")
+assert code == 0x80070002
 about = acl(programs / "_incoming")
 print(about)
 assert about["closed"] and about["owner"] == "BUILTIN\\Administrators"
