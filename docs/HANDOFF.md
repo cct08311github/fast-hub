@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中，Claude，2026-12-27 23:35（UTC+8）。工作分支：claude/project-thread-u2b89o；FastSetup 的視窗在 claude/project-thread-xzxf6v（草稿 PR 8，審查中，`eeb74b1` 凍結）；開始功能表捷徑在 claude/project-thread-fnuqzu，從 `eeb74b1` 分出。
+**接力棒：** 進行中，Claude，2026-12-27 23:50（UTC+8）。工作分支：claude/project-thread-u2b89o；FastSetup 的視窗、開始功能表捷徑與審查修正在 claude/project-thread-fnuqzu（草稿 PR 9，包含 PR 8 的全部提交，目標是工作分支）。審查與合併的結果看 PR 9。
 
 最後更新：2026-12-27，Claude。接手與交棒的步驟見 [relay.md](relay.md)。
 
@@ -8,15 +8,17 @@
 
 - FastHub `crates/app`：搜尋、剪貼簿、截圖、設定、系統匣、錯誤日誌。畫面用 fast-ui。
 - FastSetup：驗章、版本規則、替換與中斷復原、更新自己、移除、錯誤日誌、視窗與命令列（PR 8）。FastHub 的設定頁列出更新並開啟 FastSetup（PR 8）。
+- 開始功能表捷徑：安裝版的 FastHub 啟動時建立，設定可以關閉；移除 FastHub 後由 FastSetup 的一般權限部分清掉捷徑與登入啟動值（PR 9）。
 - 錯誤日誌：兩個程式都用 fast-common 的 `fast-log`。FastSetup 只有一般權限的部分寫日誌，因為日誌資料夾使用者改得到；錯誤經 `?` 時自動記下，只顯示不往上傳的要呼叫 `note` 或 `note_error`。結束代碼的意思見 `docs/design.md`。
 - fast-common 全部固定用 `3778f46`（未合併；其中 `log/` 經 Fable 與 Gemini 審查）。
-- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`97a0f31` 全部通過。
+- 測試：`crates/app/tests/windows.rs` 像使用者一樣操作整個程式，會占用鍵盤、滑鼠與剪貼簿，要加 `--ignored` 才跑。檢查 `rust (windows-latest)` 每次都在真正的 Windows 執行它；`setup` 執行安裝測試，並用 `tools/try_window.ps1` 操作 FastSetup 的視窗，截圖以 base64 寫在記錄裡。`3809937` 全部通過，包含捷徑、從視窗更新、Windows 的子程序測試。
 
 ## 審查狀態
 
-- Fable：`db49db8` 以前全部程式審過，含安全。`e3696d9..3fc99fd`（FastSetup 視窗與更新清單）也審過，沒有高風險意見，2 項中風險與低風險意見已修；**修正的差異 `3fc99fd..97a0f31` 還沒有人複查**。
-- 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7` 之後的差異沒有送過。
-- **待 ai-review 審查**：PR 8 合併前要有審查收據；發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
+- Fable：`db49db8` 以前全部程式審過，含安全；`e3696d9..3fc99fd` 也審過。沒有高風險意見，中低風險都已修。
+- 外部審查：`74d6b1e`、`4634fa7` 的程式分五份審完，意見都已處理；由付費 Claude API 完成，**不算 Gemini 審查**。`crates/core/src/secret.rs`、`testcases/secret.json` 與 `docs/design.md` 的密碼規則表被預檢擋下，不在範圍內。`4634fa7..e3696d9` 的差異沒有送過。
+- ai-review：`e3696d9..eeb74b1`（PR 8）審完，20 項意見，沒有高風險，15 項屬實並已在 `3809937` 修正。修正與捷徑要重審，拿到 PR 9 的審查收據才能合併。
+- **待審**：發佈前要以 ai-review 審完全部程式（含安全）並通過，由哪個模型審都算。
 - Claude 與 Codex 互看：還沒做。
 
 ## 未在真正的 Windows 驗證
@@ -25,11 +27,10 @@
 
 ## 下一步
 
-1. PR 8 送 ai-review，處理意見後合併進工作分支。差異約 5,800 行，要分份送。
+1. PR 9 取得 ai-review 收據後合併進工作分支（PR 8 會一起完成）。收據綁定提交，審完後不要再推送。
 2. 發佈前的 ai-review 完整審查。相同內容不重送。
-3. 開始功能表的捷徑：FastSetup 裝好後，沒有設定登入時啟動的人找不到地方開 FastHub。捷徑由 FastHub 以一般權限建立，還沒做。
-4. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
-5. 第一個正式版前：每版的 `.pdb` 要長期保存，發佈檔不含它；確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
+3. 截圖文字辨識，等 fast-common 的 FastOcr 可用。
+4. 第一個正式版前：每版的 `.pdb` 要長期保存，發佈檔不含它；確認 Mac 的命令列能用 Secure Enclave 簽章；準備離線金鑰的簡短步驟，由使用者在不上網的機器親自產生。兩把公鑰都要放進第一個正式版，事後補來不及。**建立金鑰要先得到使用者同意，不可自行建立。**
 
 ## 已試過，不要重做
 
