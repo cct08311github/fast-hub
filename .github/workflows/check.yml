@@ -1,0 +1,63 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --release
+
+  # Installs into Program Files of a computer that is thrown away afterwards.
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release -p fastsetup
+      - run: python tools/check_exe.py target/release/FastSetup.exe
+      - name: Build one that takes a key made only for this run
+        run: |
+          openssl ecparam -name prime256v1 -genkey -noout -out target/test.pem
+          export FASTSETUP_TEST_KEY=$(openssl ec -in target/test.pem -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -v -tx1 | tr -d ' \n')
+          cargo build --locked --release -p fastsetup --features test-key --target-dir target/test
+          if python tools/check_exe.py target/test/release/FastSetup.exe; then echo "the test key was not noticed"; exit 1; fi
+      - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo +stable install --locked cargo-deny@0.22.3
+      - run: cargo deny --locked check

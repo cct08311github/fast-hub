@@ -1,0 +1,16 @@
+[package]
+name = "fastsetup-core"
+description = "The rules of FastSetup: signatures, versions, and replacing a program so that it is never half there"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

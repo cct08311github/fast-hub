@@ -1,0 +1,91 @@
+{
+  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines` and `chosen`. A line is a name, or `find:hosts` for the offer to search in a tool that is not open.",
+  "cases": [
+    {"name": "asks after a pause, shows who answers first", "steps": [
+      {"at": 0, "type": "月結", "asks": []},
+      {"at": 59, "asks": []},
+      {"at": 60, "asks": ["files 月結", "hosts 月結"], "lines": []},
+      {"at": 80, "answer": "hosts", "to": "月結", "items": ["月結主機"], "lines": ["月結主機"], "chosen": "月結主機"},
+      {"at": 90, "answer": "files", "to": "月結", "items": ["a", "b"], "lines": ["a", "b", "月結主機"], "chosen": "月結主機"}
+    ]},
+    {"name": "typing on asks only for the last text", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 50, "type": "ab"},
+      {"at": 60, "asks": []},
+      {"at": 110, "asks": ["files ab", "hosts ab"]}
+    ]},
+    {"name": "an answer to an old text is dropped and the new text asked", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 100, "type": "ab"},
+      {"at": 160, "asks": []},
+      {"at": 170, "answer": "files", "to": "a", "items": ["old"], "lines": []},
+      {"at": 170, "asks": ["files ab"]},
+      {"at": 180, "answer": "files", "to": "ab", "items": ["new"], "lines": ["new"], "chosen": "new"}
+    ]},
+    {"name": "a tool that hangs holds up only itself", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": ["h"], "lines": ["h"]},
+      {"at": 1059, "late": []},
+      {"at": 1060, "late": ["files"], "lines": ["h"]},
+      {"at": 2000, "type": "ab"},
+      {"at": 2060, "asks": ["hosts ab"]},
+      {"at": 2070, "answer": "hosts", "to": "ab", "items": ["h2"], "lines": ["h2"]}
+    ]},
+    {"name": "a late answer that still fits is shown", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 3000, "answer": "files", "to": "a", "items": ["x"], "lines": ["x"], "late": ["hosts"]}
+    ]},
+    {"name": "old entries stay until the new answer, and go when it does not come", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"], "lines": ["x", "y"], "chosen": "x"},
+      {"at": 70, "choose": "y", "chosen": "y"},
+      {"at": 100, "type": "ab", "lines": ["x", "y"], "chosen": "x"},
+      {"at": 160, "asks": ["files ab"]},
+      {"at": 1160, "late": ["files", "hosts"], "lines": [], "chosen": null}
+    ]},
+    {"name": "a tool that is switched off is not asked again until the box opens anew", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "reply": "off", "lines": []},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "ab"},
+      {"at": 160, "asks": ["hosts ab"]},
+      {"at": 170, "answer": "hosts", "to": "ab", "items": []},
+      {"at": 200, "close": true, "lines": []},
+      {"at": 300, "type": "a"},
+      {"at": 360, "asks": ["files a", "hosts a"]}
+    ]},
+    {"name": "a tool that is not open offers its own search", "steps": [
+      {"at": 0, "type": "db"},
+      {"at": 60, "asks": ["files db", "hosts db"]},
+      {"at": 70, "answer": "hosts", "to": "db", "reply": "not running", "lines": ["find:hosts"], "chosen": "find:hosts"}
+    ]},
+    {"name": "many files leave room for hosts", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"]},
+      {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3", "h4"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "h1", "h2", "h3"]}
+    ]},
+    {"name": "the mark never stays on a line that is no longer shown", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"]},
+      {"at": 75, "choose": "f8", "chosen": "f8"},
+      {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3"], "chosen": "f1"}
+    ]},
+    {"name": "passwords are never listed, only the way to them", "steps": [
+      {"at": 0, "type": "密碼", "lines": ["開啟保險箱"], "chosen": "開啟保險箱"},
+      {"at": 10, "type": "PASS", "lines": ["開啟保險箱"]}
+    ]},
+    {"name": "an empty box asks and shows nothing", "steps": [
+      {"at": 0, "type": "   "},
+      {"at": 100, "asks": [], "lines": [], "chosen": null}
+    ]}
+  ]
+}
