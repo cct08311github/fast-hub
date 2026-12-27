@@ -19,6 +19,7 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 fastsetup-core = { path = "../setup-core" }
+fast-log = { git = "https://github.com/cct08311github/fast-common", rev = "aeecc284a81ef37e4114999bf9bcb56b2d98cb98" }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",

@@ -111,6 +111,10 @@ fn raise(order: &str, products: &[Product]) -> io::Result<bool> {
         .map_or_else(std::env::current_exe, Ok)?;
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
     let code = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
+    if code != 0 {
+        // 1 says that something was refused, and `_state\report.txt` says why. The others are crashes and the like.
+        fast_log::error("Raised", code as i32);
+    }
     match fs::read_to_string(raised::report(&place)) {
         Ok(report) if code <= 1 && !report.is_empty() => print!("{report}"),
         _ => println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。"),

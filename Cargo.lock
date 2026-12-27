@@ -34,6 +34,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast-log"
+version = "0.1.0"
+source = "git+https://github.com/cct08311github/fast-common?rev=aeecc284a81ef37e4114999bf9bcb56b2d98cb98#aeecc284a81ef37e4114999bf9bcb56b2d98cb98"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fast-protocol"
 version = "0.1.0"
 source = "git+https://github.com/cct08311github/fast-common?rev=ecdac1a#ecdac1a55a0a501dcfd1429cd5376127699c0ca1"
@@ -65,6 +73,7 @@ dependencies = [
 name = "fastsetup"
 version = "0.1.0"
 dependencies = [
+ "fast-log",
  "fastsetup-core",
  "windows-sys 0.61.2",
 ]

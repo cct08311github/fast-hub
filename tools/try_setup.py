@@ -70,6 +70,14 @@ for path in (programs, PDF, PDF / "FastPdf.exe", PDF / "ocr", PDF / "ocr/data.bi
         assert any("ALL APPLICATION PACKAGES" in rule for rule in about["rules"])
 assert not (programs / "_incoming").exists()
 
+# What went wrong is in the log of the user, by a number and without the folder.
+log = pathlib.Path(os.environ["LOCALAPPDATA"]) / "FastSetup" / "Logs" / "errors.log"
+assert not log.read_text()
+expect(2, "list", work / "nobody has this")
+noted = log.read_text()
+print(noted)
+assert "kind=error stage=List at=main.rs:" in noted and "code=0x00000003" in noted and "nobody" not in noted
+
 # A program that is running is not replaced, and nothing is changed.
 program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
 release("FastPdf", "1.10.0", {"FastPdf.exe": program})

@@ -18,9 +18,11 @@ fn main() -> std::process::ExitCode {
             arguments.collect::<Result<_, _>>().map_err(|_| std::io::Error::other("無法讀懂參數。"))?;
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         match arguments[..] {
-            ["list", folder] => user::list(folder.as_ref()),
-            ["install", folder, ref products @ ..] if !products.is_empty() => user::install(folder.as_ref(), products),
-            ["remove", ref products @ ..] if !products.is_empty() => user::remove(products),
+            ["list", folder] => noted("List", || user::list(folder.as_ref())),
+            ["install", folder, ref products @ ..] if !products.is_empty() => {
+                noted("Install", || user::install(folder.as_ref(), products))
+            }
+            ["remove", ref products @ ..] if !products.is_empty() => noted("Remove", || user::remove(products)),
             [raised::INSTALL, folder, ref products @ ..] if !products.is_empty() => raised::install(folder, products),
             [raised::REMOVE, ref products @ ..] if !products.is_empty() => raised::remove(products),
             _ => Err(std::io::Error::other(user::USAGE)),
@@ -35,6 +37,23 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::from(2)
         }
     }
+}
+
+/// Does what the user asked for with the log open. Only for the part with the rights of the user: raised, writing to
+/// a folder that the user can change would let them choose what is written to. How that part ended is noted here.
+#[cfg(windows)]
+fn noted(stage: &'static str, work: impl FnOnce() -> std::io::Result<bool>) -> std::io::Result<bool> {
+    if let Ok(folder) = win::user_folder() {
+        fast_log::start(&folder.join("FastSetup"), env!("CARGO_PKG_VERSION"));
+        fast_log::catch_crashes();
+    }
+    let result = work();
+    // What FastSetup says in its own words, such as that nobody agreed to raise it, is no error of the program.
+    if let Some(error) = result.as_ref().err().filter(|error| error.kind() != std::io::ErrorKind::Other) {
+        fast_log::error(stage, error);
+    }
+    fast_log::end();
+    result
 }
 
 #[cfg(not(windows))]
