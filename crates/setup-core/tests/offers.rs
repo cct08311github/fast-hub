@@ -211,7 +211,8 @@ fn tells_which_releases_cannot_be_used() {
     assert_eq!(look.offers.len(), 1);
     let names: Vec<_> = look.unusable.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["a folder.fastsig", "b stranger.fastsig"]);
-    assert!(matches!(look.unusable[0].1, Refusal::Files(_)));
+    // Not of the kind "other", which is for FastSetup's own words: the Windows part notes this one in the log.
+    assert!(matches!(&look.unusable[0].1, Refusal::Files(error) if error.kind() == std::io::ErrorKind::InvalidInput));
     assert!(matches!(look.unusable[1].1, Refusal::Signature));
 }
 

@@ -10,6 +10,7 @@ mod place;
 mod release;
 
 pub use offers::{look, no_updates, updates, Found, Kind, Look, Offer};
+pub use panel::clean;
 pub use place::{copy_small, read_small, Installed, Place, Step};
 pub use release::{Key, Product, Release, Version, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
 

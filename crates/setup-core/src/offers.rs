@@ -128,7 +128,8 @@ fn find(folder: &Path, keys: &[Key]) -> io::Result<(Vec<Found>, Unusable)> {
 fn read(path: &Path, keys: &[Key]) -> Result<Release, Refusal> {
     // Follows links. Anything else, such as a pipe, could keep the reader waiting for ever.
     if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::other("這不是一般的檔案").into());
+        // Not of the kind "other", which stands for what FastSetup says in its own words: this is noted in the log.
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "這不是一般的檔案").into());
     }
     Release::read(read_small(path)?, keys)
 }

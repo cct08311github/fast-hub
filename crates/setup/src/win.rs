@@ -5,14 +5,15 @@ use std::{
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
 
+use fastsetup_core::{Place, Product};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenElevationType,
@@ -25,18 +26,23 @@ use windows_sys::Win32::{
     },
     System::{
         Com::CoTaskMemFree,
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        },
         LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
+        Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
         SystemServices::{PROCESS_MITIGATION_CHILD_PROCESS_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY},
         Threading::{
-            GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcessToken, ProcessChildProcessPolicy,
-            ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy, WaitForSingleObject, INFINITE,
-            PROCESS_MITIGATION_POLICY,
+            GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
+            ProcessChildProcessPolicy, ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW,
+            SetProcessMitigationPolicy, WaitForSingleObject, INFINITE, PROCESS_MITIGATION_POLICY, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
     UI::{
         Shell::{
-            FOLDERID_LocalAppData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW,
-            SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+            FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW,
+            SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
         },
         WindowsAndMessaging::SW_HIDE,
     },
@@ -63,6 +69,19 @@ pub fn only_system_libraries() -> io::Result<()> {
     check(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) })
 }
 
+/// Whether the user wants programs to be dark.
+pub fn is_dark() -> bool {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let (mut light, mut size) = (1u32, 4u32);
+    // SAFETY: the texts end with zero, and four bytes are asked for. Without the value `light` stays as it is.
+    unsafe {
+        let to = (&raw mut light).cast();
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), to, &mut size);
+    }
+    light == 0
+}
+
 /// `Program Files\Fast`. Windows is asked, because the user can change the variables of the environment.
 pub fn programs_folder() -> io::Result<PathBuf> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("Fast"))
@@ -70,6 +89,78 @@ pub fn programs_folder() -> io::Result<PathBuf> {
 
 pub fn user_folder() -> io::Result<PathBuf> {
     known_folder(&FOLDERID_LocalAppData)
+}
+
+pub fn downloads_folder() -> io::Result<PathBuf> {
+    known_folder(&FOLDERID_Downloads)
+}
+
+/// Whether `path` is the folder or lies in it: compared without case and by whole names, both without links.
+pub fn is_in(path: &Path, folder: &Path) -> bool {
+    let full = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    starts_with(&full(path), &full(folder))
+}
+
+fn starts_with(path: &Path, folder: &Path) -> bool {
+    let mut parts = path.components();
+    folder.components().all(|wanted| {
+        let lower = |part: std::path::Component| part.as_os_str().to_string_lossy().to_lowercase();
+        parts.next().is_some_and(|part| lower(part) == lower(wanted))
+    })
+}
+
+/// Which of the programs run now, only for showing: a process that cannot be asked is left out, and the raised part
+/// looks again. FastSetup, which may be running right now, is never among them.
+pub fn running(place: &Place, products: &[Product]) -> io::Result<Vec<Product>> {
+    let folders: Vec<(Product, PathBuf)> = products
+        .iter()
+        .filter(|&&product| product != Product::FastSetup)
+        // A folder that is not there has nothing running in it.
+        .filter_map(|&product| Some((product, fs::canonicalize(place.program(product)).ok()?)))
+        .collect();
+    let mut found = Vec::new();
+    if folders.is_empty() {
+        return Ok(found);
+    }
+    // SAFETY: no pointers; the handle is closed when `snapshot` goes.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a handle that is open and owned by nothing else.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    // SAFETY: a structure of numbers, for which zero is a value.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: the snapshot is open and the structure has the size it says.
+    let mut is_there = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while is_there {
+        if let Some(path) = program_of(entry.th32ProcessID) {
+            let path = fs::canonicalize(&path).unwrap_or(path);
+            let inside = folders.iter().filter(|(_, folder)| starts_with(&path, folder));
+            found.extend(inside.map(|&(product, _)| product));
+        }
+        // SAFETY: as above.
+        is_there = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    Ok(Product::ALL.into_iter().filter(|product| found.contains(product)).collect())
+}
+
+/// The program file of a process, as far as this user may ask.
+fn program_of(id: u32) -> Option<PathBuf> {
+    // SAFETY: no pointers.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    if process.is_null() {
+        return None;
+    }
+    // SAFETY: a handle that is open and owned by nothing else.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut text = vec![0u16; 33_000];
+    let mut length = text.len() as u32;
+    let handle = process.as_raw_handle();
+    // SAFETY: the buffer is as long as is said.
+    let result = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, text.as_mut_ptr(), &mut length) };
+    (result != 0).then(|| std::ffi::OsString::from_wide(&text[..length as usize]).into())
 }
 
 fn known_folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
@@ -231,15 +322,18 @@ fn final_path(file: &File) -> io::Result<String> {
 }
 
 /// Starts a program as administrator, waits for it, and returns its exit code and the number of its process. That
-/// number is 0, which no process that writes a report has, when Windows does not tell it.
-pub fn run_raised(program: &Path, arguments: &str) -> io::Result<(u32, u32)> {
+/// number is 0, which no process that writes a report has, when Windows does not tell it. `owner` is the window that
+/// the question for consent belongs to, or 0. The calling thread must have started COM.
+pub fn run_raised(program: &Path, arguments: &str, owner: isize) -> io::Result<(u32, u32)> {
     let program = wide(real_path(program)?);
     let (verb, arguments) = (wide("runas"), wide(arguments));
     // SAFETY: the texts live through the call, and the handle is closed.
     unsafe {
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS,
+            // Not left to another thread: this one may end right after the call.
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            hwnd: owner as *mut core::ffi::c_void,
             lpVerb: verb.as_ptr(),
             lpFile: program.as_ptr(),
             lpParameters: arguments.as_ptr(),
@@ -293,6 +387,24 @@ mod tests {
     use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_FAILED, WAIT_TIMEOUT};
 
     use super::*;
+
+    #[test]
+    fn a_path_lies_in_a_folder_only_by_whole_names() {
+        let folder = Path::new(r"C:\Program Files\Fast\FastPdf");
+        assert!(starts_with(Path::new(r"c:\program files\FAST\fastpdf\FastPdf.exe"), folder));
+        assert!(starts_with(Path::new(r"C:\Program Files\Fast\FastPdf\a\b.exe"), folder));
+        assert!(!starts_with(Path::new(r"C:\Program Files\Fast\FastPdf2\FastPdf.exe"), folder));
+        assert!(!starts_with(Path::new(r"C:\Program Files\Fast"), folder));
+        assert!(!starts_with(Path::new(r"D:\Program Files\Fast\FastPdf\a.exe"), folder));
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_folder() {
+        let program = std::env::current_exe().unwrap();
+        assert!(is_in(&program, program.parent().unwrap()));
+        let own = program_of(std::process::id()).unwrap();
+        assert!(is_in(&own, program.parent().unwrap()));
+    }
 
     #[test]
     fn only_an_ended_process_has_a_result() {

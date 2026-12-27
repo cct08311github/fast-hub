@@ -1,9 +1,16 @@
+//! Embeds the icon, the version and the manifest.
+#[path = "../../tools/resources.rs"]
+mod resources;
+
 fn main() {
-    println!("cargo:rerun-if-changed=FastSetup.manifest");
+    // The key is built into the program.
     println!("cargo:rerun-if-env-changed=FASTSETUP_TEST_KEY");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("FastSetup.manifest");
-        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
-    }
+    resources::embed(&resources::Program {
+        manifest: "FastSetup.manifest",
+        icon: "fast-setup.ico",
+        description: "FastSetup 安裝與更新",
+        internal_name: "fast-setup",
+        file_name: "FastSetup.exe",
+        product_name: "FastSetup",
+    });
 }

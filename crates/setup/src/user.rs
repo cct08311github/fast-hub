@@ -1,21 +1,29 @@
-//! The part with the rights of the user: finds releases, shows them, hands them over and reports the result.
-//! What it finds out is only for showing. The raised part checks everything again.
+//! The part with the rights of the user: finds releases, hands them over and reports the result. What it finds out
+//! is only for showing; the raised part checks everything again. Nothing is printed here, but what goes wrong is noted.
 use std::{
     fs::{self, File, OpenOptions},
-    io,
-    os::windows::fs::OpenOptionsExt,
+    io::{self, Read, Write},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    time::SystemTime,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime},
 };
 
-use fastsetup_core::{
-    copy_small, read_small, Place, Product, Refusal, Release, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES,
-};
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use fastsetup_core::{Kind, Look, Place, Product, Refusal, MOST_ARCHIVE_BYTES};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
 
 use crate::{keys, raised, win};
 
-pub const USAGE: &str = "FastSetup list <資料夾>\nFastSetup install <資料夾> <工具>…\nFastSetup remove <工具>…";
+/// Said when the user was raised through UAC: an administrator would make the copies in a folder that the user
+/// controls.
+pub const RAISED_BY_UAC: &str = "請從一般的命令列執行，不要用系統管理員身分；需要權限時 FastSetup 會自己詢問。";
+const CANCELLED: &str = "已取消，沒有變更任何東西。";
+/// How much is copied before `stop` is looked at again.
+const PART: usize = 1 << 20;
+/// Handed folders that were changed longer ago are left over from a run that was cut off.
+const LEFT_OVER: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most that the file with the remembered folder may have.
+const MOST_SETTING_BYTES: u64 = 32 * 1024;
 
 /// An error that is in the log, with the place of the `?` that it came through.
 pub struct Noted(pub io::Error);
@@ -56,110 +64,173 @@ fn note(refusal: &Refusal) {
     }
 }
 
-struct Found {
-    release: Release,
-    signed_list: PathBuf,
-}
-
-impl Found {
-    /// The archive lies beside the signed list and has the same name.
-    fn archive(&self) -> PathBuf {
-        self.signed_list.with_extension("zip")
-    }
-}
-
-pub fn list(folder: &Path) -> Result<bool> {
+/// What the folder offers, next to what is installed.
+pub fn look(folder: Option<&Path>) -> Result<Look> {
     let place = Place::new(win::programs_folder()?);
-    for found in find(folder)? {
-        // Asked first: what is wrong with the state is noted also when the missing archive is what is shown.
-        let checked = place.check_version(&found.release);
-        if let Err(refusal) = &checked {
-            note(refusal);
-        }
-        let note = match checked {
-            _ if !found.archive().is_file() => "缺少壓縮檔".to_owned(),
-            Ok(()) => "可安裝".to_owned(),
-            Err(refusal) => refusal.to_string(),
-        };
-        println!("{} {}　{note}", found.release.product, found.release.version);
-    }
-    Ok(true)
+    Ok(fastsetup_core::look(&place, folder, &keys()))
 }
 
-/// The newest release of each program in the folder.
-fn find(folder: &Path) -> Result<Vec<Found>> {
-    let keys = keys();
-    let mut all: Vec<Found> = Vec::new();
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.extension().is_none_or(|end| end != "fastsig") {
-            continue;
-        }
-        match read_small(&path).map_err(Refusal::from).and_then(|bytes| Release::read(bytes, &keys)) {
-            Ok(release) => all.push(Found { release, signed_list: path }),
-            Err(refusal) => {
-                note(&refusal);
-                println!("{}　{refusal}", path.display());
+/// For the command line, where a folder that cannot be listed is an error.
+pub fn look_into(folder: &Path) -> Result<Look> {
+    let mut look = look(Some(folder))?;
+    match look.trouble.take() {
+        Some(error) => Err(error.into()),
+        None => Ok(look),
+    }
+}
+
+/// Notes what a look could not do: the folder, releases that cannot be used, and with `has_offers` also what is
+/// wrong with what is offered or installed.
+pub fn note_troubles(look: &Look, has_offers: bool) {
+    if let Some(error) = &look.trouble {
+        note_error(error);
+    }
+    look.unusable.iter().for_each(|(_, refusal)| note(refusal));
+    if has_offers {
+        for offer in &look.offers {
+            if let Kind::Refused(refusal) = &offer.kind {
+                note(refusal);
             }
         }
     }
-    all.sort_by_key(|found| (found.release.product.name(), std::cmp::Reverse(found.release.version)));
-    all.dedup_by_key(|found| found.release.product);
-    Ok(all)
 }
 
-pub fn install(folder: &Path, products: &[&str]) -> Result<bool> {
-    // Raised through UAC, an administrator would make the copies in a folder that the user controls. Refused also
-    // when Windows does not tell.
+/// How far an installation is.
+pub enum Progress {
+    /// The files of the `.1`th program of `.2` are being copied.
+    Copying(Product, usize, usize),
+    /// From now on nothing can be stopped.
+    Raising,
+}
+
+/// How a run of the raised part ended, and what is to be shown about it.
+pub struct Ended {
+    pub code: u32,
+    /// Whether the text is the report of the raised part, and not that there is none.
+    pub is_reported: bool,
+    pub text: String,
+}
+
+/// Raised, network drives may be missing and the user may be another one. So the files are copied here first. Setting
+/// `stop` cancels, as long as nothing was raised: whoever finds it unset when setting it has cancelled in time.
+pub fn install(
+    look: &Look,
+    products: &[Product],
+    owner: isize,
+    tell: &dyn Fn(Progress),
+    stop: &AtomicBool,
+) -> Result<Ended> {
+    // Refused also when Windows does not tell.
     if !matches!(win::is_raised_by_uac(), Ok(false)) {
-        return Err(
-            io::Error::other("請從一般的命令列執行，不要用系統管理員身分；需要權限時 FastSetup 會自己詢問。").into()
-        );
+        return Err(io::Error::other(RAISED_BY_UAC).into());
     }
-    let products = known(products)?;
-    let found = find(folder)?;
-    // Raised, network drives may be missing and the user may be another one. So the files are copied here first.
-    let handed = win::user_folder()?.join(format!("Fast\\Setup-{}", std::process::id()));
-    fs::create_dir_all(&handed)?;
-    let result = hand_over(&found, &products, &handed);
+    let folder = win::user_folder()?.join("Fast");
+    fs::create_dir_all(&folder)?;
+    clear_left_over(&folder, SystemTime::now());
+    let handed = folder.join(format!("Setup-{}", std::process::id()));
+    // One that an earlier installation of this run could not delete.
+    match fs::remove_dir_all(&handed) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => note_error(&error),
+        _ => {}
+    }
+    // Made new, so that nothing that was there before is written into.
+    fs::create_dir(&handed)?;
+    let result = hand_over(look, products, &handed, owner, tell, stop);
     if let Err(error) = fs::remove_dir_all(&handed) {
         note_error(&error);
     }
     result
 }
 
-fn hand_over(found: &[Found], products: &[Product], handed: &Path) -> Result<bool> {
+/// Deletes the handed folders that earlier runs left, as far as it can. Only real folders of exactly that name
+/// directly in `folder`, which must itself be no link, so that nothing elsewhere is reached.
+fn clear_left_over(folder: &Path, now: SystemTime) {
+    if !is_real_folder(folder) {
+        return;
+    }
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let digits = name.to_str().and_then(|name| name.strip_prefix("Setup-"));
+        let is_handed = digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        let path = entry.path();
+        if !is_handed || !is_real_folder(&path) {
+            continue;
+        }
+        let changed = entry.metadata().and_then(|about| about.modified()).ok();
+        let age = changed.and_then(|changed| now.duration_since(changed).ok());
+        if age.is_some_and(|age| age > LEFT_OVER) {
+            // Does not follow links that lie inside.
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// A folder that is neither a link nor redirected in another way.
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|about| about.is_dir() && about.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+fn hand_over(
+    look: &Look,
+    products: &[Product],
+    handed: &Path,
+    owner: isize,
+    tell: &dyn Fn(Progress),
+    stop: &AtomicBool,
+) -> Result<Ended> {
     // Without junctions, which the raised part refuses.
     let handed = win::real_path(handed)?;
-    for product in products {
-        let found = found
-            .iter()
-            .find(|found| found.release.product == *product)
+    for (at, product) in products.iter().enumerate() {
+        let offer = look.offers.iter().find(|offer| offer.product == *product);
+        let found = offer
+            .and_then(|offer| offer.release.as_ref())
             .ok_or_else(|| io::Error::other(format!("資料夾裡沒有可用的 {product}。")))?;
-        copy(&found.signed_list, &handed.join(format!("{product}.fastsig")), MOST_RELEASE_BYTES)?;
-        copy(&found.archive(), &handed.join(format!("{product}.zip")), MOST_ARCHIVE_BYTES)?;
+        tell(Progress::Copying(*product, at + 1, products.len()));
+        // What was shown is what is handed over: the signed list is not read again.
+        File::create_new(handed.join(format!("{product}.fastsig")))?.write_all(found.release.bytes())?;
+        // The raised part checks the archive against the signed list.
+        let from = File::open(&found.archive)?;
+        let mut to = File::create_new(handed.join(format!("{product}.zip")))?;
+        copy_until(from, &mut to, MOST_ARCHIVE_BYTES, stop)?;
     }
     let handed = handed.to_str().ok_or_else(|| io::Error::other("使用者資料夾的名稱無法使用。"))?;
-    raise(&format!("{} \"{handed}\"", raised::INSTALL), products)
+    // Set here, so that a later wish to stop finds it set and knows that it is too late.
+    if stop.swap(true, Ordering::SeqCst) {
+        return Err(io::Error::other(CANCELLED).into());
+    }
+    tell(Progress::Raising);
+    raise(&format!("{} \"{handed}\"", raised::INSTALL), products, owner)
 }
 
-fn copy(from: &Path, to: &Path, most: u64) -> Result<()> {
-    Ok(copy_small(File::open(from)?, &mut File::create_new(to)?, most)?)
+/// Copies a file in parts, fails when it is longer than allowed, and stops between parts when asked to.
+fn copy_until(mut from: impl Read, to: &mut impl Write, most: u64, stop: &AtomicBool) -> io::Result<()> {
+    let mut part = vec![0; PART];
+    let mut total = 0u64;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(io::Error::other(CANCELLED));
+        }
+        let length = match from.read(&mut part) {
+            Ok(0) => return Ok(()),
+            Ok(length) => length,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        total += length as u64;
+        if total > most {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        to.write_all(&part[..length])?;
+    }
 }
 
-pub fn remove(products: &[&str]) -> Result<bool> {
-    raise(raised::REMOVE, &known(products)?)
+pub fn remove(products: &[Product], owner: isize) -> Result<Ended> {
+    raise(raised::REMOVE, products, owner)
 }
 
-fn known(names: &[&str]) -> io::Result<Vec<Product>> {
-    names
-        .iter()
-        .map(|name| Product::from_name(name).ok_or_else(|| io::Error::other(format!("不認得 {name}。"))))
-        .collect()
-}
-
-/// Starts the raised part and shows what it reports.
-fn raise(order: &str, products: &[Product]) -> Result<bool> {
+/// Starts the raised part and takes what it reports.
+fn raise(order: &str, products: &[Product], owner: isize) -> Result<Ended> {
     let place = Place::new(win::programs_folder()?);
     // The installed FastSetup does the work, because nobody but an administrator can have changed it. While it is
     // replaced it can be missing, and then the one before is there.
@@ -179,7 +250,7 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
     };
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
     let started = SystemTime::now();
-    let (code, writer) = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
+    let (code, writer) = win::run_raised(&program, &format!("{order} {}", names.join(" ")), owner)?;
     if code > raised::REFUSED {
         fast_log::error("Raised", code as i32);
     }
@@ -189,8 +260,10 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
         raised::is_of_this_run(changed, started).then(|| fs::read_to_string(&path)).transpose()
     });
     let text = read.as_ref().and_then(|read| read.as_ref().ok()?.as_deref());
-    match text.filter(|text| raised::has_report(code) && !text.is_empty()) {
-        Some(report) => print!("{report}"),
+    let report = text.filter(|text| raised::has_report(code) && !text.is_empty());
+    let is_reported = report.is_some();
+    let text = match report {
+        Some(report) => report.to_owned(),
         None => {
             // Only a code that promises a report makes its absence an error.
             if raised::has_report(code) {
@@ -199,8 +272,115 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
                     _ => fast_log::error("Setup", "NoReport"),
                 }
             }
-            println!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請用 list 確認目前的版本，再試一次。");
+            format!("FastSetup 沒有回報結果（代碼 0x{code:08X}）。請用 list 確認目前的版本，再試一次。\n")
         }
+    };
+    Ok(Ended { code, is_reported, text })
+}
+
+/// `%LOCALAPPDATA%\FastSetup`, where the log and the remembered folder are.
+pub fn own_folder() -> Option<PathBuf> {
+    Some(win::user_folder().ok()?.join("FastSetup"))
+}
+
+/// The folder with the releases that the user chose before. Anything but an absolute path is ignored.
+pub fn remembered(own: &Path) -> Option<PathBuf> {
+    let mut bytes = Vec::new();
+    let read =
+        File::open(own.join("folder.txt")).and_then(|file| file.take(MOST_SETTING_BYTES + 1).read_to_end(&mut bytes));
+    if let Err(error) = read {
+        if error.kind() != io::ErrorKind::NotFound {
+            note_error(&error);
+        }
+        return None;
     }
-    Ok(code == 0)
+    if bytes.len() as u64 > MOST_SETTING_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let path = PathBuf::from(text.trim_end_matches(['\r', '\n']));
+    path.is_absolute().then_some(path)
+}
+
+/// Written as a new file and then renamed, so that a cut leaves the old or the new one.
+pub fn remember(own: &Path, folder: &Path) -> Result<()> {
+    let text = folder.to_str().ok_or_else(|| io::Error::other("the name of the folder is not text"))?;
+    fs::create_dir_all(own)?;
+    let new = own.join("folder.new");
+    let mut file = File::create(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&new, own.join("folder.txt"))?;
+    Ok(())
+}
+
+/// Where to look when the user never chose: beside this program, unless it is the installed one, else in Downloads.
+pub fn first_folder() -> Option<PathBuf> {
+    let programs = win::programs_folder().ok()?;
+    let beside = std::env::current_exe().ok().and_then(|file| Some(file.parent()?.to_owned()));
+    beside.filter(|folder| !win::is_in(folder, &programs)).or_else(|| win::downloads_folder().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty folder beside the test program, which lies in the folder of the build.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::current_exe().unwrap().with_extension(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn only_left_over_handed_folders_are_cleared() {
+        let folder = scratch("left-over");
+        let cleared = ["Setup-1", "Setup-4294967295"];
+        let kept = ["Setup-", "Setup-1a", "Setup-1.old", "setup-2", "Other"];
+        for name in cleared.iter().chain(&kept) {
+            fs::create_dir_all(folder.join(name).join("inside")).unwrap();
+        }
+        fs::write(folder.join("Setup-3"), "a file").unwrap();
+        // Not old yet.
+        clear_left_over(&folder, SystemTime::now());
+        assert!(cleared.iter().all(|name| folder.join(name).exists()));
+        clear_left_over(&folder, SystemTime::now() + 2 * LEFT_OVER);
+        assert!(cleared.iter().all(|name| !folder.join(name).exists()));
+        assert!(kept.iter().all(|name| folder.join(name).join("inside").exists()));
+        assert!(folder.join("Setup-3").is_file());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn copying_stops_and_has_a_limit() {
+        let data = vec![7u8; PART + 5];
+        let stop = AtomicBool::new(false);
+        let mut to = Vec::new();
+        copy_until(&data[..], &mut to, data.len() as u64, &stop).unwrap();
+        assert_eq!(to, data);
+        let too_long = copy_until(&data[..], &mut Vec::new(), PART as u64, &stop).unwrap_err();
+        assert_eq!(too_long.kind(), io::ErrorKind::FileTooLarge);
+        stop.store(true, Ordering::SeqCst);
+        let mut to = Vec::new();
+        assert_eq!(copy_until(&data[..], &mut to, u64::MAX, &stop).unwrap_err().to_string(), CANCELLED);
+        assert!(to.is_empty());
+    }
+
+    #[test]
+    fn only_an_absolute_folder_is_remembered() {
+        let own = scratch("setting");
+        assert_eq!(remembered(&own), None);
+        assert!(remember(&own, Path::new(r"C:\a b\發佈")).is_ok());
+        assert_eq!(remembered(&own), Some(PathBuf::from(r"C:\a b\發佈")));
+        assert!(remember(&own, Path::new(r"D:\other")).is_ok());
+        assert_eq!(remembered(&own), Some(PathBuf::from(r"D:\other")));
+        let long = [b"C:\\".as_slice(), &vec![b'a'; MOST_SETTING_BYTES as usize]].concat();
+        for bad in [b"relative".as_slice(), b"C:", b"", b"\xff", &long] {
+            fs::write(own.join("folder.txt"), bad).unwrap();
+            assert_eq!(remembered(&own), None);
+        }
+        fs::remove_dir_all(&own).unwrap();
+    }
 }
