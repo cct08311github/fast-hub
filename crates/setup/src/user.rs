@@ -22,11 +22,34 @@ pub type Result<T> = std::result::Result<T, Noted>;
 impl From<io::Error> for Noted {
     #[track_caller]
     fn from(error: io::Error) -> Self {
-        // What FastSetup says in its own words, such as that nobody agreed to raise it, is no error of the program.
-        if error.kind() != io::ErrorKind::Other {
-            fast_log::error("Setup", &error);
-        }
+        note_error(&error);
         Self(error)
+    }
+}
+
+#[track_caller]
+fn note_error(error: &io::Error) {
+    // What FastSetup says in its own words, such as that nobody agreed to raise it, is no error of the program.
+    if error.kind() != io::ErrorKind::Other {
+        fast_log::error("Setup", error);
+    }
+}
+
+/// For a refusal that is only shown and goes no further: notes it when it is an error of files or of the state.
+#[track_caller]
+fn note(refusal: &Refusal) {
+    match refusal {
+        Refusal::Files(error) => note_error(error),
+        Refusal::StateDamaged(_) => fast_log::error("Setup", "StateDamaged"),
+        Refusal::Signature
+        | Refusal::Unreadable
+        | Refusal::OtherProduct
+        | Refusal::Content
+        | Refusal::Older { .. }
+        | Refusal::SameVersionDiffers
+        | Refusal::InUse(_)
+        | Refusal::NotInstalled(_)
+        | Refusal::IsFastSetup => {}
     }
 }
 
@@ -45,7 +68,12 @@ impl Found {
 pub fn list(folder: &Path) -> Result<bool> {
     let place = Place::new(win::programs_folder()?);
     for found in find(folder)? {
-        let note = match place.check_version(&found.release) {
+        // Asked first: what is wrong with the state is noted also when the missing archive is what is shown.
+        let checked = place.check_version(&found.release);
+        if let Err(refusal) = &checked {
+            note(refusal);
+        }
+        let note = match checked {
             _ if !found.archive().is_file() => "缺少壓縮檔".to_owned(),
             Ok(()) => "可安裝".to_owned(),
             Err(refusal) => refusal.to_string(),
@@ -66,7 +94,10 @@ fn find(folder: &Path) -> Result<Vec<Found>> {
         }
         match read_small(&path).map_err(Refusal::from).and_then(|bytes| Release::read(bytes, &keys)) {
             Ok(release) => all.push(Found { release, signed_list: path }),
-            Err(refusal) => println!("{}　{refusal}", path.display()),
+            Err(refusal) => {
+                note(&refusal);
+                println!("{}　{refusal}", path.display());
+            }
         }
     }
     all.sort_by_key(|found| (found.release.product.name(), std::cmp::Reverse(found.release.version)));
@@ -81,7 +112,9 @@ pub fn install(folder: &Path, products: &[&str]) -> Result<bool> {
     let handed = win::user_folder()?.join(format!("Fast\\Setup-{}", std::process::id()));
     fs::create_dir_all(&handed)?;
     let result = hand_over(&found, &products, &handed);
-    let _ = fs::remove_dir_all(&handed);
+    if let Err(error) = fs::remove_dir_all(&handed) {
+        note_error(&error);
+    }
     result
 }
 
@@ -133,7 +166,16 @@ fn raise(order: &str, products: &[Product]) -> Result<bool> {
     }
     match fs::read_to_string(raised::report(&place)) {
         Ok(report) if raised::has_report(code) && !report.is_empty() => print!("{report}"),
-        _ => println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。"),
+        unread => {
+            // Only a code that promises a report makes its absence an error.
+            if raised::has_report(code) {
+                match unread {
+                    Err(error) => note_error(&error),
+                    Ok(_) => fast_log::error("Setup", "NoReport"),
+                }
+            }
+            println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。");
+        }
     }
     Ok(code == 0)
 }

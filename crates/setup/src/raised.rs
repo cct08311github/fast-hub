@@ -19,7 +19,8 @@ pub const REMOVE: &str = "raised-remove";
 /// The exit code when the only trouble is that something may not be done, such as installing an older version. Told
 /// to the user, and no error of the program.
 pub const REFUSED: u32 = 1;
-/// Together with an error code of Windows: files could not be read or written, or are damaged.
+/// Together with an error code of Windows: files could not be read or written, or the note about the installed
+/// version is damaged. Damaged release files are refused with `REFUSED`.
 const FAILED: u32 = 0x8007_0000;
 
 /// Whether a run that ended with this code wrote a report. Crashes have other codes.

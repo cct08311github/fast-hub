@@ -117,6 +117,10 @@ assert "kind=error stage=Setup at=setup/user.rs:" in missing and "code=0x0000000
 # What FastSetup answers in its own words is no error of the program.
 assert noted(2, "install", releases, "Nobody") == ""
 assert noted(0, "list", releases) == ""
+# What list cannot read is shown, and noted without its name.
+(work / "unreadable" / "nobody.fastsig").mkdir(parents=True)
+unread = noted(0, "list", work / "unreadable")
+assert unread.count("\n") == 1 and "stage=Setup at=setup/user.rs:" in unread and "nobody" not in unread
 
 # A program that is running is not replaced, and nothing is changed.
 program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
@@ -198,6 +202,14 @@ assert PDF.exists()
 state = programs / "_state" / "FastPdf.fastsig"
 good = state.read_bytes()
 state.write_bytes(b"damaged")
+listed = noted(0, "list", releases, says="版本紀錄損壞")
+assert listed.count("\n") == 1 and "stage=Setup at=setup/user.rs:" in listed and "StateDamaged" in listed
+# Noted also when the missing archive is what is shown.
+archive = next(releases.glob("*.zip"))
+archive.rename(work / "aside.zip")
+listed = noted(0, "list", releases, says="缺少壓縮檔")
+assert listed.count("\n") == 1 and "StateDamaged" in listed
+(work / "aside.zip").rename(archive)
 failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
 unlogged(0x8007000D, "raised-install", real, "FastPdf")
