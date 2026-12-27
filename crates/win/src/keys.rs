@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::{
         KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
         VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
     },
-    WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow},
+    WindowsAndMessaging::{GetForegroundWindow, GetGUIThreadInfo, SetForegroundWindow, GUITHREADINFO},
 };
 
 use crate::Window;
@@ -34,13 +34,12 @@ pub fn give_back(window: Window, id: i32) {
 pub fn paste_into(window: Window) -> bool {
     // SAFETY: a window that is gone only gives an error.
     unsafe { SetForegroundWindow(window.raw()) };
-    let is_in_front = (0..25).any(|attempt| {
-        if attempt > 0 {
-            thread::sleep(Duration::from_millis(10));
-        }
-        window.0 != 0 && window_in_front() == window
-    });
-    if !is_in_front {
+    if window.0 == 0 || !soon(|| window_in_front() == window) {
+        return false;
+    }
+    // It is in front before it has chosen which of its parts takes the keys. Some never say, and get them anyway.
+    soon(has_focus);
+    if window_in_front() != window {
         return false;
     }
     // What the user still holds from choosing the entry would make another combination of it.
@@ -51,6 +50,26 @@ pub fn paste_into(window: Window) -> bool {
     let inputs: Vec<INPUT> = held.map(|key| (key, true)).chain(presses).map(|(key, is_up)| input(key, is_up)).collect();
     // SAFETY: the length is that of the list, and the size that of its entries.
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == inputs.len() as u32 }
+}
+
+/// Waits up to a quarter of a second.
+fn soon(is_so: impl Fn() -> bool) -> bool {
+    (0..25).any(|attempt| {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        is_so()
+    })
+}
+
+/// Whether some part of the window in front takes the keys.
+fn has_focus() -> bool {
+    // SAFETY: the structure is as large as it says and lives through the call.
+    unsafe {
+        let mut about: GUITHREADINFO = std::mem::zeroed();
+        about.cbSize = size_of::<GUITHREADINFO>() as u32;
+        GetGUIThreadInfo(0, &mut about) != 0 && !about.hwndFocus.is_null()
+    }
 }
 
 fn input(key: u16, is_up: bool) -> INPUT {

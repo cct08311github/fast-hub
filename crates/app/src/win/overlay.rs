@@ -22,7 +22,7 @@ use windows::{
                 ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                 D2D1_HWND_RENDER_TARGET_PROPERTIES,
             },
-            Gdi::{InvalidateRect, ValidateRect},
+            Gdi::{InvalidateRect, UpdateWindow, ValidateRect},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -102,12 +102,19 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
             None,
         )?
     };
-    let overlay =
+    let mut overlay =
         Overlay { window, picker, renderer, theme, d2d, target: None, pictures: Vec::new(), is_asking: false, tell };
+    // Before it is shown, so that the screen does not turn black meanwhile.
+    if let Err(error) = overlay.prepare() {
+        // SAFETY: a window of this thread.
+        _ = unsafe { DestroyWindow(window) };
+        return Err(error);
+    }
     OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
     // SAFETY: a window of this thread.
     unsafe {
         _ = ShowWindow(window, SW_SHOW);
+        _ = UpdateWindow(window);
         _ = SetForegroundWindow(window);
     }
     Ok(())
@@ -176,39 +183,42 @@ impl Overlay {
         _ = unsafe { InvalidateRect(Some(self.window), None, false) };
     }
 
-    fn mouse(&mut self, message: fn(f32, f32) -> Event) -> Option<Do> {
-        let mut at = POINT::default();
-        // SAFETY: `at` outlives the call.
-        _ = unsafe { GetCursorPos(&mut at) };
+    /// `at` is in pixels from the corner of the window, which is that of the desktop.
+    fn mouse(&mut self, at: (i32, i32), message: fn(f32, f32) -> Event) -> Option<Do> {
         let (desktop, scale) = (self.picker.desktop(), self.scale());
-        let to = |n: i32, from: i32| (n - from) as f32 / scale;
-        let event = message(to(at.x, desktop.left()), to(at.y, desktop.top()));
-        let what = self.picker.mouse(Point { x: at.x, y: at.y }, &event);
+        let event = message(at.0 as f32 / scale, at.1 as f32 / scale);
+        let what = self.picker.mouse(Point { x: desktop.left() + at.0, y: desktop.top() + at.1 }, &event);
         self.redraw();
         what
     }
 
-    fn paint(&mut self) -> Result<()> {
+    /// Makes what is drawn on, unless it is there. It takes a while for large screens.
+    fn prepare(&mut self) -> Result<ID2D1HwndRenderTarget> {
+        if let Some(target) = &self.target {
+            return Ok(target.clone());
+        }
         let desktop = self.picker.desktop();
         let size = D2D_SIZE_U { width: desktop.width() as u32, height: desktop.height() as u32 };
-        if self.target.is_none() {
-            let window =
-                D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: self.window, pixelSize: size, ..Default::default() };
-            // SAFETY: the window is alive.
-            let target = unsafe { self.d2d.CreateHwndRenderTarget(&Default::default(), &window) }?;
-            let pictures = self.picker.screens().iter().map(|screen| {
-                let image = &screen.image;
-                bitmap(&target, image, image.width(), image.height())
-            });
-            self.pictures = pictures.collect::<Result<_>>()?;
-            self.target = Some(target);
-        }
+        let window = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: self.window, pixelSize: size, ..Default::default() };
+        // SAFETY: the window is alive.
+        let target = unsafe { self.d2d.CreateHwndRenderTarget(&Default::default(), &window) }?;
+        let pictures = self.picker.screens().iter().map(|screen| {
+            let image = &screen.image;
+            bitmap(&target, image, image.width(), image.height())
+        });
+        self.pictures = pictures.collect::<Result<_>>()?;
+        self.target = Some(target.clone());
+        Ok(target)
+    }
+
+    fn paint(&mut self) -> Result<()> {
+        let target = self.prepare()?;
+        let desktop = self.picker.desktop();
         let scale = self.scale();
         let mut painter = Painter::new(self.theme, scale, &self.renderer);
         self.picker.paint(&mut painter, &self.renderer, scale);
         let shapes: Vec<Shape> = painter.finish();
         let area = self.picker.area();
-        let Some(target) = &self.target else { return Ok(()) };
         // SAFETY: drawing is between BeginDraw and EndDraw, and everything lives through the calls.
         unsafe {
             target.BeginDraw();
@@ -227,7 +237,7 @@ impl Overlay {
                 }
             }
             target.SetDpi(96.0 * scale, 96.0 * scale);
-            let drawn = self.renderer.draw(target, &shapes);
+            let drawn = self.renderer.draw(&target, &shapes);
             // A lost device: the next drawing makes everything anew.
             if target.EndDraw(None, None).is_err() {
                 (self.target, self.pictures) = (None, Vec::new());
@@ -283,7 +293,8 @@ fn key(code: u16) {
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let mouse = |event: fn(f32, f32) -> Event| {
-        if let Some(what) = with(|overlay| overlay.mouse(event)).flatten() {
+        let at = (i32::from(lparam.0 as u16 as i16), i32::from((lparam.0 >> 16) as u16 as i16));
+        if let Some(what) = with(|overlay| overlay.mouse(at, event)).flatten() {
             act(what);
         }
     };
@@ -314,7 +325,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             _ = unsafe { ReleaseCapture() };
         }
         WM_CAPTURECHANGED => {
-            with(|overlay| overlay.mouse(|_, _| Event::CaptureLost));
+            with(|overlay| overlay.picker.capture_lost());
         }
         WM_RBUTTONUP => act(Do::Back),
         WM_KEYDOWN => key(wparam.0 as u16),

@@ -146,10 +146,17 @@ impl Picker {
                     }
                 }
             }
-            Event::CaptureLost => self.from = None,
             _ => {}
         }
         None
+    }
+
+    /// The mouse went to another program while the button was down.
+    pub fn capture_lost(&mut self) {
+        self.from = None;
+        for (_, button) in self.edit.iter_mut().flat_map(|edit| &mut edit.buttons) {
+            button.event(&Event::CaptureLost);
+        }
     }
 
     fn take(&mut self, area: Rect) {

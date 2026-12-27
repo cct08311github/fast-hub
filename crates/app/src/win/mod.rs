@@ -91,8 +91,10 @@ const WM_LEFT: u32 = WM_APP + 2;
 /// Of the session, see `WM_WTSSESSION_CHANGE`.
 const SESSION_LOCKED: usize = 7;
 const TIMER: usize = 1;
-/// Free between the window and the panel of FastNotes, and how wide that is.
-const BESIDE: (f32, f32) = (8.0, 320.0);
+/// Free between the window and the panel of FastNotes.
+const BESIDE: f32 = 8.0;
+/// How wide that panel is at least, or else it is left out, and at most.
+const PANEL: (f32, f32) = (180.0, 320.0);
 /// What is offered to other tools.
 const OFFERED: [&str; 1] = ["show"];
 
@@ -253,9 +255,14 @@ fn do_later(what: Later) {
     }
 }
 
+/// Whether another window of FastHub is being used, which has to be left first.
+fn is_elsewhere() -> bool {
+    overlay::is_open() || with(|app| app.is_asking) != Some(false)
+}
+
 /// Opens the window, or closes it when it shows just that already.
 fn toggle(mode: Mode) {
-    if with(|app| app.hub.is_open() && app.hub.mode() == mode) == Some(true) {
+    if with(|app| app.hub.is_open() && app.hub.mode() == mode && !app.is_asking) == Some(true) {
         update(|_| vec![Act::Close]);
     } else {
         show(mode);
@@ -263,14 +270,14 @@ fn toggle(mode: Mode) {
 }
 
 fn show(mode: Mode) {
-    if overlay::is_open() {
+    if is_elsewhere() {
         return;
     }
     update(|app| app.show(mode));
 }
 
 fn capture() {
-    if overlay::is_open() {
+    if is_elsewhere() {
         return;
     }
     update(|app| {
@@ -302,8 +309,10 @@ fn capture() {
 
 fn captured(end: End) {
     match end {
-        End::Copy(image) => update(|app| match app.copy(&Content::Image(image), false) {
+        End::Copy(image) => update(|app| match app.copy(&Content::Image(image.clone()), false) {
             true => {
+                // Everything else that FastHub copies is in the list already.
+                app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), now());
                 app.tray.tell("截圖已複製");
                 Vec::new()
             }
@@ -369,9 +378,9 @@ impl App {
         match act {
             Act::Ask(ask) => {
                 // FastNotes shows its own findings, so they come to nobody else.
-                let (gap, width) = (self.pixels(BESIDE.0), self.pixels(BESIDE.1));
-                let (x, y) = (self.place.right + gap, self.place.top);
-                if x + width <= self.work.right && ask.source == fasthub_core::search::Source::Files {
+                let (x, y) = (self.place.right + self.pixels(BESIDE), self.place.top);
+                let width = (self.work.right - x).min(self.pixels(PANEL.1));
+                if width >= self.pixels(PANEL.0) && ask.source == fasthub_core::search::Source::Files {
                     let height = (self.work.bottom - y).min(self.pixels(480.0));
                     self.tools.show_notes(Some(Beside { text: ask.text.clone(), x, y, width, height }));
                 }
@@ -405,6 +414,8 @@ impl App {
                 }
                 self.style.apply(self.edit, self.hub.placeholder());
                 self.focus();
+                // Always begun anew, so what FastNotes shows beside it belongs to nothing any more.
+                self.tools.show_notes(None);
             }
             Act::Save => return self.follow_settings(true),
             Act::SavePins => {
@@ -531,7 +542,7 @@ impl App {
                     self.hub.copied(content, program, now());
                 }
                 Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
-                Letter::Show if overlay::is_open() => {}
+                Letter::Show if overlay::is_open() || self.is_asking => {}
                 Letter::Show => acts.extend(self.show(Mode::Search)),
             }
         }
@@ -801,6 +812,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             overlay::close(End::Nothing);
             update(|app| app.hub.session_locked());
         }
+        // Windows ends the program right after this.
+        WM_ENDSESSION if wparam.0 != 0 => fast_log::end(),
         // The user closes it with Alt+F4; the program goes on beside the clock.
         WM_CLOSE => {
             update(|_| vec![Act::Close]);

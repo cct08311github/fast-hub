@@ -6,6 +6,7 @@ use fast_protocol::{Action, Capture, FileRef, Find, OpenItem, Program};
 use fast_ui::{
     icons::Icon,
     input::{Event, Key},
+    paint::Rect,
     widgets::{Items, List, ListAction, Row},
 };
 use fasthub_core::{
@@ -472,6 +473,8 @@ impl Hub {
             Mode::Clipboard => "還沒有複製過的內容",
             Mode::Settings => "",
         });
+        // Until the view says how high it is. With no room at all, it would scroll its first heading away.
+        self.list.set_rect(Rect::new(0.0, 0.0, 1.0, f32::from(u16::MAX)));
         self.refresh();
         let mut acts = vec![Act::SetText(String::new())];
         acts.extend(was_recording.then_some(Act::Hotkeys));
@@ -510,7 +513,7 @@ impl Hub {
         self.now = now;
         if self.recording.is_some() {
             if press == Press::Escape {
-                self.recording = None;
+                (self.recording, self.notice) = (None, None);
                 self.refresh();
                 return vec![Act::Hotkeys];
             }
@@ -934,7 +937,7 @@ impl Hub {
     fn press_while_adding(&mut self, press: Press) -> Vec<Act> {
         match press {
             Press::Escape => {
-                self.is_adding = false;
+                (self.is_adding, self.notice) = (false, None);
                 self.text.clear();
                 vec![Act::SetText(String::new())]
             }
@@ -1002,11 +1005,11 @@ impl Hub {
                 }
                 Line::FindIn(tool) => {
                     let place = match tool {
-                        Program::FastPdf => "PDF 內文",
-                        Program::FastRemote => "FastRemote",
+                        Program::FastPdf => " PDF 內文",
+                        Program::FastRemote => " FastRemote ",
                         _ => "檔案內容",
                     };
-                    ("繼續找", Row::new(format!("在 {place} 中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
+                    ("繼續找", Row::new(format!("在{place}中找「{text}」")).trailing(tool.name()).icon(Icon::Text))
                 }
             };
             if heading != last {

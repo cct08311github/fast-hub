@@ -4,7 +4,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 > **這是公開儲存庫。** 程式、提交、PR、測試輸出與文件任何人都看得到。不可出現公司名稱、個人資料、使用者電腦的細節或內部路徑，也不可寫出未修正的安全問題。
 
-啟動中心：共用搜尋、剪貼簿與截圖；另含負責安裝與更新的 FastSetup。Rust：`crates/core`（規則，不含畫面）、`crates/win`（Windows 呼叫）、`crates/setup-core` 與 `crates/setup`（FastSetup）。設計的唯一版本是工作分支的 `docs/design.md`。
+啟動中心：共用搜尋、剪貼簿與截圖；另含負責安裝與更新的 FastSetup。Rust：`crates/core`（規則，不含畫面）、`crates/win`（Windows 呼叫）、`crates/app`（FastHub 的畫面與操作）、`crates/setup-core` 與 `crates/setup`（FastSetup）。設計的唯一版本是工作分支的 `docs/design.md`。
 
 本庫也存放整套工具的設計：`docs/suite.md`，以及三個公開工具的完整計畫 `docs/plans/`。
 
