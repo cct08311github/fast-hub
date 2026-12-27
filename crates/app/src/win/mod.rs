@@ -597,9 +597,10 @@ impl App {
                     self.hub.answered(source, number, reply, now());
                 }
                 Letter::News(News::Ended(errand, outcome)) => acts.extend(self.hub.ended(&errand, outcome, now())),
-                Letter::News(News::Found(files)) => {
+                Letter::News(News::Found { files, has_setup }) => {
                     let there = TOOLS.into_iter().filter(|tool| files.contains_key(tool.name()));
                     self.hub.set_installed(there.collect(), now());
+                    self.hub.set_has_setup(has_setup, now());
                 }
                 // One that waited here while a newer question was asked is dropped.
                 Letter::News(News::Updates(round, updates)) if self.tools.is_latest_look(round) => {

@@ -349,6 +349,8 @@ pub struct Hub {
     settings: Settings,
     /// The tools that were found on this computer.
     installed: Vec<Program>,
+    /// Whether there is a FastSetup, or should be one. Without, nothing about installing is shown.
+    has_setup: bool,
     updates: Updates,
     /// FastSetup is being started, from the page with this number.
     opening_setup: Option<u64>,
@@ -399,6 +401,7 @@ impl Hub {
             pins,
             settings,
             installed: Vec::new(),
+            has_setup: false,
             updates: Updates::Unknown,
             opening_setup: None,
             is_autostart: false,
@@ -487,6 +490,17 @@ impl Hub {
             self.unasked(now, |hub| {
                 hub.search.set_finders(finders.into_iter().filter(|tool| installed.contains(tool)).collect());
                 hub.installed = installed;
+                hub.refresh();
+            });
+        }
+    }
+
+    /// Found out along with the tools. Rows come or go above others.
+    pub fn set_has_setup(&mut self, has_setup: bool, now: Millis) {
+        if self.has_setup != has_setup {
+            self.unasked(now, |hub| {
+                hub.has_setup = has_setup;
+                hub.search.set_has_setup(has_setup);
                 hub.refresh();
             });
         }
@@ -717,13 +731,15 @@ impl Hub {
     fn unasked<T>(&mut self, now: Millis, change: impl FnOnce(&mut Self) -> T) -> T {
         self.now = now;
         let before: Vec<Entry> = self.rows.entries().cloned().collect();
-        // Only a copy can go by itself. What a new answer marks in a search is meant to be opened by Enter.
-        let chosen = match self.chosen() {
-            Some(Entry::Copy(id)) => Some(*id),
-            _ => None,
-        };
+        // Only a copy or a setting can go by itself. What a new answer marks in a search is meant to be opened by
+        // Enter.
+        let chosen = self.chosen().filter(|entry| matches!(entry, Entry::Copy(_) | Entry::Setting(_))).cloned();
         let result = change(self);
-        if chosen.is_some_and(|id| self.history.get(id).is_none()) {
+        let is_gone = chosen.is_some_and(|chosen| match chosen {
+            Entry::Copy(id) => self.history.get(id).is_none(),
+            chosen => !self.rows.entries().any(|entry| *entry == chosen),
+        });
+        if is_gone {
             self.settling.choice = now + SETTLING;
         }
         // Rows added at the end move nothing.
@@ -1499,10 +1515,7 @@ impl Hub {
         }
     }
 
-    fn settings_rows(&mut self) {
-        let on_or_off = |is_on| if is_on { "開" } else { "關" };
-        let mut rows = Rows::default();
-        let add = |rows: &mut Rows, setting, row| rows.add(Entry::Setting(setting), row);
+    fn setup_rows(&self, rows: &mut Rows) {
         rows.heading("安裝與更新");
         let words = match &self.updates {
             Updates::Unknown => String::new(),
@@ -1524,7 +1537,7 @@ impl Hub {
             Updates::Unasked => row.detail("按下開啟 FastSetup 查看"),
             _ => row,
         };
-        add(&mut rows, Setting::Setup, row);
+        rows.add(Entry::Setting(Setting::Setup), row);
         if let Updates::Known(updates) = &self.updates {
             for update in updates {
                 // Without a version that is there, it was not finished or is unclear.
@@ -1533,8 +1546,17 @@ impl Hub {
                     None => (format!("重裝 {}", update.to), "需重新安裝"),
                 };
                 let row = Row::new(update.name).detail(detail).trailing(words).icon(Icon::Info);
-                add(&mut rows, Setting::Update(update.name), row);
+                rows.add(Entry::Setting(Setting::Update(update.name)), row);
             }
+        }
+    }
+
+    fn settings_rows(&mut self) {
+        let on_or_off = |is_on| if is_on { "開" } else { "關" };
+        let mut rows = Rows::default();
+        let add = |rows: &mut Rows, setting, row| rows.add(Entry::Setting(setting), row);
+        if self.has_setup {
+            self.setup_rows(&mut rows);
         }
         rows.heading("快速鍵，在任何程式都有效");
         for (slot, name) in [(Slot::Search, "搜尋"), (Slot::Clipboard, "剪貼簿"), (Slot::Capture, "截圖")] {

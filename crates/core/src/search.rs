@@ -162,6 +162,8 @@ pub struct Search {
     most: usize,
     /// The tools that can go on searching with the same text.
     finders: Vec<Program>,
+    /// Whether there is anything to install and update with. Without, the command for it would lead nowhere.
+    has_setup: bool,
     text: String,
     /// Goes up with every change of the text.
     number: u64,
@@ -180,6 +182,7 @@ impl Search {
         let mut search = Self {
             most,
             finders,
+            has_setup: false,
             text: String::new(),
             number: 0,
             typed_at: 0,
@@ -214,6 +217,12 @@ impl Search {
         self.number += 1;
         self.groups.iter_mut().for_each(|group| group.reply = None);
         self.is_settled = false;
+        self.choose_again();
+    }
+
+    /// Nothing is asked anew: only the commands depend on it.
+    pub fn set_has_setup(&mut self, has_setup: bool) {
+        self.has_setup = has_setup;
         self.choose_again();
     }
 
@@ -349,7 +358,7 @@ impl Search {
             |name: &str, words: &[&str]| name.contains(&text) || words.iter().any(|word| word.starts_with(&text));
         COMMANDS
             .iter()
-            .filter(|(_, name, words)| fits(name, words))
+            .filter(|(c, name, words)| (self.has_setup || *c != Command::Updates) && fits(name, words))
             .map(|(c, name, _)| Line::Command(*c, name))
             .collect()
     }

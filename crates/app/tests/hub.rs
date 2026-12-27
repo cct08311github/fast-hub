@@ -14,7 +14,7 @@ use fasthub_core::{
     clipboard::{Content, Skipped},
     image::Image,
     pins::Pins,
-    search::{Ask, Item, Reply, Source},
+    search::{Ask, Item, Line, Reply, Source},
     settings::{Hotkey, Settings, TOOLS},
     updates::{Update, Updates},
     when::Time,
@@ -25,6 +25,12 @@ const TODAY: Time = Time { year: 2026, month: 3, day: 5, hour: 9, minute: 30 };
 const F9: Hotkey = Hotkey { ctrl: true, alt: false, shift: true, key: 0x78 };
 
 fn hub() -> Hub {
+    let mut hub = hub_without_setup();
+    hub.set_has_setup(true, 0);
+    hub
+}
+
+fn hub_without_setup() -> Hub {
     let mut hub = Hub::new(Settings::default(), Some(Pins::default()), TODAY, |time| time);
     hub.set_installed(TOOLS.to_vec(), 0);
     hub
@@ -1031,6 +1037,59 @@ fn updates_that_come_elsewhere_are_kept_out_of_the_way() {
     hub.set_updates(Updates::Known(vec![update("FastPdf", None, "1.9.0")]), 1600);
     assert!(!hub.rows.entries().any(|entry| matches!(entry, Entry::Setting(_))));
     assert_eq!(errand(&hub.press(Press::Enter, 1601)).tool, Program::FastFiles);
+}
+
+const KEYS_HEADING: Entry = Entry::Heading("快速鍵，在任何程式都有效");
+
+#[test]
+fn without_fast_setup_nothing_is_said_about_installing() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
+    for updates in [Updates::NoSetup, Updates::Known(vec![update("FastPdf", None, "1.9.0")])] {
+        hub.set_updates(updates, 100);
+        assert_eq!(hub.rows.entries().next(), Some(&KEYS_HEADING));
+        assert!(!hub.rows.entries().any(|entry| matches!(
+            entry,
+            Entry::Heading("安裝與更新") | Entry::Setting(Setting::Setup | Setting::Update(_))
+        )));
+    }
+
+    hub.open(Mode::Search, 200, TODAY);
+    let asks = ask(&mut hub, "update");
+    answer(&mut hub, &asks, Vec::new(), Vec::new());
+    assert!(!hub.rows.entries().any(|entry| matches!(entry, Entry::Line(Line::Command(..)))));
+}
+
+#[test]
+fn a_fast_setup_found_while_the_settings_are_open_comes_in_above() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
+    hub.set_has_setup(true, 1000);
+    assert_eq!(hub.rows.entries().next(), Some(&Entry::Heading("安裝與更新")));
+    assert_eq!(hub.rows.entries().nth(1), Some(&Entry::Setting(Setting::Setup)));
+    assert_eq!(hub.press(Press::Enter, 1001), [Act::Save], "still the same setting");
+}
+
+#[test]
+fn enter_waits_a_moment_when_the_row_for_fast_setup_goes() {
+    let (mut hub, _) = settings();
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Setup));
+    hub.set_has_setup(false, 1000);
+    assert_eq!(hub.press(Press::Enter, 1001), []);
+    assert_eq!(hub.press(Press::Enter, 1399), []);
+    assert_ne!(hub.press(Press::Enter, 1400), []);
+}
+
+#[test]
+fn enter_waits_a_moment_when_the_chosen_update_goes() {
+    let (mut hub, _) = settings();
+    hub.set_updates(Updates::Known(vec![update("FastPdf", None, "1.9.0")]), 0);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Update("FastPdf")));
+    hub.set_updates(Updates::Known(Vec::new()), 1000);
+    assert_eq!(hub.press(Press::Enter, 1001), []);
+    assert_eq!(hub.press(Press::Enter, 1399), []);
+    assert_ne!(hub.press(Press::Enter, 1400), []);
 }
 
 const START_MENU: Entry = Entry::Setting(Setting::StartMenu);

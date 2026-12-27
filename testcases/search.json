@@ -1,5 +1,5 @@
 {
-  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines`, `chosen` and `ready` (whether Enter may open the chosen line). A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them.",
+  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines`, `chosen` and `ready` (whether Enter may open the chosen line). A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them. `setup` says that there is a FastSetup to install and update with.",
   "cases": [
     {"name": "asks after a pause, shows who answers first", "steps": [
       {"at": 0, "type": "月結", "asks": []},
@@ -79,7 +79,8 @@
       {"at": 75, "choose": "f8", "chosen": "f8"},
       {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3"], "chosen": "f1"}
     ]},
-    {"name": "install and update is found by its words", "steps": [
+    {"name": "install and update is found by its words", "setup": true, "steps": [
+      {"at": 0, "lines": ["開啟剪貼簿", "截圖", "記一筆", "鎖定全部", "開啟保險箱", "設定", "安裝與更新"]},
       {"at": 0, "type": "更新", "lines": ["安裝與更新"], "chosen": "安裝與更新"},
       {"at": 1, "type": "安裝", "lines": ["安裝與更新"]},
       {"at": 2, "type": "移除", "lines": ["安裝與更新"]},
@@ -87,6 +88,16 @@
       {"at": 4, "type": "install", "lines": ["安裝與更新"]},
       {"at": 5, "type": "setup", "lines": ["安裝與更新"]},
       {"at": 6, "type": "set", "lines": ["設定", "安裝與更新"], "chosen": "設定"}
+    ]},
+    {"name": "without FastSetup there is no install and update", "steps": [
+      {"at": 0, "lines": ["開啟剪貼簿", "截圖", "記一筆", "鎖定全部", "開啟保險箱", "設定"]},
+      {"at": 0, "type": "更新", "lines": []},
+      {"at": 1, "type": "安裝", "lines": []},
+      {"at": 2, "type": "移除", "lines": []},
+      {"at": 3, "type": "UPDATE", "lines": []},
+      {"at": 4, "type": "install", "lines": []},
+      {"at": 5, "type": "setup", "lines": []},
+      {"at": 6, "type": "set", "lines": ["設定"], "chosen": "設定"}
     ]},
     {"name": "passwords are never listed, only the way to them", "steps": [
       {"at": 0, "type": "密碼", "lines": ["開啟保險箱"], "chosen": "開啟保險箱"},

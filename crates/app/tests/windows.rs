@@ -161,10 +161,16 @@ fn text_of(edit: HWND) -> String {
 }
 
 fn lay_out() -> Folder {
-    let hub = Path::new(env!("CARGO_BIN_EXE_FastHub"));
-    let folder = Folder(hub.with_file_name("try-hub"));
+    let built = Path::new(env!("CARGO_BIN_EXE_FastHub"));
+    // To try the very program that is handed out, out of its archive.
+    let given = std::env::var_os("FASTHUB_TRY").map(PathBuf::from);
+    if let Some(given) = &given {
+        assert!(given.is_file(), "FASTHUB_TRY names no file: {}", given.display());
+    }
+    let hub = given.as_deref().unwrap_or(built);
+    let folder = Folder(built.with_file_name("try-hub"));
     _ = fs::remove_dir_all(&folder.0);
-    let pretend = hub.with_file_name("examples").join("pretend.exe");
+    let pretend = built.with_file_name("examples").join("pretend.exe");
     for (tool, program) in [
         ("FastHub", hub),
         ("FastFiles", &pretend),
@@ -389,6 +395,26 @@ fn like_a_user() {
     press(&[VK_RETURN]);
     soon("the entry is gone", || !link.exists());
     press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+
+    // Without FastSetup there is nothing to install and update with: the word for it finds only files and hosts.
+    let setup = folder.0.join("FastSetup");
+    soon("FastSetup is taken away", || {
+        _ = fs::remove_dir_all(&setup);
+        !setup.exists()
+    });
+    let before = ["FastFiles", "FastRemote"].map(|tool| (tool, folder.asked(tool).len()));
+    let since = || before.map(|(tool, length)| folder.asked(tool)[length..].to_owned());
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    // Until FastHub has heard that it is gone.
+    sleep(Duration::from_millis(500));
+    b"setup".iter().for_each(|key| press(&[letter(*key)]));
+    soon("both are asked", || since().iter().all(|asked| asked.contains(r#"text: "setup""#)));
+    sleep(Duration::from_millis(300));
+    // Were the command still there, it would be the first line, and Enter would open the settings instead.
+    press(&[VK_RETURN]);
+    soon("one is opened", || since().concat().contains("OpenItem"));
     soon("the window closes", || is_gone(HUB));
 
     // Starting it again only shows the one that runs.

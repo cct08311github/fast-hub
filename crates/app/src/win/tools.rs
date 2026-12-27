@@ -37,7 +37,11 @@ pub enum News {
         reply: Reply,
     },
     Ended(Errand, Outcome),
-    Found(BTreeMap<&'static str, PathBuf>),
+    Found {
+        files: BTreeMap<&'static str, PathBuf>,
+        /// Whether installing and updating has anything to show: FastSetup is there, or this FastHub came from it.
+        has_setup: bool,
+    },
     /// With the number of the question.
     Updates(u64, Updates),
     /// Whether FastSetup could be started.
@@ -142,7 +146,9 @@ impl Tools {
                 // Nothing is started from the network. Asked first, so that a server is not waited for.
                 .filter(|(_, file)| !is_on_network(file) && file.is_file())
                 .collect();
-            files.finish(round, found, |found| mail.tell(News::Found(found.clone()).into()));
+            // An installed one that has lost its FastSetup still shows the rows, so that this is noticed.
+            let has_setup = setup().is_some() || is_installed();
+            files.finish(round, found, |found| mail.tell(News::Found { files: found.clone(), has_setup }.into()));
         });
     }
 
@@ -218,13 +224,17 @@ fn setup() -> Option<Command> {
     Some(command)
 }
 
+/// Whether this is the FastHub that FastSetup installed.
+fn is_installed() -> bool {
+    std::env::current_exe().is_ok_and(|own| shortcut::is_installed(&own))
+}
+
 fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mail: &Mail) {
     while let Ok(first) = wished.recv() {
         // Only the latest question counts.
         let round = wished.try_iter().last().unwrap_or(first);
         // Only the installed FastHub runs FastSetup without being asked to. Elsewhere it is not FastHub that decides
         // who may put a folder beside its own.
-        let is_installed = || std::env::current_exe().is_ok_and(|own| shortcut::is_installed(&own));
         let updates = match setup() {
             None => Updates::NoSetup,
             Some(_) if !is_installed() => Updates::Unasked,

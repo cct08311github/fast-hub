@@ -124,6 +124,9 @@ fn searches() {
             |tool: &Program| case["finders"].as_array().is_some_and(|all| all.contains(&tool.name().into()));
         let finders = [Program::FastFiles, Program::FastPdf].into_iter().filter(is_finder).collect();
         let mut search = Search::new(8, finders);
+        if case["setup"] == true {
+            search.set_has_setup(true);
+        }
         let commands: Vec<Value> = search.lines().iter().map(|line| label(line).into()).collect();
         let mut sent = Vec::new();
         for step in case["steps"].as_array().unwrap() {
