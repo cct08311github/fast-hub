@@ -76,7 +76,7 @@ assert not log.read_text()
 expect(2, "list", work / "nobody has this")
 noted = log.read_text()
 print(noted)
-assert "kind=error stage=List at=main.rs:" in noted and "code=0x00000003" in noted and "nobody" not in noted
+assert "kind=error stage=List at=setup/main.rs:" in noted and "code=0x00000003" in noted and "nobody" not in noted
 
 # A program that is running is not replaced, and nothing is changed.
 program = pathlib.Path(os.environ["SystemRoot"], "System32", "cmd.exe").read_bytes()
