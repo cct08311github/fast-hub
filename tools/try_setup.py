@@ -83,6 +83,21 @@ def noted(*what, says=""):
     return lines
 
 
+# Starting a log makes its folder, even when nothing is written.
+def unlogged(*what):
+    """Runs and shows that no log was started."""
+    folder = log.parent.parent
+    aside = folder.with_name(folder.name + ".aside")
+    assert not aside.exists(), f"{aside} is there already"
+    folder.rename(aside)
+    try:
+        expect(*what)
+        assert not folder.exists(), f"a log was started: {folder} was made again"
+    finally:
+        if not folder.exists():
+            aside.rename(folder)
+
+
 missing = noted(2, "list", work / "nobody has this")
 assert log.exists(), ("there is no error log: FastSetup writes none when it was raised through UAC, so this script "
                       "needs a computer like the build machine, where UAC does not split the administrator's rights")
@@ -153,10 +168,10 @@ for folder in (r"\\localhost\c$\Windows", r"\\?\C:\Windows", r"\\.\pipe", "relat
 # "C:" names a file in the root of the drive, which is not there.
 hand_over("C:", 0x80070002)
 # It writes no log: the folder belongs to the user.
-assert noted(2, "raised-install", real, "..\\FastPdf") == ""
-assert noted(2, "raised-install", real) == ""
+unlogged(2, "raised-install", real, "..\\FastPdf")
+unlogged(2, "raised-install", real)
 # The same folder without any trick is taken, so it was the tricks that were refused.
-assert noted(0, "raised-install", real, "FastPdf") == ""
+unlogged(0, "raised-install", real, "FastPdf")
 assert (PDF / "FastPdf.exe").read_text() == "thirteen"
 
 # While another run is at work, nothing is done, and its report is not taken for this one.
@@ -164,7 +179,7 @@ lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
     failed = noted(1, "remove", "FastPdf", says="沒有回報結果")
-    assert noted(2, "raised-remove", "FastPdf") == ""
+    unlogged(2, "raised-remove", "FastPdf")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x00000002" in failed
 assert PDF.exists()
 
@@ -174,10 +189,10 @@ good = state.read_bytes()
 state.write_bytes(b"damaged")
 failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
 assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
-assert noted(0x8007000D, "raised-install", real, "FastPdf") == ""
+unlogged(0x8007000D, "raised-install", real, "FastPdf")
 # Several programs give the highest code. There are no files of FastSetup here, so alone it ends with 0x80070002.
 for products in (("FastPdf", "FastSetup"), ("FastSetup", "FastPdf")):
-    assert noted(0x8007000D, "raised-install", real, *products) == ""
+    unlogged(0x8007000D, "raised-install", real, *products)
 state.write_bytes(good)
 
 # What would be refused is not signed in the first place.
