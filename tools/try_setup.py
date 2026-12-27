@@ -85,7 +85,7 @@ def noted(*what, says=""):
 
 missing = noted(2, "list", work / "nobody has this")
 assert missing.count("\n") == 1 and "nobody" not in missing
-assert "kind=error stage=List at=setup/main.rs:" in missing and "code=0x00000003" in missing
+assert "kind=error stage=Setup at=setup/user.rs:" in missing and "code=0x00000003" in missing
 # What FastSetup answers in its own words is no error of the program.
 assert noted(2, "install", releases, "Nobody") == ""
 assert noted(0, "list", releases) == ""
@@ -97,9 +97,9 @@ expect(0, "install", releases, "FastPdf")
 running = subprocess.Popen([PDF / "FastPdf.exe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
 release("FastPdf", "1.11.0", {"FastPdf.exe": "eleven"})
 assert running.poll() is None
-refused = noted(1, "install", releases, "FastPdf", says="仍在使用中")
-assert refused.count("\n") == 1 and "stage=Raised" in refused and "code=0x00000001" in refused
-expect(1, "remove", "FastPdf", says="仍在使用中")
+# Nor is what it may not do, which it tells.
+assert noted(1, "install", releases, "FastPdf", says="仍在使用中") == ""
+assert noted(1, "remove", "FastPdf", says="仍在使用中") == ""
 assert (PDF / "FastPdf.exe").read_bytes() == program and running.poll() is None
 running.kill()
 running.wait()
@@ -130,7 +130,7 @@ handed = work / "handed"
 
 def hand_over(folder):
     code, _ = run("raised-install", folder, "FastPdf")
-    assert code == 1 and "已安裝" not in report.read_text("utf-8")
+    assert code >> 16 == 0x8007 and "已安裝" not in report.read_text("utf-8")
     assert (PDF / "FastPdf.exe").read_text() == "eleven"
 
 
@@ -158,8 +158,17 @@ assert code == 0 and (PDF / "FastPdf.exe").read_text() == "thirteen"
 lock = programs / "_lock"
 assert sorted(rule.split("|")[0] for rule in acl(lock)["rules"]) == ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"]
 with open(lock / "lock", "rb"):
-    expect(1, "remove", "FastPdf", says="沒有回報結果")
+    failed = noted(1, "remove", "FastPdf", says="沒有回報結果")
+assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x00000002" in failed
 assert PDF.exists()
+
+# What is damaged is told and noted.
+state = programs / "_state" / "FastPdf.fastsig"
+good = state.read_bytes()
+state.write_bytes(b"damaged")
+failed = noted(1, "install", releases, "FastPdf", says="版本紀錄損壞")
+assert failed.count("\n") == 1 and "stage=Raised at=setup/user.rs:" in failed and "code=0x8007000D" in failed
+state.write_bytes(good)
 
 # What would be refused is not signed in the first place.
 for product, version, name in (("FastPdf", "1.08.0", "FastPdf.exe"), ("FastPdf", "1.14.0", "read me.txt"),

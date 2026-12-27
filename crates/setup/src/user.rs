@@ -14,6 +14,22 @@ use crate::{keys, raised, win};
 
 pub const USAGE: &str = "FastSetup list <資料夾>\nFastSetup install <資料夾> <工具>…\nFastSetup remove <工具>…";
 
+/// An error that is in the log, with the place of the `?` that it came through.
+pub struct Noted(pub io::Error);
+
+pub type Result<T> = std::result::Result<T, Noted>;
+
+impl From<io::Error> for Noted {
+    #[track_caller]
+    fn from(error: io::Error) -> Self {
+        // What FastSetup says in its own words, such as that nobody agreed to raise it, is no error of the program.
+        if error.kind() != io::ErrorKind::Other {
+            fast_log::error("Setup", &error);
+        }
+        Self(error)
+    }
+}
+
 struct Found {
     release: Release,
     signed_list: PathBuf,
@@ -26,7 +42,7 @@ impl Found {
     }
 }
 
-pub fn list(folder: &Path) -> io::Result<bool> {
+pub fn list(folder: &Path) -> Result<bool> {
     let place = Place::new(win::programs_folder()?);
     for found in find(folder)? {
         let note = match place.check_version(&found.release) {
@@ -40,7 +56,7 @@ pub fn list(folder: &Path) -> io::Result<bool> {
 }
 
 /// The newest release of each program in the folder.
-fn find(folder: &Path) -> io::Result<Vec<Found>> {
+fn find(folder: &Path) -> Result<Vec<Found>> {
     let keys = keys();
     let mut all: Vec<Found> = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -58,19 +74,20 @@ fn find(folder: &Path) -> io::Result<Vec<Found>> {
     Ok(all)
 }
 
-pub fn install(folder: &Path, products: &[&str]) -> io::Result<bool> {
+pub fn install(folder: &Path, products: &[&str]) -> Result<bool> {
     let products = known(products)?;
     let found = find(folder)?;
     // Raised, network drives may be missing and the user may be another one. So the files are copied here first.
     let handed = win::user_folder()?.join(format!("Fast\\Setup-{}", std::process::id()));
     fs::create_dir_all(&handed)?;
-    // Without junctions, which the raised part refuses.
-    let result = win::real_path(&handed).and_then(|handed| hand_over(&found, &products, &handed));
+    let result = hand_over(&found, &products, &handed);
     let _ = fs::remove_dir_all(&handed);
     result
 }
 
-fn hand_over(found: &[Found], products: &[Product], handed: &Path) -> io::Result<bool> {
+fn hand_over(found: &[Found], products: &[Product], handed: &Path) -> Result<bool> {
+    // Without junctions, which the raised part refuses.
+    let handed = win::real_path(handed)?;
     for product in products {
         let found = found
             .iter()
@@ -83,11 +100,11 @@ fn hand_over(found: &[Found], products: &[Product], handed: &Path) -> io::Result
     raise(&format!("{} \"{handed}\"", raised::INSTALL), products)
 }
 
-fn copy(from: &Path, to: &Path, most: u64) -> io::Result<()> {
-    copy_small(File::open(from)?, &mut File::create_new(to)?, most)
+fn copy(from: &Path, to: &Path, most: u64) -> Result<()> {
+    Ok(copy_small(File::open(from)?, &mut File::create_new(to)?, most)?)
 }
 
-pub fn remove(products: &[&str]) -> io::Result<bool> {
+pub fn remove(products: &[&str]) -> Result<bool> {
     raise(raised::REMOVE, &known(products)?)
 }
 
@@ -99,7 +116,7 @@ fn known(names: &[&str]) -> io::Result<Vec<Product>> {
 }
 
 /// Starts the raised part and shows what it reports.
-fn raise(order: &str, products: &[Product]) -> io::Result<bool> {
+fn raise(order: &str, products: &[Product]) -> Result<bool> {
     let place = Place::new(win::programs_folder()?);
     // The installed FastSetup does the work, because nobody but an administrator can have changed it. While it is
     // replaced it can be missing, and then the one before is there.
@@ -111,12 +128,11 @@ fn raise(order: &str, products: &[Product]) -> io::Result<bool> {
         .map_or_else(std::env::current_exe, Ok)?;
     let names: Vec<&str> = products.iter().map(|product| product.name()).collect();
     let code = win::run_raised(&program, &format!("{order} {}", names.join(" ")))?;
-    if code != 0 {
-        // 1 says that something was refused, and `_state\report.txt` says why. The others are crashes and the like.
+    if code > raised::REFUSED {
         fast_log::error("Raised", code as i32);
     }
     match fs::read_to_string(raised::report(&place)) {
-        Ok(report) if code <= 1 && !report.is_empty() => print!("{report}"),
+        Ok(report) if raised::has_report(code) && !report.is_empty() => print!("{report}"),
         _ => println!("FastSetup 沒有回報結果（代碼 {code}）。請用 list 確認目前的版本，再試一次。"),
     }
     Ok(code == 0)
