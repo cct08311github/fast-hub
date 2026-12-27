@@ -1,7 +1,8 @@
 """Fails unless the program is hardened, links only known Windows libraries, and has no network ones."""
-import hashlib, struct, sys
+import hashlib, pathlib, struct, sys
 
-NAME = sys.argv[1].replace("\\", "/").rsplit("/", 1)[-1]
+path = pathlib.Path(sys.argv[1])
+NAME = path.name
 ALLOWED = {
     "kernel32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ole32.dll", "combase.dll", "shell32.dll",
 }
@@ -11,7 +12,7 @@ if NAME == "FastHub.exe":
         "user32.dll", "gdi32.dll", "d2d1.dll", "dwrite.dll", "dwmapi.dll", "wtsapi32.dll", "version.dll", "crypt32.dll",
         "imm32.dll", "oleaut32.dll", "rpcrt4.dll",
     }
-b = open(sys.argv[1], "rb").read()
+b = path.read_bytes()
 u16 = lambda o: struct.unpack_from("<H", b, o)[0]
 u32 = lambda o: struct.unpack_from("<I", b, o)[0]
 pe = u32(0x3C)
@@ -36,6 +37,14 @@ def imports(directory, size, name):
         o += size
 
 
+def debug_entries():
+    """Where the entries lie that name a file with symbols (type 2, which begin with RSDS)."""
+    rva, size = u32(opt + 112 + 8 * 6), u32(opt + 112 + 8 * 6 + 4)
+    for entry in range(at(rva), at(rva) + size, 28) if rva else ():
+        if u32(entry + 12) == 2 and b[u32(entry + 24):][:4] == b"RSDS":
+            yield u32(entry + 20)
+
+
 bad = []
 flags = u16(opt + 70)
 for bit, what in [(0x20, "64-bit ASLR"), (0x40, "ASLR"), (0x100, "DEP"), (0x4000, "Control Flow Guard")]:
@@ -49,6 +58,12 @@ print("ok     " if depends == 0x800 else "MISSING", "system-folder-only librarie
 bad += [] if depends == 0x800 else ["DependentLoadFlags"]
 if b"FASTSETUP-TEST-KEY" in b:
     bad.append("takes releases signed with a test key")
+# The name of the file with the symbols, without the folder that it was built in.
+symbols = [b[at(rva) + 24:b.index(b"\0", at(rva) + 24)].decode("utf-8", "replace") for rva in debug_entries()]
+print("symbols:", ", ".join(symbols))
+# The file itself lies beside the program, and is kept with it.
+if symbols != [path.with_suffix(".pdb").name] or not path.with_suffix(".pdb").is_file():
+    bad.append("not just its own symbols")
 # Import descriptors, and delay load descriptors: size of one entry, offset of the name.
 static = set(imports(1, 20, 12))
 delayed = set(imports(13, 32, 4))

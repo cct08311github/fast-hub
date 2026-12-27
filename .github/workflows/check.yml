@@ -59,6 +59,15 @@ jobs:
           persist-credentials: false
       - run: cargo build --locked --release -p fastsetup
       - run: python tools/check_exe.py target/release/FastSetup.exe
+      # Names the calls that a log from this very build has in it (see log/SPEC.md of fast-common).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: symbols
+          path: |
+            target/release/FastSetup.exe
+            target/release/FastSetup.pdb
+          if-no-files-found: error
+          retention-days: 90
       - name: Build one that takes a key made only for this run
         run: |
           openssl ecparam -name prime256v1 -genkey -noout -out target/test.pem

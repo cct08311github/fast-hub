@@ -9,22 +9,44 @@ use std::{
 };
 
 use fastsetup_core::{copy_small, Place, Product, Refusal, MOST_ARCHIVE_BYTES, MOST_RELEASE_BYTES};
+use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
 
 use crate::{keys, win};
 
 pub const INSTALL: &str = "raised-install";
 pub const REMOVE: &str = "raised-remove";
 
-/// What the last run did, for the other part to show. Only written when the exit code is 0 or 1.
+/// The exit code when the only trouble is that something may not be done, such as installing an older version. Told
+/// to the user, and no error of the program.
+pub const REFUSED: u32 = 1;
+/// Together with an error code of Windows: files could not be read or written, or the note about the installed
+/// version is damaged. Damaged release files are refused with `REFUSED`.
+const FAILED: u32 = 0x8007_0000;
+
+/// Whether a run that ended with this code wrote a report. Crashes have other codes.
+pub fn has_report(code: u32) -> bool {
+    code <= REFUSED || code & 0xFFFF_0000 == FAILED
+}
+
+fn exit_code(refusal: &Refusal) -> u32 {
+    let code = match refusal {
+        Refusal::Files(error) => error.raw_os_error(),
+        Refusal::StateDamaged(_) => None,
+        _ => return REFUSED,
+    };
+    FAILED | code.map_or(ERROR_INVALID_DATA, |code| code as u32 & 0xFFFF)
+}
+
+/// What the last run did, for the other part to show.
 pub fn report(place: &Place) -> PathBuf {
     place.root().join("_state").join("report.txt")
 }
 
-pub fn install(handed: &str, products: &[&str]) -> io::Result<bool> {
+pub fn install(handed: &str, products: &[&str]) -> io::Result<u32> {
     run(products, |place, product| install_one(place, handed, product))
 }
 
-pub fn remove(products: &[&str]) -> io::Result<bool> {
+pub fn remove(products: &[&str]) -> io::Result<u32> {
     run(products, |place, product| place.remove(product).map(|()| "已移除"))
 }
 
@@ -41,7 +63,7 @@ fn copy(from: &str, to: &Path, most: u64) -> io::Result<()> {
     copy_small(win::open_from_user(from)?, &mut File::create_new(to)?, most)
 }
 
-fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str, Refusal>) -> io::Result<bool> {
+fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str, Refusal>) -> io::Result<u32> {
     let products: Vec<Product> = products
         .iter()
         .map(|name| Product::from_name(name).ok_or_else(|| io::Error::other("unknown program")))
@@ -61,15 +83,38 @@ fn run(products: &[&str], work: impl Fn(&Place, Product) -> Result<&'static str,
     fs::write(report(&place), "")?;
 
     let mut text = String::new();
-    let mut is_done = true;
+    let mut code = 0;
     for product in products {
         let result = place.recover().and_then(|()| work(&place, product));
-        is_done &= result.is_ok();
+        code = code.max(result.as_ref().err().map_or(0, exit_code));
         let _ = match result {
             Ok(done) => writeln!(text, "{product}　{done}"),
             Err(refusal) => writeln!(text, "{product}　{refusal}"),
         };
     }
     fs::write(report(&place), text)?;
-    Ok(is_done)
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes() {
+        assert_eq!(exit_code(&Refusal::Signature), REFUSED);
+        assert_eq!(exit_code(&Refusal::Files(io::Error::from_raw_os_error(2))), 0x8007_0002);
+        assert_eq!(exit_code(&Refusal::Files(io::Error::other("no number"))), 0x8007_000D);
+        assert_eq!(exit_code(&Refusal::StateDamaged(Product::FastSetup)), 0x8007_000D);
+    }
+
+    #[test]
+    fn which_codes_have_a_report() {
+        for code in [0, 1, 0x8007_0002, 0x8007_000D] {
+            assert!(has_report(code), "{code:#x}");
+        }
+        for code in [2, 101, 0xC000_0005, 0x8008_0000] {
+            assert!(!has_report(code), "{code:#x}");
+        }
+    }
 }

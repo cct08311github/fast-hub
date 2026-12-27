@@ -6,4 +6,6 @@ rustflags = [
   "-Clink-arg=/HIGHENTROPYVA",
   # Libraries this program links to may only come from the Windows system folder.
   "-Clink-arg=/DEPENDENTLOADFLAG:0x800",
+  # Names the file with the symbols without the folder it was built in.
+  "-Clink-arg=/PDBALTPATH:%_PDB%",
 ]
