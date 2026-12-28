@@ -1,0 +1,371 @@
+//! Where the other tools are, and handing them something. Everything here may take seconds, so it runs on threads of
+//! its own and the window only gets the news.
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Request, ShowResults};
+use fasthub_core::{
+    search::{Ask, Reply, Source, LIMIT},
+    settings::{Settings, TOOLS},
+    updates::Updates,
+};
+use fasthub_win::system::{is_on_network, is_running, version_of};
+
+use super::{shortcut, Mail};
+use crate::{
+    child::{told, Unheard},
+    hub::{Errand, Outcome},
+    latest::{newest, Rounds},
+};
+
+pub enum News {
+    Answered {
+        source: Source,
+        number: u64,
+        reply: Reply,
+    },
+    Ended(Errand, Outcome),
+    Found {
+        files: BTreeMap<&'static str, PathBuf>,
+        /// Whether installing and updating has anything to show: FastSetup is there, or this FastHub came from it.
+        has_setup: bool,
+    },
+    /// With the number of the question.
+    Updates(u64, Updates),
+    /// Whether FastSetup could be started.
+    SetupStarted(bool),
+}
+
+/// How long FastSetup may take to say what there is to update.
+const LOOK: Duration = Duration::from_secs(20);
+/// How long the end of FastHub waits for the thread that asks FastSetup.
+const ENDING: Duration = Duration::from_secs(2);
+/// No console window for a program that is only asked something.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The program files of the tools that are there, by name.
+type Files = Arc<Rounds<BTreeMap<&'static str, PathBuf>>>;
+
+/// What the panel of FastNotes is to do, and who waits until that is done: it is told by the sender being dropped.
+type Wish = (Option<Beside>, Option<Sender<()>>);
+
+/// The panel of FastNotes beside the window.
+pub struct Beside {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub struct Tools {
+    files: Files,
+    mail: Mail,
+    askers: [Sender<Ask>; 2],
+    notes: Sender<Wish>,
+    /// Whether the panel was ever wished for, so there may be one on the screen.
+    is_wished: Cell<bool>,
+    /// The thread that asks FastSetup, one question at a time.
+    updates: Option<(Sender<u64>, thread::JoinHandle<()>)>,
+    rounds: Arc<Rounds<()>>,
+    /// FastHub ends, so nothing is waited for any more.
+    is_ending: Arc<AtomicBool>,
+}
+
+impl Tools {
+    pub fn new(mail: Mail) -> Self {
+        let files = Files::default();
+        let asker = |source| {
+            let (sender, asks) = mpsc::channel();
+            let (files, mail) = (files.clone(), mail.clone());
+            thread::spawn(move || answer(source, &asks, &files, &mail));
+            sender
+        };
+        let askers = [asker(Source::Files), asker(Source::Hosts)];
+        let (notes, wishes) = mpsc::channel();
+        let known = files.clone();
+        thread::spawn(move || show_notes(&wishes, &known));
+        let rounds = Arc::new(Rounds::default());
+        let is_ending = Arc::new(AtomicBool::new(false));
+        let (sender, wished) = mpsc::channel();
+        let (latest, stop, news) = (rounds.clone(), is_ending.clone(), mail.clone());
+        let worker = thread::spawn(move || ask_setup(&wished, &latest, &stop, &news));
+        let updates = Some((sender, worker));
+        Self { files, mail, askers, notes, is_wished: Cell::new(false), updates, rounds, is_ending }
+    }
+
+    /// Asks FastSetup what there is to update. The answer to an earlier question is dropped.
+    pub fn look_for_updates(&self) {
+        if let Some((sender, _)) = &self.updates {
+            _ = sender.send(self.rounds.begin());
+        }
+    }
+
+    /// Whether no later question was asked than the one with this number.
+    pub fn is_latest_look(&self, round: u64) -> bool {
+        self.rounds.is_latest(round)
+    }
+
+    pub fn open_setup(&self) {
+        let mail = self.mail.clone();
+        thread::spawn(move || {
+            let is_started = setup().is_some_and(|mut command| match command.spawn() {
+                Ok(_) => true,
+                Err(error) => {
+                    fast_log::error("Start", &error);
+                    false
+                }
+            });
+            mail.tell(News::SetupStarted(is_started).into());
+        });
+    }
+
+    /// Looks for the program files anew. A drive that sleeps may take its time.
+    pub fn look(&self, settings: &Settings) {
+        let (own, files, mail) = (settings.tools.clone(), self.files.clone(), self.mail.clone());
+        // A look that is slow must not undo what a later one found.
+        let round = files.begin();
+        thread::spawn(move || {
+            let found: BTreeMap<_, _> = TOOLS
+                .into_iter()
+                .filter_map(|tool| {
+                    Some((tool.name(), own.get(tool.name()).map(PathBuf::from).or_else(|| beside(tool))?))
+                })
+                // Nothing is started from the network. Asked first, so that a server is not waited for.
+                .filter(|(_, file)| !is_on_network(file) && file.is_file())
+                .collect();
+            // An installed one that has lost its FastSetup still shows the rows, so that this is noticed.
+            let has_setup = setup().is_some() || is_installed();
+            files.finish(round, found, |found| mail.tell(News::Found { files: found.clone(), has_setup }.into()));
+        });
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        let asker = match ask.source {
+            Source::Files => &self.askers[0],
+            Source::Hosts => &self.askers[1],
+        };
+        _ = asker.send(ask);
+    }
+
+    pub fn run(&self, errand: Errand) {
+        let (file, mail) = (file_of(&self.files, errand.tool), self.mail.clone());
+        thread::spawn(move || {
+            let mut outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
+            // Not found or not answering at its pipe does not mean that it is closed.
+            if errand.action == (Action::Lock {}) && matches!(outcome, Outcome::CannotStart | Outcome::NotRunning) {
+                let program = format!("{}.exe", errand.tool.name());
+                outcome = match is_running(&program) {
+                    Some(false) => Outcome::NotRunning,
+                    _ => Outcome::NoAnswer,
+                };
+            }
+            mail.tell(News::Ended(errand, outcome).into());
+        });
+    }
+
+    /// Lets FastNotes show what it finds beside the window, or close that again.
+    pub fn show_notes(&self, wish: Option<Beside>) {
+        self.is_wished.set(self.is_wished.get() || wish.is_some());
+        _ = self.notes.send((wish, None));
+    }
+
+    /// Closes the panel, and gives what ends once FastNotes has answered. None when there never was one.
+    pub fn hide_notes(&self) -> Option<Receiver<()>> {
+        if !self.is_wished.get() {
+            return None;
+        }
+        let (done, gone) = mpsc::channel();
+        _ = self.notes.send((None, Some(done)));
+        Some(gone)
+    }
+}
+
+/// So that FastSetup is not left running behind a FastHub that has ended.
+impl Drop for Tools {
+    fn drop(&mut self) {
+        self.is_ending.store(true, Ordering::SeqCst);
+        if let Some((sender, worker)) = self.updates.take() {
+            drop(sender);
+            // Not joined, which could wait for ever. It is let go of when the time is over.
+            let start = Instant::now();
+            while !worker.is_finished() && start.elapsed() < ENDING {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+/// FastSetup, from the one place it may be started from: its folder beside that of FastHub, on this computer. No
+/// setting and no search path leads to it.
+fn setup() -> Option<Command> {
+    let own = std::env::current_exe().ok()?;
+    let programs = own.parent()?.parent()?;
+    let folder = programs.join("FastSetup");
+    let file = ["FastSetup.exe", "FastSetup.old.exe"]
+        .into_iter()
+        .map(|name| folder.join(name))
+        .find(|file| !is_on_network(file) && file.is_file())?;
+    let mut command = Command::new(file);
+    // A folder that a program works in cannot be renamed, and FastSetup renames those of the programs.
+    command.current_dir(programs).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(command)
+}
+
+/// Whether this is the FastHub that FastSetup installed.
+fn is_installed() -> bool {
+    std::env::current_exe().is_ok_and(|own| shortcut::is_installed(&own))
+}
+
+fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mail: &Mail) {
+    while let Ok(first) = wished.recv() {
+        // Only the latest question counts.
+        let round = wished.try_iter().last().unwrap_or(first);
+        // Only the installed FastHub runs FastSetup without being asked to. Elsewhere it is not FastHub that decides
+        // who may put a folder beside its own.
+        let updates = match setup() {
+            None => Updates::NoSetup,
+            Some(_) if !is_installed() => Updates::Unasked,
+            Some(mut command) => {
+                command.arg("updates").creation_flags(CREATE_NO_WINDOW);
+                // A question that a newer one waits behind is of no use any more.
+                let is_over = || stop.load(Ordering::SeqCst) || !rounds.is_latest(round);
+                match told(&mut command, LOOK, is_over) {
+                    Ok(bytes) => String::from_utf8(bytes).map_or(Updates::Failed, |text| Updates::from_text(&text)),
+                    Err(Unheard::Late) => Updates::Late,
+                    Err(Unheard::Failed) => Updates::Failed,
+                }
+            }
+        };
+        rounds.finish(round, (), |()| mail.tell(News::Updates(round, updates).into()));
+    }
+}
+
+/// Every tool has a folder of its own beside that of FastHub.
+fn beside(tool: Program) -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    Some(own.parent()?.parent()?.join(tool.name()).join(format!("{}.exe", tool.name())))
+}
+
+fn file_of(files: &Files, tool: Program) -> Option<PathBuf> {
+    files.read().get(tool.name()).cloned()
+}
+
+fn request(action: Action) -> Request {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    Request { id: format!("hub-{}", LAST.fetch_add(1, Ordering::Relaxed)), action }
+}
+
+fn answer(source: Source, asks: &Receiver<Ask>, files: &Files, mail: &Mail) {
+    let tool = match source {
+        Source::Files => Program::FastFiles,
+        Source::Hosts => Program::FastRemote,
+    };
+    for asked in asks {
+        let search = Action::Search(fast_protocol::Search { text: asked.text, limit: LIMIT });
+        let reply = match file_of(files, tool) {
+            None => Reply::Off,
+            Some(file) => match ask(tool, &file, &request(search)) {
+                Ok(answer) => Reply::from_answer(source, &answer),
+                Err(Failed::NotRunning) => Reply::NotRunning,
+                Err(_) => Reply::Failed,
+            },
+        };
+        mail.tell(News::Answered { source, number: asked.number, reply }.into());
+    }
+}
+
+fn run(errand: &Errand, file: &Path) -> Outcome {
+    let send = |action: Action| ask(errand.tool, file, &request(action));
+    let answer = match (send(errand.action.clone()), &errand.action) {
+        // An older FastNotes has no small window for it. Nothing has happened yet, so its big one may be shown.
+        (Ok(Answer { code: Code::ACTION, .. }), Action::QuickNote {}) => send(Action::Show {}),
+        (answer, _) => answer,
+    };
+    match answer {
+        Err(Failed::NotRunning) if errand.is_starting => start(errand, file),
+        answer => outcome(answer),
+    }
+}
+
+fn outcome(answer: Result<Answer, Failed>) -> Outcome {
+    match answer {
+        Ok(Answer { code: Code::TAKEN, .. }) => Outcome::Taken,
+        Ok(answer) => Outcome::Refused(answer.message),
+        Err(Failed::NotRunning) => Outcome::NotRunning,
+        Err(Failed::Invalid(Code::TOO_LARGE)) => Outcome::TooLarge,
+        Err(Failed::Invalid(_)) => Outcome::Refused(String::new()),
+        Err(Failed::NotAllowed(_)) => Outcome::Refused("開著的不是設定裡的那個程式".into()),
+        Err(Failed::NotSent(error)) => {
+            fast_log::error("Send", &error);
+            Outcome::NoAnswer
+        }
+        Err(Failed::NoAnswer) => Outcome::NoAnswer,
+    }
+}
+
+/// Older versions would take `--request` for the name of a file, so the version is looked at first.
+fn start(errand: &Errand, file: &Path) -> Outcome {
+    let least = if errand.tool == Program::FastPdf { [1, 8, 0] } else { [1, 0, 0] };
+    if version_of(file).is_some_and(|version| version >= least) {
+        match start_with(file, &request(errand.action.clone())) {
+            // It has ended again without a window.
+            Ok(Answer { code: Code::ACTION, .. }) => {}
+            Err(Failed::NotSent(_)) => return Outcome::CannotStart,
+            answer => return outcome(answer),
+        }
+    }
+    match Command::new(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(_) => Outcome::OnlyOpened,
+        Err(error) => {
+            fast_log::error("Start", &error);
+            Outcome::CannotStart
+        }
+    }
+}
+
+/// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
+/// again until the window opens anew.
+fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
+    let (mut is_shown, mut is_known) = (false, true);
+    while let Ok(first) = wishes.recv() {
+        // Only the latest wish counts. Whoever waits is let go at the end of the round.
+        let (wish, _waiting) = newest(first, wishes.try_iter());
+        let Some(file) = file_of(files, Program::FastNotes) else { continue };
+        let tell = |action| ask(Program::FastNotes, &file, &request(action));
+        match wish {
+            Some(at) if is_known => {
+                let results = ShowResults {
+                    text: at.text,
+                    x: at.x.into(),
+                    y: at.y.into(),
+                    width: at.width.max(1) as u64,
+                    height: at.height.max(1) as u64,
+                };
+                let answer = tell(Action::ShowResults(results));
+                is_known = matches!(&answer, Ok(answer) if answer.code != Code::ACTION);
+                // Without an answer it may be there all the same.
+                is_shown |= matches!(&answer, Ok(Answer { code: Code::TAKEN, .. }) | Err(Failed::NoAnswer));
+            }
+            Some(_) => {}
+            None => {
+                if std::mem::take(&mut is_shown) {
+                    _ = tell(Action::HideResults {});
+                }
+                is_known = true;
+            }
+        }
+    }
+}

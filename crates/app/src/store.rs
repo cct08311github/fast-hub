@@ -1,0 +1,115 @@
+//! Reading the settings, and replacing a file of the user. Only files, so it is tried without Windows.
+#![forbid(unsafe_code)]
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use fasthub_core::settings::Settings;
+
+/// Far more than the settings ever take.
+const MOST_BYTES: u64 = 1 << 20;
+
+pub struct Loaded {
+    pub settings: Settings,
+    /// They could not be read, and these are the first ones.
+    pub are_lost: bool,
+    /// Writing them down destroys nothing that is still needed.
+    pub may_be_saved: bool,
+    /// What went wrong, for the log.
+    pub problems: Vec<io::Error>,
+}
+
+/// Reads `settings.json`. A damaged file is kept under another name with `set_aside`, and new settings that record
+/// nothing are written in its place with `write`.
+pub fn read_settings(
+    folder: &Path,
+    set_aside: impl Fn(&Path) -> io::Result<()>,
+    write: impl Fn(&Path, &[u8]) -> io::Result<()>,
+) -> Loaded {
+    let file = folder.join("settings.json");
+    let mut problems = Vec::new();
+    let (are_lost, may_be_saved) = match read_at_most(&file, MOST_BYTES) {
+        Ok(bytes) => {
+            let text = bytes.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok());
+            if let Some(settings) = text.and_then(Settings::from_text) {
+                return Loaded { settings, are_lost: false, may_be_saved: true, problems };
+            }
+            problems.push(io::ErrorKind::InvalidData.into());
+            match set_aside(&file) {
+                Ok(()) => {
+                    // Whether the user had switched off the entry in the start menu is not known either, so none is made.
+                    let off = Settings { records: false, start_menu: false, ..Settings::default() };
+                    problems.extend(write(&file, off.to_text().as_bytes()).err());
+                    (true, true)
+                }
+                Err(error) => {
+                    problems.push(error);
+                    (true, false)
+                }
+            }
+        }
+        // Gone although there were some: what they said is not known.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let was_set_aside = has_damaged_copy(folder).unwrap_or_else(|error| {
+                problems.push(error);
+                true
+            });
+            (was_set_aside, true)
+        }
+        // It may be whole, and only in use by another program.
+        Err(error) => {
+            problems.push(error);
+            (true, false)
+        }
+    };
+    Loaded { settings: Settings::default(), are_lost, may_be_saved, problems }
+}
+
+/// None when the file is larger.
+fn read_at_most(path: &Path, most: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(most + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= most).then_some(bytes))
+}
+
+fn has_damaged_copy(folder: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    for entry in entries {
+        if entry?.file_name().to_string_lossy().starts_with("settings.damaged-") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Writes a file in a folder of the user. The old one stays as it was unless the new one is there whole, and no other
+/// file is touched.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let (new, mut file) = create_beside(folder)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let done = written.and_then(|()| fs::rename(&new, path));
+    if done.is_err() {
+        // What could not be done is what is told.
+        _ = fs::remove_file(&new);
+    }
+    done
+}
+
+/// A new file under a name that nothing has yet.
+fn create_beside(folder: &Path) -> io::Result<(PathBuf, File)> {
+    let mut number = 0u32;
+    loop {
+        let path = folder.join(format!("fasthub-{}-{number}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+            file => return Ok((path, file?)),
+        }
+    }
+}

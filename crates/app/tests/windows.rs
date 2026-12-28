@@ -1,0 +1,426 @@
+//! Runs the real program like a user does, with pretended tools beside it. It takes over the keyboard, the mouse and
+//! the clipboard and uses the real folder of FastHub, so it is only run when asked for:
+//! `cargo build -p fasthub --example pretend` and then `cargo test -p fasthub --test windows -- --ignored`
+#![cfg(windows)]
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use fasthub_core::image::Image;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::{HGLOBAL, HWND, LPARAM, RECT, WPARAM},
+        System::{
+            Com::CoTaskMemFree,
+            DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+        UI::{
+            Input::KeyboardAndMouse::{
+                SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+                MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE,
+                VK_F1, VK_F2, VK_F3, VK_MENU, VK_NEXT, VK_RETURN, VK_SPACE, VK_UP,
+            },
+            Shell::{FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+            WindowsAndMessaging::{
+                FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsWindowVisible,
+                SendMessageW, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, WM_GETTEXT, WM_SETTEXT,
+            },
+        },
+    },
+};
+
+/// Ends the program when the test ends, however it does.
+struct Running(Child);
+
+impl Running {
+    /// Waits for it to end by itself, but not forever.
+    #[track_caller]
+    fn ended(&mut self, what: &str) -> ExitStatus {
+        let mut status = None;
+        soon(what, || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        // A test that has failed already must not fail here once more.
+        for _ in 0..1000 {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn file(&self, tool: &str) -> PathBuf {
+        self.0.join(tool).join(format!("{tool}.exe"))
+    }
+
+    fn start(&self, tool: &str) -> Running {
+        let log = File::create(self.0.join(format!("{tool}.txt"))).unwrap();
+        // Without a console window, which would be in the way.
+        let mut command = Command::new(self.file(tool));
+        Running(command.stdin(Stdio::null()).stdout(log).creation_flags(0x0800_0000).spawn().unwrap())
+    }
+
+    /// What was asked of a pretended tool until now.
+    fn asked(&self, tool: &str) -> String {
+        fs::read_to_string(self.0.join(format!("{tool}.txt"))).unwrap()
+    }
+}
+
+/// Waits until it is so, and says how long that took.
+#[track_caller]
+fn soon(what: &str, mut is_so: impl FnMut() -> bool) -> Duration {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited in vain: {what}");
+        sleep(Duration::from_millis(2));
+    }
+    start.elapsed()
+}
+
+fn send(inputs: &[INPUT]) {
+    // SAFETY: the size is that of the entries.
+    assert_eq!(unsafe { SendInput(inputs, size_of::<INPUT>() as i32) }, inputs.len() as u32);
+}
+
+fn key(code: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    let ki = KEYBDINPUT { wVk: code, dwFlags: flags, ..Default::default() };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+}
+
+/// Presses the last key while the others are held.
+fn press(keys: &[VIRTUAL_KEY]) {
+    let down = keys.iter().map(|code| key(*code, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|code| key(*code, KEYEVENTF_KEYUP));
+    send(&down.chain(up).collect::<Vec<_>>());
+    // Nobody types faster, and the next key may be for another window.
+    sleep(Duration::from_millis(60));
+}
+
+fn letter(letter: u8) -> VIRTUAL_KEY {
+    VIRTUAL_KEY(letter.to_ascii_uppercase().into())
+}
+
+fn drag(from: (i32, i32), to: (i32, i32)) {
+    let button = |flags| {
+        let mi = MOUSEINPUT { dwFlags: flags, ..Default::default() };
+        send(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }]);
+        sleep(Duration::from_millis(60));
+    };
+    let go = |(x, y)| {
+        // SAFETY: no conditions.
+        unsafe { SetCursorPos(x, y) }.unwrap();
+        sleep(Duration::from_millis(60));
+    };
+    go(from);
+    button(MOUSEEVENTF_LEFTDOWN);
+    go(to);
+    button(MOUSEEVENTF_LEFTUP);
+}
+
+fn window(class: PCWSTR) -> Option<HWND> {
+    // SAFETY: the name is static.
+    unsafe { FindWindowW(class, None) }.ok()
+}
+
+fn is_in_front(class: PCWSTR) -> bool {
+    // SAFETY: no conditions.
+    unsafe { window(class).is_some_and(|window| IsWindowVisible(window).as_bool() && GetForegroundWindow() == window) }
+}
+
+fn is_gone(class: PCWSTR) -> bool {
+    // SAFETY: no conditions.
+    !window(class).is_some_and(|window| unsafe { IsWindowVisible(window) }.as_bool())
+}
+
+fn text_of(edit: HWND) -> String {
+    let mut text = [0u16; 1000];
+    // SAFETY: the length goes with the buffer.
+    let length =
+        unsafe { SendMessageW(edit, WM_GETTEXT, Some(WPARAM(text.len())), Some(LPARAM(text.as_mut_ptr() as isize))) };
+    String::from_utf16(&text[..length.0 as usize]).unwrap()
+}
+
+fn lay_out() -> Folder {
+    let built = Path::new(env!("CARGO_BIN_EXE_FastHub"));
+    // To try the very program that is handed out, out of its archive.
+    let given = std::env::var_os("FASTHUB_TRY").map(PathBuf::from);
+    if let Some(given) = &given {
+        assert!(given.is_file(), "FASTHUB_TRY names no file: {}", given.display());
+    }
+    let hub = given.as_deref().unwrap_or(built);
+    let folder = Folder(built.with_file_name("try-hub"));
+    _ = fs::remove_dir_all(&folder.0);
+    let pretend = built.with_file_name("examples").join("pretend.exe");
+    for (tool, program) in [
+        ("FastHub", hub),
+        ("FastFiles", &pretend),
+        ("FastRemote", &pretend),
+        ("FastNotes", &pretend),
+        ("FastSetup", &pretend),
+    ] {
+        fs::create_dir_all(folder.0.join(tool)).unwrap();
+        fs::copy(program, folder.file(tool)).unwrap();
+    }
+    folder
+}
+
+/// Where the entry of FastHub in the start menu goes.
+fn entry_in_start_menu() -> PathBuf {
+    // SAFETY: the text ends with zero and is freed once it was copied.
+    let programs = unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).unwrap();
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        PathBuf::from(text.unwrap())
+    };
+    programs.join("FastHub.lnk")
+}
+
+/// Takes the entry away when the test is left, also when it failed half way.
+struct Cleared(PathBuf);
+
+impl Drop for Cleared {
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The picture on the clipboard, as another program gets it.
+fn copied_picture() -> Option<Image> {
+    // SAFETY: the clipboard is closed again, and the memory is locked while it is read and as long as is said.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let memory = GetClipboardData(8).ok().map(|handle| HGLOBAL(handle.0));
+        let image = memory.and_then(|memory| {
+            let bytes = GlobalLock(memory);
+            let image = (!bytes.is_null())
+                .then(|| Image::from_dib(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory))))
+                .flatten();
+            _ = GlobalUnlock(memory);
+            image
+        });
+        _ = CloseClipboard();
+        image
+    }
+}
+
+const HUB: PCWSTR = w!("FastHub");
+const CAPTURE: PCWSTR = w!("FastHubCapture");
+const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
+
+#[test]
+#[ignore = "takes over the keyboard, the mouse and the clipboard"]
+fn like_a_user() {
+    let link = entry_in_start_menu();
+    assert!(!link.exists(), "{} is there already", link.display());
+    // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
+    let _cleared = Cleared(link.clone());
+    let folder = lay_out();
+    let mut asked = Command::new(folder.file("FastHub"));
+    let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
+    assert!(asked.ended("the capabilities").success());
+    let mut told = String::new();
+    asked.0.stdout.take().unwrap().read_to_string(&mut told).unwrap();
+    assert!(told.contains(r#""actions":["show"]"#));
+
+    let _tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| folder.start(tool));
+    let mut notepad = Running(Command::new("notepad.exe").spawn().unwrap());
+    soon("Notepad", || {
+        window(w!("Notepad")).is_some_and(|window| {
+            // SAFETY: static texts.
+            unsafe { FindWindowExW(Some(window), None, w!("Edit"), None) }.is_ok()
+        })
+    });
+    let editor = window(w!("Notepad")).unwrap();
+    // SAFETY: static texts.
+    let edit = unsafe { FindWindowExW(Some(editor), None, w!("Edit"), None) }.unwrap();
+
+    let start = Instant::now();
+    let mut hub = folder.start("FastHub");
+    soon("the window after the start", || is_in_front(HUB));
+    println!("first start: {} ms", start.elapsed().as_millis());
+    press(&[VK_ESCAPE]);
+    soon("Escape closes it", || is_gone(HUB));
+
+    // Copying in one program and pasting out of the list.
+    // SAFETY: static text; windows that are there.
+    unsafe {
+        SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(w!("first line").0 as isize)));
+        _ = SetForegroundWindow(editor);
+    }
+    soon("Notepad in front", || is_in_front(w!("Notepad")));
+    sleep(Duration::from_millis(300));
+    press(&[VK_CONTROL, letter(b'a')]);
+    press(&[VK_CONTROL, letter(b'c')]);
+    sleep(Duration::from_millis(700));
+    // SAFETY: as above.
+    unsafe { SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(w!("").0 as isize))) };
+    let start = Instant::now();
+    press(&OPEN);
+    soon("the hotkey", || is_in_front(HUB));
+    println!("hotkey to window: at most {} ms", start.elapsed().as_millis());
+    press(&[VK_F1]);
+    press(&[VK_RETURN]);
+    soon("the text is pasted", || text_of(edit) == "first line");
+    assert!(is_gone(HUB));
+
+    // Searching, and opening what was found.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"plan".iter().for_each(|key| press(&[letter(*key)]));
+    soon("the question", || folder.asked("FastFiles").contains(r#"text: "plan""#));
+    soon("the hosts are asked too", || folder.asked("FastRemote").contains(r#"text: "plan""#));
+    // SAFETY: no conditions.
+    let has_room = unsafe { GetSystemMetrics(SM_CXSCREEN) } >= 1040;
+    println!("room for the panel of FastNotes: {has_room}");
+    soon("the panel of FastNotes", || !has_room || folder.asked("FastNotes").contains("ShowResults"));
+    sleep(Duration::from_millis(300));
+    press(&[VK_RETURN]);
+    let opened = || folder.asked("FastFiles") + &folder.asked("FastRemote");
+    soon("one is opened", || opened().contains("OpenItem"));
+    soon("the window closes", || is_gone(HUB));
+    soon("the panel closes", || !has_room || folder.asked("FastNotes").contains("HideResults"));
+
+    // A screenshot sent to FastNotes.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F2]);
+    soon("the picture of the screen, which takes the keys", || is_in_front(CAPTURE));
+    let mut place = RECT::default();
+    // SAFETY: `place` outlives the call.
+    unsafe { GetWindowRect(window(CAPTURE).unwrap(), &mut place) }.unwrap();
+    assert!(place.right - place.left >= 640);
+    drag((100, 100), (300, 200));
+    drag((120, 120), (180, 140));
+    press(&[VK_CONTROL, letter(b'n')]);
+    soon("it is gone", || is_gone(CAPTURE));
+    soon("the picture arrives", || folder.asked("FastNotes").contains("Capture(Capture"));
+
+    // And one that is copied: what is covered is gone from what other programs get.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F2]);
+    soon("the picture of the screen", || is_in_front(CAPTURE));
+    drag((100, 100), (300, 200));
+    drag((120, 120), (180, 140));
+    press(&[VK_CONTROL, letter(b'c')]);
+    soon("it is gone", || is_gone(CAPTURE));
+    let mut copied = None;
+    soon("the picture is on the clipboard", || {
+        copied = copied_picture();
+        copied.is_some()
+    });
+    let copied = copied.unwrap();
+    assert_eq!((copied.width(), copied.height()), (201, 101));
+    for y in 20..=40 {
+        let row = &copied.pixels()[(y * copied.width() + 20) * 3..][..61 * 3];
+        assert!(row.iter().all(|byte| *byte == 0), "row {y} is not covered");
+    }
+
+    // And one that is left again.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F2]);
+    soon("the picture of the screen", || is_in_front(CAPTURE));
+    press(&[VK_ESCAPE]);
+    soon("it is gone", || is_gone(CAPTURE));
+
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F3]);
+    soon("a quick note", || folder.asked("FastNotes").contains("QuickNote"));
+    soon("the window closes", || is_gone(HUB));
+
+    // Everything is locked, and nothing is left to paste.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"lock".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    soon("the notes are locked", || folder.asked("FastNotes").contains("Lock"));
+    press(&[VK_F1]);
+    press(&[VK_DOWN]);
+    press(&[VK_RETURN]);
+    assert!(is_in_front(HUB), "there is nothing to paste");
+    press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+
+    // Not the installed FastHub, so it runs no FastSetup by itself when the settings open, only from its row.
+    let note = |name: &str| folder.0.join("FastSetup").join(name);
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"update".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    // Anything it would have run has started by then.
+    sleep(Duration::from_millis(500));
+    assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
+    press(&[VK_RETURN]);
+    soon("FastSetup is opened", || note("opened.txt").exists());
+    assert!(!note("asked.txt").exists());
+    soon("the window closes", || is_gone(HUB));
+
+    // A program that was not installed makes no entry in the start menu by itself, but does when it is switched on.
+    assert!(!link.exists());
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"update".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    sleep(Duration::from_millis(500));
+    // To the last row, and from there up past the six tools.
+    (0..5).for_each(|_| press(&[VK_NEXT]));
+    (0..6).for_each(|_| press(&[VK_UP]));
+    press(&[VK_RETURN]);
+    soon("the entry is made", || link.exists());
+    // Until FastHub has heard that it was, another press does nothing.
+    sleep(Duration::from_millis(500));
+    press(&[VK_RETURN]);
+    soon("the entry is gone", || !link.exists());
+    press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+
+    // Without FastSetup there is nothing to install and update with: the word for it finds only files and hosts.
+    let setup = folder.0.join("FastSetup");
+    soon("FastSetup is taken away", || {
+        _ = fs::remove_dir_all(&setup);
+        !setup.exists()
+    });
+    let before = ["FastFiles", "FastRemote"].map(|tool| (tool, folder.asked(tool).len()));
+    let since = || before.map(|(tool, length)| folder.asked(tool)[length..].to_owned());
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    // Until FastHub has heard that it is gone.
+    sleep(Duration::from_millis(500));
+    b"setup".iter().for_each(|key| press(&[letter(*key)]));
+    soon("both are asked", || since().iter().all(|asked| asked.contains(r#"text: "setup""#)));
+    sleep(Duration::from_millis(300));
+    // Were the command still there, it would be the first line, and Enter would open the settings instead.
+    press(&[VK_RETURN]);
+    soon("one is opened", || since().concat().contains("OpenItem"));
+    soon("the window closes", || is_gone(HUB));
+
+    // Starting it again only shows the one that runs.
+    let mut second = folder.start("FastHub");
+    soon("the first one shows itself", || is_in_front(HUB));
+    assert!(second.ended("the second one ends").success());
+    assert!(hub.0.try_wait().unwrap().is_none(), "the first one still runs");
+    assert!(notepad.0.try_wait().unwrap().is_none());
+}

@@ -1,0 +1,25 @@
+{
+  "about": "Names from elsewhere and how a list shows them. `repeat` stands for `part` that many times between `before` and `after`.",
+  "cases": [
+    {"text": "月報.docx", "shown": "月報.docx"},
+    {"text": "報表\u202Efdp.exe", "shown": "報表�fdp.exe"},
+    {"text": "a\u200B\u0000b\u007F", "shown": "a��b�"},
+    {"text": "  two \t\r\n lines  ", "shown": "two lines"},
+    {"text": "全形　空白", "shown": "全形 空白"},
+    {"text": " \n ", "shown": ""},
+    {"text": "報表.pdf\u3164\u3164\u3164.exe", "shown": "報表.pdf���.exe"},
+    {"text": "a\u034F\u115F\u1160\u17B4\u180B\u2800\uFFA0\uFFF0", "shown": "a��������"},
+    {"text": "a\uD82F\uDCA0\uD834\uDD73\uDB40\uDCFF\uDB40\uDDF0\uDB43\uDFFF", "shown": "a�����"},
+    {"text": "a\uFFF9\uFFFAb\uFFFB\u070F", "shown": "a��b��"},
+    {"text": "a\uD80D\uDC30\uD80D\uDC3F\uD81B\uDFE4\uD834\uDD59", "shown": "a����"},
+    {"text": "❤\uFE0F 葛\uDB40\uDD00", "shown": "❤\uFE0F 葛\uDB40\uDD00"},
+    {"text": "\uFE0Fa \uFE0F", "shown": "�a �"},
+    {"text": "a\uFE0F\uFE01\u200B\uFE0F", "shown": "a\uFE0F���"},
+    {"repeat": {"before": "報表.pdf", "part": " ", "count": 500, "after": ".exe"}, "shown": "報表.pdf .exe"},
+    {"repeat": {"before": "", "part": "x", "count": 120, "after": ""}, "is_whole": true},
+    {"repeat": {"before": "  ", "part": "x", "count": 120, "after": " \n"}, "is_trimmed": true},
+    {"repeat": {"before": "報表.pdf", "part": "\u3164", "count": 500, "after": ".exe"}, "starts": "報表.pdf�", "ends": "�.exe"},
+    {"repeat": {"before": "", "part": "x", "count": 200, "after": "葛\uDB40\uDD00"}, "ends": "葛\uDB40\uDD00"},
+    {"repeat": {"before": "報表.pdf", "part": "_", "count": 500, "after": ".exe"}, "starts": "報表.pdf__", "ends": "__.exe"}
+  ]
+}

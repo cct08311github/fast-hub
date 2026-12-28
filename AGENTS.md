@@ -2,9 +2,9 @@
 
 Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只改這裡，不要在 `CLAUDE.md` 另外寫規則。
 
-> 這是私人儲存庫，內容不可轉貼到公開的 fast-pdf、fast-common、fast-files、fast-edit。
+> **這是公開儲存庫。** 程式、提交、PR、測試輸出與文件任何人都看得到。不可出現公司名稱、個人資料、使用者電腦的細節或內部路徑，也不可寫出未修正的安全問題。
 
-啟動中心：共用搜尋、剪貼簿與截圖；另含負責安裝與更新的 FastSetup。Rust：`crates/core`（規則，不含畫面）、`crates/win`（Windows 呼叫）、`crates/setup-core` 與 `crates/setup`（FastSetup）。設計的唯一版本是工作分支的 `docs/design.md`。
+啟動中心：共用搜尋、剪貼簿與截圖；另含負責安裝與更新的 FastSetup。Rust：`crates/core`（規則，不含畫面）、`crates/win`（Windows 呼叫）、`crates/app`（FastHub 的畫面與操作）、`crates/setup-core` 與 `crates/setup`（FastSetup）。設計的唯一版本是工作分支的 `docs/design.md`。
 
 本庫也存放整套工具的設計：`docs/suite.md`，以及三個公開工具的完整計畫 `docs/plans/`。
 
@@ -18,6 +18,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 - `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
 - `cargo deny --locked check`。
+- Windows 程式碼也可以在 Linux 做靜態檢查：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
 - FastSetup 的實際安裝測試只能在 Windows，見 `.github/workflows/check.yml` 的 `setup`。
 
 ## 這個儲存庫要注意的事
@@ -29,40 +30,19 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 ## 接力規則（八個儲存庫相同）
 
-Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與本機檔案對方都看不到，沒推上 GitHub 就等於沒做。
+Claude 與 Codex 輪流開發，只靠儲存庫內容交接；沒推上 GitHub 就等於沒做。使用者說「接手」或「交棒」，或第一次在這裡開工時，先讀 [docs/relay.md](docs/relay.md) 並照步驟做。平常記住：
 
-使用者只說「接手」時，照「接手」的步驟做，再從 `docs/HANDOFF.md` 的下一步開始；只說「交棒」時，照「交棒」的步驟收尾。
-
-**接手**
-
-1. `git fetch origin`，切到上面寫的工作分支。分支裡還沒有 `AGENTS.md` 時，先合併 `origin/main`。
-2. 讀工作分支上的 `docs/HANDOFF.md`。它和 `main` 上的不同時，以工作分支為準。
-3. 看最上面的「接力棒」：
-   - 「可接手」：把它改成「進行中」，寫上自己（Claude 或 Codex）與日期時間，單獨提交並立刻推送。推送被拒絕，代表對方先接了，停下來重讀。
-   - 「進行中」而且不是自己：不要在這個分支提交。請使用者確認對方已停下，才可以接手。
-4. 跑一次測試，確認起點和交接文件寫的一樣；不一樣就先查原因，並寫進文件。
-
-**進行中**
-
-- 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
-- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。GitHub 上只有 PR 與 `main` 會跑檢查。
-- 不強制推送，不改寫已推送的歷史，不刪對方的分支。
-- 每個儲存庫有一個主責方，寫在本檔開頭。另一方不主動開工；主責方額度用完並交棒後，才可以接手。
-- 需要改 `fast-common` 時，Codex 把需求寫進自己儲存庫 `docs/HANDOFF.md` 的「未解決與待確認」，由 Claude 統一改。
-- 功能完成後，Claude 與 Codex 先互看對方的程式，再送 Fable 與 Gemini 審查。任何一方都不可自行發佈。
-- 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
-
-**交棒**
-
-1. 測試通過後推送。沒通過也可以交棒，但要寫明哪一項失敗、查到哪裡，不可略過或刪除測試。
-2. 更新 `docs/HANDOFF.md`：現況、下一步、已試過不要重做的事、哪些還沒審查。只寫確認過的事，推測要標明。
-3. 把接力棒改成「可接手」，提交並推送。
+- 先看工作分支 `docs/HANDOFF.md` 的「接力棒」。寫著對方進行中，就不要在這個分支提交。
+- 推送前要啟用檢查：`git config core.hooksPath .githooks`。被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
+- 小步提交並推送。不強制推送，不改寫已推送的歷史，不刪對方的分支。
+- 任何一方都不可自行發佈。
+- `docs/HANDOFF.md` 只寫現況、下一步與待確認，目標 4 KB 內；歷程放別的檔案。
 
 ## 使用者的長期規則（八個儲存庫相同）
 
 - 用繁體中文回覆使用者。複雜工作先給步驟計畫；交付前自我檢查並修正。
 - 安全是必要條件，做不到就不交付該功能。不說「沒有弱點」，只說通過哪些測試、還剩什麼風險。
-- 每個正式版本發佈前，要由 Fable 與 Gemini 各自獨立審查全部程式碼，包括安全審查；屬實的問題修正並複查後才發佈。Codex 寫的程式也一樣。無法呼叫其中一方時，在交接文件標明「待 Fable 審查」或「待 Gemini 審查」，不可發佈。Codex 自己的審查可以另外加做，但不能取代這兩方。
+- 每個正式版本發佈前，要用 ai-review 審查流程獨立審完該版全部程式碼（含安全審查）並通過，由哪個模型審都算；屬實的問題修正並複查後才發佈。寫程式的一方自己檢查不算，Codex 寫的程式也一樣。記錄審查方、涵蓋的提交與結果；還沒通過時，在交接文件標明待審，不可發佈。
 - 直接推進，不逐步請使用者確認。只有安全或資料損壞問題、不可復原的動作、只有使用者能做的事才打擾。
 - 功能完整、介面精緻，而且審查完成後，才請使用者測試一次，並附一份短清單。
 - 架構保持簡潔：每件功能只有一個負責的工具，共用的放 `fast-common`，不重複做，也不預先做用不到的抽象。
@@ -80,15 +60,4 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 
 ## 全家桶
 
-| 儲存庫 | 內容 | 語言 | 公開 |
-|---|---|---|---|
-| fast-pdf | PDF 閱讀與編輯 | C# | 是 |
-| fast-files | 檔案管理 | C# | 是 |
-| fast-edit | 文字編輯，含大型表格檢視 | Rust | 是 |
-| fast-common | 溝通格式、外觀、隔離讀取程式、共用畫面元件 | Rust、C# | 是 |
-| fast-remote | 遠端桌面管理 | C# | 否 |
-| fast-notes | 離線筆記與部門工作管理 | Rust | 否 |
-| fast-hub | 啟動中心與安裝程式 FastSetup | Rust | 否 |
-| fast-vault | 離線密碼保險箱 | Rust | 否 |
-
-整體設計與各工具的完整計畫在私人儲存庫 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。看不到時，依本儲存庫的文件進行。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。
+八個儲存庫都是公開的。整體設計、各工具的內容與計畫在 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。

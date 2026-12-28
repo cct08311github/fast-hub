@@ -1,0 +1,166 @@
+{
+  "about": "Runs of the search box with eight lines. Each step does one thing at a time in ms, then compares what is given: `asks` (tool and text), `lines`, `chosen` and `ready` (whether Enter may open the chosen line). A line is a name, or `find:FastRemote` for the offer to search in that tool. `finders` are the tools that always offer it. `all commands` stands for the names of all of them. `setup` says that there is a FastSetup to install and update with.",
+  "cases": [
+    {"name": "asks after a pause, shows who answers first", "steps": [
+      {"at": 0, "type": "月結", "asks": []},
+      {"at": 59, "asks": []},
+      {"at": 60, "asks": ["files 月結", "hosts 月結"], "lines": []},
+      {"at": 80, "answer": "hosts", "to": "月結", "items": ["月結主機"], "lines": ["月結主機"], "chosen": "月結主機"},
+      {"at": 90, "answer": "files", "to": "月結", "items": ["a", "b"], "lines": ["a", "b", "月結主機"], "chosen": "月結主機"}
+    ]},
+    {"name": "typing on asks only for the last text", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 50, "type": "ab"},
+      {"at": 60, "asks": []},
+      {"at": 110, "asks": ["files ab", "hosts ab"]}
+    ]},
+    {"name": "an answer to an old text is dropped and the new text asked", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 100, "type": "ab"},
+      {"at": 160, "asks": []},
+      {"at": 170, "answer": "files", "to": "a", "items": ["old"], "lines": []},
+      {"at": 170, "asks": ["files ab"]},
+      {"at": 180, "answer": "files", "to": "ab", "items": ["new"], "lines": ["new"], "chosen": "new"}
+    ]},
+    {"name": "a tool that hangs holds up only itself", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": ["h"], "lines": ["h"]},
+      {"at": 1059, "late": []},
+      {"at": 1060, "late": ["files"], "lines": ["h"]},
+      {"at": 2000, "type": "ab"},
+      {"at": 2060, "asks": ["hosts ab"]},
+      {"at": 2070, "answer": "hosts", "to": "ab", "items": ["h2"], "lines": ["h2"]}
+    ]},
+    {"name": "a late answer that still fits is shown", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 3000, "answer": "files", "to": "a", "items": ["x"], "lines": ["x"], "late": ["hosts"]}
+    ]},
+    {"name": "old entries stay until the new answer, and go when it does not come", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"], "lines": ["x", "y"], "chosen": "x"},
+      {"at": 70, "choose": "y", "chosen": "y"},
+      {"at": 100, "type": "ab", "lines": ["x", "y"], "chosen": "x"},
+      {"at": 160, "asks": ["files ab"]},
+      {"at": 1160, "late": ["files", "hosts"], "lines": [], "chosen": null}
+    ]},
+    {"name": "a tool that is switched off is not asked again until the box opens anew", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "reply": "off", "lines": []},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "ab"},
+      {"at": 160, "asks": ["hosts ab"]},
+      {"at": 170, "answer": "hosts", "to": "ab", "items": []},
+      {"at": 200, "close": true, "lines": "all commands"},
+      {"at": 300, "type": "a"},
+      {"at": 360, "asks": ["files a", "hosts a"]}
+    ]},
+    {"name": "a tool that is not open offers its own search", "steps": [
+      {"at": 0, "type": "db"},
+      {"at": 60, "asks": ["files db", "hosts db"]},
+      {"at": 70, "answer": "hosts", "to": "db", "reply": "not running", "lines": ["find:FastRemote"], "chosen": "find:FastRemote"}
+    ]},
+    {"name": "many files leave room for hosts", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"]},
+      {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3", "h4"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "h1", "h2", "h3"]}
+    ]},
+    {"name": "the mark never stays on a line that is no longer shown", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"]},
+      {"at": 75, "choose": "f8", "chosen": "f8"},
+      {"at": 80, "answer": "hosts", "to": "a", "items": ["h1", "h2", "h3"], "chosen": "f1"}
+    ]},
+    {"name": "install and update is found by its words", "setup": true, "steps": [
+      {"at": 0, "lines": ["開啟剪貼簿", "截圖", "記一筆", "鎖定全部", "開啟保險箱", "設定", "安裝與更新"]},
+      {"at": 0, "type": "更新", "lines": ["安裝與更新"], "chosen": "安裝與更新"},
+      {"at": 1, "type": "安裝", "lines": ["安裝與更新"]},
+      {"at": 2, "type": "移除", "lines": ["安裝與更新"]},
+      {"at": 3, "type": "UPDATE", "lines": ["安裝與更新"]},
+      {"at": 4, "type": "install", "lines": ["安裝與更新"]},
+      {"at": 5, "type": "setup", "lines": ["安裝與更新"]},
+      {"at": 6, "type": "set", "lines": ["設定", "安裝與更新"], "chosen": "設定"}
+    ]},
+    {"name": "without FastSetup there is no install and update", "steps": [
+      {"at": 0, "lines": ["開啟剪貼簿", "截圖", "記一筆", "鎖定全部", "開啟保險箱", "設定"]},
+      {"at": 0, "type": "更新", "lines": []},
+      {"at": 1, "type": "安裝", "lines": []},
+      {"at": 2, "type": "移除", "lines": []},
+      {"at": 3, "type": "UPDATE", "lines": []},
+      {"at": 4, "type": "install", "lines": []},
+      {"at": 5, "type": "setup", "lines": []},
+      {"at": 6, "type": "set", "lines": ["設定"], "chosen": "設定"}
+    ]},
+    {"name": "passwords are never listed, only the way to them", "steps": [
+      {"at": 0, "type": "密碼", "lines": ["開啟保險箱"], "chosen": "開啟保險箱"},
+      {"at": 10, "type": "PASS", "lines": ["開啟保險箱"]}
+    ]},
+    {"name": "an empty box asks nobody and shows the commands", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "   "},
+      {"at": 100, "asks": [], "lines": "all commands", "chosen": "開啟剪貼簿"}
+    ]},
+    {"name": "other tools go on with the same text, below everything found", "finders": ["FastFiles", "FastPdf"], "steps": [
+      {"at": 0, "type": "月結", "lines": ["find:FastFiles", "find:FastPdf"], "chosen": "find:FastFiles"},
+      {"at": 60, "asks": ["files 月結", "hosts 月結"]},
+      {"at": 70, "answer": "hosts", "to": "月結", "items": [], "chosen": "find:FastFiles"},
+      {"at": 80, "answer": "files", "to": "月結", "items": ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"],
+        "lines": ["f1", "f2", "f3", "f4", "f5", "f6", "find:FastFiles", "find:FastPdf"], "chosen": "f1"}
+    ]},
+    {"name": "an entry of an earlier text is not ready until the tool has answered", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x"], "chosen": "x", "ready": true},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "b", "chosen": "x", "ready": false},
+      {"at": 160, "asks": ["files b", "hosts b"]},
+      {"at": 170, "answer": "hosts", "to": "b", "items": [], "chosen": "x", "ready": false},
+      {"at": 180, "answer": "files", "to": "b", "items": ["y"], "chosen": "y", "ready": true}
+    ]},
+    {"name": "an entry of an earlier text is not ready even when the user chooses it", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"]},
+      {"at": 100, "type": "b", "ready": false},
+      {"at": 110, "choose": "y", "chosen": "y", "ready": false},
+      {"at": 160, "asks": ["files b"]},
+      {"at": 170, "answer": "files", "to": "b", "items": ["y"], "lines": ["y"], "chosen": "y", "ready": true}
+    ]},
+    {"name": "a chosen entry of an earlier text goes when the tool does not answer", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "items": ["x", "y"]},
+      {"at": 71, "answer": "hosts", "to": "a", "items": []},
+      {"at": 100, "type": "b"},
+      {"at": 110, "choose": "y", "chosen": "y", "ready": false},
+      {"at": 160, "asks": ["files b", "hosts b"]},
+      {"at": 1160, "late": ["files", "hosts"], "lines": ["find:FastFiles"], "chosen": "find:FastFiles", "ready": true}
+    ]},
+    {"name": "what the user chose is not taken away by a later answer", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": [], "chosen": "find:FastFiles"},
+      {"at": 80, "choose": "find:FastFiles", "chosen": "find:FastFiles"},
+      {"at": 90, "answer": "files", "to": "a", "items": ["x"], "lines": ["x", "find:FastFiles"], "chosen": "find:FastFiles"}
+    ]},
+    {"name": "what the user chose stays when a late tool is dropped", "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "hosts", "to": "a", "items": ["h1", "h2"]},
+      {"at": 80, "choose": "h2", "chosen": "h2"},
+      {"at": 1060, "late": ["files"], "chosen": "h2", "ready": true}
+    ]},
+    {"name": "files that are not open are only offered once", "finders": ["FastFiles"], "steps": [
+      {"at": 0, "type": "a"},
+      {"at": 60, "asks": ["files a", "hosts a"]},
+      {"at": 70, "answer": "files", "to": "a", "reply": "not running", "lines": ["find:FastFiles"]}
+    ]}
+  ]
+}

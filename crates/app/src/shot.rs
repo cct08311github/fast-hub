@@ -1,0 +1,320 @@
+//! Taking a screenshot: choosing the part, covering and framing. Positions are real pixels of the whole desktop.
+#![forbid(unsafe_code)]
+use fast_ui::{
+    icons::Icon,
+    input::Event,
+    paint::{Font, Measure, Painter, Rect as Dips, Text},
+    theme::{CONTROL, CORNER, GAP},
+    widgets::{Button, ButtonKind},
+};
+use fasthub_core::{
+    capture::{cut, window_at, Mark, Point, Rect, Screen, Shot, FRAME_COLOR},
+    image::Image,
+};
+
+/// Less than this is a click and not a drag.
+const DRAG: u32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Cover,
+    Frame,
+}
+
+/// What the buttons and keys do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Do {
+    Use(Tool),
+    Undo,
+    Copy,
+    Note,
+    Save,
+    /// Back to choosing, and from there out.
+    Back,
+    /// Moves the part, or its lower right corner.
+    Nudge {
+        x: i32,
+        y: i32,
+        is_stretching: bool,
+    },
+    /// Takes the window or screen under the pointer, or copies.
+    Enter,
+}
+
+/// What is to be done with the finished picture.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Copy(Image),
+    Note(Image),
+    Save(Image),
+    Nothing,
+}
+
+struct Edit {
+    area: Rect,
+    shot: Shot,
+    tool: Tool,
+    buttons: Vec<(Do, Button)>,
+    /// Where the buttons are.
+    bar: Dips,
+}
+
+pub struct Picker {
+    screens: Vec<Screen>,
+    windows: Vec<Rect>,
+    desktop: Rect,
+    pointer: Point,
+    /// Where the button went down.
+    from: Option<Point>,
+    edit: Option<Edit>,
+}
+
+impl Picker {
+    /// `windows` go from top to bottom, as they were when the screens were taken.
+    pub fn new(screens: Vec<Screen>, windows: Vec<Rect>, pointer: Point) -> Option<Self> {
+        let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();
+        let desktop = Rect::around(&areas)?;
+        Some(Self { screens, windows, desktop, pointer, from: None, edit: None })
+    }
+
+    pub fn screens(&self) -> &[Screen] {
+        &self.screens
+    }
+
+    pub fn desktop(&self) -> Rect {
+        self.desktop
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// The part that is or would be taken.
+    pub fn area(&self) -> Option<Rect> {
+        match (&self.edit, self.dragged()) {
+            (Some(edit), _) => Some(edit.area),
+            (None, Some(area)) => Some(area),
+            (None, None) => self.under_pointer(),
+        }
+    }
+
+    /// What a click takes: the window, or else the screen.
+    fn under_pointer(&self) -> Option<Rect> {
+        let screen = || self.screens.iter().map(|screen| screen.area).find(|area| area.contains(self.pointer));
+        window_at(&self.windows, self.pointer, &self.desktop).or_else(screen)
+    }
+
+    /// The part between button down and the pointer, once it is more than a click.
+    fn dragged(&self) -> Option<Rect> {
+        let from = self.from?;
+        let is_far = |a: i32, b: i32| a.abs_diff(b) >= DRAG;
+        let is_drag = is_far(from.x, self.pointer.x) || is_far(from.y, self.pointer.y);
+        Rect::between(from, self.pointer).filter(|_| is_drag)?.common(&self.desktop)
+    }
+
+    /// The mouse. `at` is where it is on the desktop, and `event` the same in the units of `paint`.
+    pub fn mouse(&mut self, at: Point, event: &Event) -> Option<Do> {
+        self.pointer = at;
+        if let Some(edit) = &mut self.edit {
+            let mut clicked = None;
+            for (what, button) in &mut edit.buttons {
+                if button.event(event) {
+                    clicked = Some(*what);
+                }
+            }
+            if clicked.is_some() {
+                self.from = None;
+                return clicked;
+            }
+        }
+        match event {
+            Event::Down(x, y) | Event::DoubleClick(x, y) => {
+                let is_on_bar = self.edit.as_ref().is_some_and(|edit| edit.bar.contains(*x, *y));
+                self.from = (!is_on_bar).then_some(at);
+            }
+            Event::Up(..) if self.from.is_some() => {
+                let dragged = self.dragged();
+                self.from = None;
+                match (&mut self.edit, dragged) {
+                    (Some(edit), Some(area)) => {
+                        let area = inside(&area, &edit.area);
+                        area.map(|area| edit.shot.add(edit.tool.mark(area)));
+                    }
+                    (Some(_), None) => {}
+                    (None, Some(area)) => self.take(area),
+                    (None, None) => {
+                        self.under_pointer().into_iter().for_each(|area| self.take(area));
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The mouse went to another program while the button was down.
+    pub fn capture_lost(&mut self) {
+        self.from = None;
+        for (_, button) in self.edit.iter_mut().flat_map(|edit| &mut edit.buttons) {
+            button.event(&Event::CaptureLost);
+        }
+    }
+
+    fn take(&mut self, area: Rect) {
+        let Some(image) = cut(&self.screens, &area) else { return };
+        let words = |what, words: &str| (what, Button::new(words, ButtonKind::Normal));
+        let buttons = vec![
+            (Do::Copy, Button::new("複製", ButtonKind::Primary)),
+            words(Do::Note, "送進筆記"),
+            words(Do::Save, "另存圖片"),
+            words(Do::Use(Tool::Cover), "遮蓋"),
+            words(Do::Use(Tool::Frame), "紅框"),
+            words(Do::Undo, "復原"),
+            (Do::Back, Button::icon_only(Icon::Close, "重選")),
+        ];
+        self.edit = Some(Edit { area, shot: Shot::new(image), tool: Tool::Cover, buttons, bar: Dips::default() });
+    }
+
+    pub fn act(&mut self, what: Do) -> Option<End> {
+        // While the button is down, the picture is not finished. Back lets go of what is being dragged.
+        if self.from.is_some() {
+            if what == Do::Back {
+                self.from = None;
+            }
+            return None;
+        }
+        if what == Do::Enter && self.edit.is_none() {
+            let area = self.under_pointer()?;
+            self.take(area);
+            return None;
+        }
+        let Some(edit) = &mut self.edit else { return (what == Do::Back).then_some(End::Nothing) };
+        match what {
+            Do::Use(tool) => edit.tool = tool,
+            Do::Undo => drop(edit.shot.undo()),
+            Do::Copy | Do::Enter => return Some(End::Copy(edit.shot.result())),
+            Do::Note => return Some(End::Note(edit.shot.result())),
+            Do::Save => return Some(End::Save(edit.shot.result())),
+            Do::Back => self.edit = None,
+            // What is already drawn belongs to the pixels below it, so the part stays then.
+            Do::Nudge { .. } if !edit.shot.marks().is_empty() => {}
+            Do::Nudge { x, y, is_stretching } => {
+                let area = match is_stretching {
+                    true => edit.area.stretched(x, y, &self.desktop),
+                    false => edit.area.moved(x, y, &self.desktop),
+                };
+                if let Some(image) = cut(&self.screens, &area) {
+                    (edit.area, edit.shot) = (area, Shot::new(image));
+                }
+            }
+        }
+        None
+    }
+
+    /// Draws everything above the picture of the screens. `scale` is pixels for each unit; the upper left corner of
+    /// the desktop is at 0, 0. Outside of `area` the caller has made the picture darker.
+    pub fn paint(&mut self, p: &mut Painter, ruler: &dyn Measure, scale: f32) {
+        let t = p.theme;
+        let desktop = self.desktop;
+        let dips = |r: &Rect| {
+            let to = |n: i32| n as f32 / scale;
+            let (x, y) = (to(r.left() - desktop.left()), to(r.top() - desktop.top()));
+            Dips::new(x, y, r.width() as f32 / scale, r.height() as f32 / scale)
+        };
+        let Some(area) = self.area() else { return };
+        let at = dips(&area);
+        let dragged = self.dragged();
+        if let Some(edit) = &self.edit {
+            let line = edit.shot.line() as f32 / scale;
+            let [b, g, r] = FRAME_COLOR;
+            // Marks count from the corner of the part.
+            let on_screen = |part: &Rect| {
+                let (x, y) = (part.left() as f32 / scale, part.top() as f32 / scale);
+                Dips::new(at.x + x, at.y + y, part.width() as f32 / scale, part.height() as f32 / scale)
+            };
+            // While it is drawn, a mark is shown as it will be.
+            let next = dragged.and_then(|dragged| inside(&dragged, &edit.area)).map(|area| edit.tool.mark(area));
+            for mark in edit.shot.marks().iter().copied().chain(next) {
+                match mark {
+                    Mark::Cover(part) => p.fill(on_screen(&part), 0.0, 0),
+                    Mark::Frame(part) => p.frame(on_screen(&part), 0.0, line, u32::from_le_bytes([b, g, r, 0])),
+                }
+            }
+        }
+        p.frame(at.inset(-1.0), 0.0, 1.0, t.accent);
+
+        let screen = self.screens.iter().map(|screen| screen.area).find(|screen| screen.contains(self.pointer));
+        let screen = dips(&screen.unwrap_or(desktop));
+        let size = format!("{} × {}", area.width(), area.height());
+        let words = match (&self.edit, self.from) {
+            (Some(_), _) => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
+            (None, Some(_)) => size,
+            (None, None) => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
+        };
+        let width = p.measure(&words, Font::Small, None).0.ceil() + 4.0 * GAP;
+        let label = beside(&at, width, Font::Small.line() + 2.0 * GAP, &screen, true);
+        p.fill(label, CORNER, t.tip);
+        p.text(Text::new(label, &words, Font::Small, t.on_tip).centered());
+        self.paint_bar(p, ruler, &at, &screen);
+    }
+
+    fn paint_bar(&mut self, p: &mut Painter, ruler: &dyn Measure, at: &Dips, screen: &Dips) {
+        // While something is drawn, the bar must not be in the way.
+        let is_drawing = self.dragged().is_some();
+        let Some(edit) = self.edit.as_mut() else { return };
+        if is_drawing {
+            edit.bar = Dips::default();
+            return;
+        }
+        let t = p.theme;
+        let whole: f32 = edit.buttons.iter().map(|(_, button)| button.width(ruler) + GAP).sum();
+        let bar = beside(at, whole + 3.0 * GAP, CONTROL + 4.0 * GAP, screen, false);
+        edit.bar = bar;
+        p.fill(bar, CORNER, t.surface);
+        p.frame(bar, CORNER, 1.0, t.border);
+        let mut x = bar.x + 2.0 * GAP;
+        for (what, button) in &mut edit.buttons {
+            let width = button.width(ruler);
+            button.rect = Dips::new(x, bar.y + 2.0 * GAP, width, CONTROL);
+            button.disabled = *what == Do::Undo && edit.shot.marks().is_empty();
+            button.paint(p);
+            if *what == Do::Use(edit.tool) {
+                p.mark(Dips::new(x + 2.0 * GAP, bar.bottom() - GAP - 1.0, width - 4.0 * GAP, 3.0), 1.5, t.accent);
+            }
+            x += width + GAP;
+        }
+    }
+}
+
+impl Tool {
+    fn mark(self, area: Rect) -> Mark {
+        match self {
+            Self::Cover => Mark::Cover(area),
+            Self::Frame => Mark::Frame(area),
+        }
+    }
+}
+
+/// A part of the desktop as a part of the picture that was cut out at `area`.
+fn inside(part: &Rect, area: &Rect) -> Option<Rect> {
+    let part = part.common(area)?;
+    let (left, top) = (part.left() - area.left(), part.top() - area.top());
+    Rect::new(left, top, left + part.width() as i32, top + part.height() as i32)
+}
+
+/// Above or below something, wherever there is room on the screen; inside it when there is none.
+fn beside(at: &Dips, width: f32, height: f32, screen: &Dips, is_above: bool) -> Dips {
+    let above = at.y - height - 2.0 * GAP;
+    let below = at.bottom() + 2.0 * GAP;
+    let fits_above = above >= screen.y;
+    let fits_below = below + height <= screen.bottom();
+    let y = match is_above {
+        true if fits_above => above,
+        true => at.y.max(screen.y) + 2.0 * GAP,
+        false if fits_below => below,
+        // Not above, because there is the size.
+        false => at.bottom().min(screen.bottom()) - height - 2.0 * GAP,
+    };
+    let x = at.x.min(screen.right() - width).max(screen.x);
+    Dips::new(x, y, width, height)
+}

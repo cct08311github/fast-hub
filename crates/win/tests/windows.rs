@@ -1,0 +1,191 @@
+//! Uses the real clipboard and the real screen. One test, because the clipboard is there only once.
+#![cfg(windows)]
+use std::{
+    fs,
+    path::PathBuf,
+    ptr::{null, null_mut},
+    sync::{mpsc, Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use fasthub_core::{
+    capture::{cut, Rect},
+    clipboard::{Content, History, Skipped},
+    image::Image,
+    pins::Pins,
+};
+use fasthub_win::{
+    clipboard::{put, sequence, Event, Watcher},
+    now,
+    pins::{set_aside, PinFile},
+    screen,
+};
+use windows_sys::Win32::{
+    Foundation::{GlobalFree, HWND},
+    System::{
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        },
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
+    },
+    UI::{
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE},
+    },
+};
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// Copies the way any program would.
+fn copy(window: HWND, formats: &[(u32, &[u8])]) {
+    unsafe {
+        while OpenClipboard(window) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(EmptyClipboard(), 0);
+        for (format, bytes) in formats {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(handle).cast(), bytes.len());
+            GlobalUnlock(handle);
+            if SetClipboardData(*format, handle).is_null() {
+                GlobalFree(handle);
+                panic!("{}", std::io::Error::last_os_error());
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+/// What another program would find.
+fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        while OpenClipboard(window) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let handle = GetClipboardData(format);
+        let bytes = (!handle.is_null()).then(|| {
+            let bytes = std::slice::from_raw_parts(GlobalLock(handle).cast::<u8>(), GlobalSize(handle)).to_vec();
+            GlobalUnlock(handle);
+            bytes
+        });
+        CloseClipboard();
+        bytes
+    }
+}
+
+#[test]
+fn clipboard() {
+    let window = unsafe {
+        let class = wide("STATIC");
+        CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null())
+    };
+    assert!(!window.is_null());
+    let (tell, told) = mpsc::channel();
+    let also_not = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Watcher::start(also_not.clone(), move |event| tell.send(event).unwrap()).unwrap();
+    let next = || told.recv_timeout(Duration::from_secs(10)).expect("nothing was heard");
+    let nothing = || assert_eq!(told.recv_timeout(Duration::from_millis(700)).ok(), None);
+    let named = |name: &str| unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+
+    let text = Content::Text("月結 report".to_owned().into());
+    let files = Content::Files(vec![r"C:\Work\月報.docx".into(), r"C:\Work\b".into()].into());
+    let image = Content::Image(Image::from_screen(3, 2, &[7; 24]).unwrap());
+    let own_name = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
+    for (format, content) in [(13, &text), (15, &files), (8, &image)] {
+        copy(window, &[(format, &content.to_memory())]);
+        let Event::Copied { content: heard, program, state } = next() else { panic!() };
+        assert_ne!(state, 0);
+        assert_eq!(&heard, content);
+        assert_eq!(program.as_ref(), Some(&own_name));
+    }
+    // Text and picture together, as a spreadsheet does it: only the text.
+    copy(window, &[(8, &image.to_memory()), (13, &text.to_memory())]);
+    assert!(matches!(next(), Event::Copied { content: Content::Text(_), .. }));
+
+    let marked = |name: &str, mark: &[u8]| copy(window, &[(named(name), mark), (13, &text.to_memory())]);
+    marked("ExcludeClipboardContentFromMonitorProcessing", &[0]);
+    assert_eq!(next(), Event::Skipped(Skipped::Marked));
+    marked("Clipboard Viewer Ignore", &[0]);
+    assert_eq!(next(), Event::Skipped(Skipped::Marked));
+    marked("CanIncludeInClipboardHistory", &0u32.to_le_bytes());
+    assert_eq!(next(), Event::Skipped(Skipped::Marked));
+    marked("CanUploadToCloudClipboard", &0u32.to_le_bytes());
+    assert!(matches!(next(), Event::Copied { .. }));
+
+    also_not.lock().unwrap().push(own_name);
+    // Also after a thread ended while it held the list.
+    let held = also_not.clone();
+    assert!(std::thread::spawn(move || {
+        let _names = held.lock().unwrap();
+        panic!("on purpose");
+    })
+    .join()
+    .is_err());
+    copy(window, &[(13, &text.to_memory())]);
+    assert_eq!(next(), Event::Skipped(Skipped::Program));
+    also_not.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    copy(window, &[(13, &vec![b'x'; 9 << 20])]);
+    assert_eq!(next(), Event::Skipped(Skipped::TooLarge));
+
+    // What FastHub puts there itself is not recorded, and a password is marked for others.
+    let before = sequence();
+    let with_it = put(fasthub_win::Window(window as isize), &text, false).unwrap();
+    assert!(with_it > before && sequence() >= with_it);
+    nothing();
+    let marks = || {
+        ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
+            .map(|name| read(window, named(name)))
+    };
+    assert_eq!(marks(), [None, None, None]);
+    put(fasthub_win::Window(window as isize), &text, true).unwrap();
+    nothing();
+    // Some systems hand out more memory than was asked for.
+    assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
+    copy(window, &[(13, &text.to_memory())]);
+    assert!(matches!(next(), Event::Copied { .. }));
+    drop(watcher);
+    copy(window, &[(13, &text.to_memory())]);
+    nothing();
+}
+
+#[test]
+fn screens() {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let screens = screen::screens().unwrap();
+    let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();
+    let desktop = Rect::around(&areas).unwrap();
+    let image = cut(&screens, &desktop).unwrap();
+    assert_eq!((image.width(), image.height()), (desktop.width(), desktop.height()));
+    println!("{} screens, {image:?}, {} windows", screens.len(), screen::windows().len());
+    assert!(image.pixels().iter().any(|value| *value != 0), "the picture is black");
+}
+
+#[test]
+fn pinned_texts() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("pins.bin");
+    let (file, pins) = PinFile::open(&path).unwrap();
+    assert_eq!(pins, Pins::default());
+
+    let mut history = History::default();
+    let id = history.add(Content::Text("附件請查收".to_owned().into()), None, now()).unwrap();
+    let mut kept = Pins::default();
+    kept.add(history.get(id).unwrap()).unwrap();
+    file.save(&kept).unwrap();
+    let stored = fs::read(&path).unwrap();
+    assert!(!stored.windows(6).any(|part| part == &"附件".as_bytes()[..6]), "stored in the open");
+    assert_eq!(PinFile::open(&path).unwrap().1, kept);
+
+    fs::write(&path, &stored[..stored.len() - 1]).unwrap();
+    assert!(PinFile::open(&path).is_err() && path.exists());
+    set_aside(&path).unwrap();
+    fs::write(&path, "again").unwrap();
+    set_aside(&path).unwrap();
+    assert_eq!(fs::read(folder.join("pins.damaged-1")).unwrap(), stored[..stored.len() - 1]);
+    assert_eq!(fs::read(folder.join("pins.damaged-2")).unwrap(), b"again");
+    assert_eq!(PinFile::open(&path).unwrap().1, Pins::default());
+    fs::remove_dir_all(folder).unwrap();
+}

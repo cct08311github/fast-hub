@@ -1,0 +1,143 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the check of the older one. On main every commit is checked: each has a
+# group of its own, because a group also drops the run that waits in it.
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --release
+      - run: python tools/test_release.py
+      - run: python -X utf8 tools/test_portable.py
+      - run: python -X utf8 tools/test_licences.py
+      # The program that is handed out: built for itself, not the one that the tests happened to build.
+      - if: runner.os == 'Windows'
+        run: cargo build --locked --release -p fasthub
+      - if: runner.os == 'Windows'
+        run: python tools/check_exe.py target/release/FastHub.exe
+      - if: runner.os == 'Windows'
+        run: python -X utf8 tools/make_portable.py target/release/FastHub.exe target/portable
+      # To try on other computers, and to name the calls that a log from this very build has in it: the .pdb has to
+      # be kept for as long as the archive of the same run is.
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastHub
+          path: |
+            target/release/FastHub.exe
+            target/release/FastHub.pdb
+          if-no-files-found: error
+          retention-days: 90
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastHub-portable
+          path: target/portable
+          if-no-files-found: error
+          retention-days: 90
+      - name: Open the archive like a user does
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zips = @(Get-ChildItem target/portable -Filter *.zip)
+          if ($zips.Count -ne 1) { throw "not one archive: $($zips.Count)" }
+          $zip = $zips[0]
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content "$($zip.FullName).sha256" -Raw) -cne "$hash  $($zip.Name)`n") { throw 'the fingerprint does not fit' }
+
+          Expand-Archive $zip.FullName target/portable-try
+          $root = (Resolve-Path target/portable-try).Path
+          $files = @(Get-ChildItem $root -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') })
+          $wanted = 'FastHub/FastHub.exe', 'FastHub/使用說明.txt', 'FastHub/LICENSE.txt', 'FastHub/THIRD-PARTY-LICENSES.txt'
+          if (Compare-Object $files $wanted -CaseSensitive) { throw "not the four files: $files" }
+
+          $version = ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq fasthub).version
+          if (-not $version) { throw 'no version' }
+          # A program with a window: waited for, and its output taken through a file.
+          $run = Start-Process "$root/FastHub/FastHub.exe" -ArgumentList '--capabilities' -Wait -PassThru -RedirectStandardOutput target/capabilities.txt
+          if ($run.ExitCode -ne 0) { throw "ended with $($run.ExitCode)" }
+          $told = Get-Content target/capabilities.txt -Raw
+          if (-not "$told".Contains($version)) { throw "version $version is not told: $told" }
+      - name: Use FastHub like a user does
+        if: runner.os == 'Windows'
+        env:
+          FASTHUB_TRY: ${{ github.workspace }}\target\portable-try\FastHub\FastHub.exe
+        run: cargo test --locked --release -p fasthub --test windows -- --ignored --nocapture
+
+  # Installs into Program Files of a computer that is thrown away afterwards.
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release -p fastsetup
+      - run: python tools/check_exe.py target/release/FastSetup.exe
+      # Names the calls that a log from this very build has in it (see log/SPEC.md of fast-common).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: symbols
+          path: |
+            target/release/FastSetup.exe
+            target/release/FastSetup.pdb
+          if-no-files-found: error
+          retention-days: 90
+      - name: Build one that takes a key made only for this run
+        run: |
+          openssl ecparam -name prime256v1 -genkey -noout -out target/test.pem
+          export FASTSETUP_TEST_KEY=$(openssl ec -in target/test.pem -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -v -tx1 | tr -d ' \n')
+          cargo build --locked --release -p fastsetup --features test-key --target-dir target/test
+          if found=$(python tools/check_exe.py target/test/release/FastSetup.exe 2>&1); then echo "the test key was not noticed"; exit 1; fi
+          echo "$found"
+          grep -q 'takes releases signed with a test key' <<< "$found"
+      - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
+      # What the window looked like, also when a step on it failed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: window
+          path: target/try/shots
+          retention-days: 7
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo +stable install --locked cargo-deny@0.22.3
+      - run: cargo deny --locked check
+      # THIRD-PARTY-LICENSES.txt is what would be written from these crates and this toolchain.
+      - run: cargo fetch --locked
+      - run: python3 tools/licences.py --check
