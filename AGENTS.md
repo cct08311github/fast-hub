@@ -8,13 +8,17 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 本庫也存放整套工具的設計：`docs/suite.md`，以及三個公開工具的完整計畫 `docs/plans/`。
 
-**主責：** Claude
+**主責：** Codex（2026-12-29 起）
 
-**工作分支：** claude/project-thread-u2b89o（草稿 PR 1，目標 main）
+**工作分支：** `codex/13-fasthub-portable`（[Issue #13](https://github.com/cct08311github/fast-hub/issues/13)，目標 `main`）
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
 ## 建置與測試
+
+第一個正式版只出免安裝版。FastSetup 擱置期間不可建立任何金鑰，包含測試金鑰。`fastsetup-core` 的整合測試和 CI 的 `setup` 都會產生金鑰，暫時不要執行全工作區測試或觸發這兩項。FastHub 測試用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`。發佈前須另得使用者同意。
+
+完整檢查項目（涉及金鑰的部分須等另行授權）：
 
 - `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
 - `cargo deny --locked check`。
