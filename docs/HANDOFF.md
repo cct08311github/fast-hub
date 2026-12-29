@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 20:03 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
+**接力棒：** 可接手（Codex，2026-12-29 20:16 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
 
 **目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。已獲准繼續開發與合併，仍須等[定案](https://github.com/cct08311github/fast-common/pull/1)、全版審查及必要檢查通過。首版只出[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
@@ -8,8 +8,8 @@
 
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留選區與剪貼簿，Enter 或 Ctrl+C 複製圖片。見 `tools/使用說明.txt`。
-- `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、失焦、逾時、取消、異常退出與剪貼簿保護，未實測讀字。
-- [`6fd3754` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52513100736)。Rust 測試 Linux 151 項、Windows 168 項，Python 各 20 項。只測 FastHub 三套件，含免安裝版、剪貼簿、`--request` 逾時、拒絕、啟動與轉送。再次啟動只在找不到管道時重試，未收到回覆不重送。供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52513100565)通過，未上傳成品。
+- `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、失焦、逾時、取消與異常退出。空白回覆也須核對程序退出狀態。未實測讀字。
+- [`b9c6fca` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52517488512)。FastHub 三套件 Rust 測試 Linux 152 項、Windows 170 項，Python 各 20 項。含免安裝版、剪貼簿保護、`--request` 逾時、拒絕、啟動與轉送。再次啟動只在找不到管道時重試。供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52517488813)通過，未上傳成品。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
