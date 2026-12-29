@@ -135,12 +135,21 @@ fn clipboard() {
     let with_it = put(fasthub_win::Window(window as isize), &text, false).unwrap();
     assert!(with_it > before && sequence() >= with_it);
     nothing();
-    let marks = || {
-        ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
-            .map(|name| read(window, named(name)))
-    };
+    let private = [
+        named("ExcludeClipboardContentFromMonitorProcessing"),
+        named("CanIncludeInClipboardHistory"),
+        named("CanUploadToCloudClipboard"),
+    ];
+    let marks = || private.map(|format| read(window, format));
     assert_eq!(marks(), [None, None, None]);
     let owner = fasthub_win::Window(window as isize);
+    // Ordinary copies share the same allocation and transfer path as recognized text.
+    put(owner, &files, false).unwrap();
+    nothing();
+    assert_eq!(Content::from_drop(&read(window, 15).unwrap()).unwrap(), files);
+    put(owner, &image, false).unwrap();
+    nothing();
+    assert_eq!(Content::Image(Image::from_dib(&read(window, 8).unwrap()).unwrap()), image);
     let newer = Content::Text("後來複製的內容".to_owned().into());
     let old = sequence();
     put(owner, &newer, false).unwrap();
@@ -166,6 +175,9 @@ fn clipboard() {
         assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
         checks += 1;
         assert_eq!(unsafe { IsClipboardFormatAvailable(13) } != 0, checks == 1);
+        for format in private {
+            assert_eq!(unsafe { IsClipboardFormatAvailable(format) } != 0, checks == 2);
+        }
         checks == 1
     });
     assert_eq!(checks, 2);
