@@ -4,12 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A branch can be checked on Windows before its pull request, which needs a finished review, is opened.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request replaces the check of the older one. On main every commit is checked: each has a
-# group of its own, because a group also drops the run that waits in it.
+# A newer push to a pull request replaces the check of the older one. On main, and when started by hand,
+# every commit is checked: each has a group of its own, because a group also drops the run that waits in it.
 concurrency:
   group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

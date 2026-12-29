@@ -1184,7 +1184,7 @@ fn show_the_other() {
 pub fn main() -> i32 {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
-        // Take the standard handles before logging, starting the window or loading another C runtime.
+        // Call it first, before anything has used standard input or output. Nothing may print until the reply is sent.
         Some("--request") => match fast_protocol::from_input(Program::FastHub, |action| OFFERED.contains(&action)) {
             fast_protocol::Incoming::Done(code) => return code,
             // With more rights than the caller, nothing is taken over: this run ends here.
