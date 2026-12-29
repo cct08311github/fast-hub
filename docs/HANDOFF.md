@@ -1,19 +1,21 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中（Claude，2026-12-30 00:40 UTC+8）。分支 `claude/project-thread-p5hhhl`，從 `codex/13-fasthub-portable`（`59788e6`）開出，只做 fast-common 換到定案版，完成後併回該分支。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13)。
+**接力棒：** 進行中（Claude，2026-12-30，送審凍結）。分支 `claude/project-thread-p5hhhl` 從 `codex/13-fasthub-portable`（`59788e6`）開出，只做 fast-common 換到定案版。併回 `codex/13-fasthub-portable` 後即為「可接手」，由 Codex 從該分支接。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13)。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
 **`main`（`f01fb38`）含 PR 9、10、11。先合併再補審是一次性例外，全版審查尚未完成，不可發佈。**
 
-**目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。FastHub 已獲准在其餘關卡通過後先合併此版（動手前再問一次），[定案](https://github.com/cct08311github/fast-common/pull/1)後再核對。首版限[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
+**fast-common 已換成[定案版](https://github.com/cct08311github/fast-common/pull/1) `f60e38acaaefc259b5db16d2c0125065ba5cc706`。** 首版限[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
 ## 目前進度（2026-12-29）
 
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留選區與剪貼簿，Enter 或 Ctrl+C 複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、跨螢幕、取消、逾時、異常退出與清空剪貼簿時失焦。空白回覆須核對退出狀態。未實測讀字。
-- [`ea8ad1d` 無金鑰檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52529144964)。Rust 測試 Linux 154 項、Windows 190 項（含 FastSetup 單元測試 18 項），Python 各 20 項。含免安裝版、剪貼簿重試、`--request` 啟動、轉送、逾時與拒絕。`setup` 建置、程式檢查、供應鏈、授權檔和[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52529145028)通過。
+- [`b476327` 換版後檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52567941436)。Rust 測試 Linux 154 項、Windows 191 項（含 FastSetup 單元測試 18 項），含免安裝版與視窗操作、`--request` 啟動、轉送、逾時與拒絕。`setup` 建置、供應鏈、授權檔和[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52567943841)通過。之後只改文件與註解。
+- 換版差異的 Code Review 與安全檢查由沒參與撰寫的審查者做完，沒有必修。ai-review 結果記在合併的 PR。
+- `--request` 的答案前面多了 4 位元組長度，FastHub 只對 FastPdf 1.8.2 起的版本使用。FastPdf 1.8.2 發佈前必須先換到這版 fast-common，否則 FastHub 會顯示沒有回應。
 - 全版審查核對 `git ls-files`，含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11。僅 `crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審，其餘須正式審查。
 
 ## 暫停修改（使用者 2026-12-29 同意）
@@ -25,7 +27,7 @@
 
 ## 下一步
 
-1. 定案 SHA 不同就更新 `crates/{app,core,setup}/Cargo.toml`、`Cargo.lock` 及 `.githooks/pre-push` 的提交與檢查器 SHA-256。重跑 `python3 tools/licences.py` 與 `--check`，重驗 Linux、Windows 並複審。
+1. FastVault 目前的開發版寫 1.0.0，但還不接受 `--request`。它發佈前要先接上，否則就提高 `crates/app/src/win/tools.rs` 的 `takes_requests` 裡它的最低版本。
 2. 目標 Windows 通過 FastProbe 最嚴格隔離後，才可用 `Picker::with_ocr` 接上獨立的 FastOcr。模型限 NTFS 或 ReFS，不退回一般隔離。實測遮蓋、讀字、取消、逾時、鎖定、程序退出與剪貼簿保護。
 3. 先做 Code Review 與安全檢查，再做全版 ai-review（含安全）。全版收據及圖片清單確認待核對。必修未修完不確認收據。低風險要修掉，或由使用者看過清單後接受。
 

@@ -18,7 +18,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 第一個正式版只出免安裝版，發佈前須另得使用者同意。FastSetup 擱置期間不可建立任何金鑰，包含測試金鑰。不要執行全工作區測試、`fastsetup-core` 整合測試、`test-key` 建置或安裝演練。恢復這些步驟須另獲授權。
 
-PR 與 `main` 使用相同的無金鑰檢查。推送、開 PR（含草稿）與合併前，先核對實際觸發的工作流程。舊分支可能仍會建鑰。
+PR 與 `main` 使用相同的無金鑰檢查。開 PR 前要先看 Windows 結果時，在自己的分支手動執行：`gh api -X POST repos/{owner}/{repo}/actions/workflows/check.yml/dispatches -f ref=<分支>`。推送、開 PR（含草稿）與合併前，先核對實際觸發的工作流程。舊分支可能仍會建鑰。
 
 - Linux 與 Windows 都跑 `cargo fmt --check` 和 `cargo clippy --locked --workspace --all-targets -- -D warnings`。
 - FastHub 用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`，Windows 另驗免安裝包與視窗操作。
