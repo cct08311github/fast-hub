@@ -6,7 +6,11 @@ set -eu
 commit=f4ea94599a9e471a42a49176963c5c0e99c1e6f5
 sha256=69a533ef0311ff91da2c1ca5e2072fb1662547e936c643efc484d816172a66b8
 
-[ $# = 1 ] || set -- pre-push "$2"
+case $# in
+  1) ;; # GitHub Actions or a manual check such as "tree".
+  2) set -- pre-push "${2:?public-check: missing remote URL}" ;;
+  *) echo "public-check: expected a remote name and URL, or a check such as tree" >&2; exit 2 ;;
+esac
 python=$(command -v python3 || command -v python) || { echo "public-check: needs Python 3" >&2; exit 1; }
 check="$(git rev-parse --git-common-dir)/public-check-$commit.py"
 matches() {

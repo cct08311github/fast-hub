@@ -122,10 +122,10 @@ impl Job {
     }
 }
 
-/// A complete message is not enough. Only the supervisor knows the exit code of the isolated reader.
+/// Even a valid reply without text is provisional until the supervisor confirms a successful exit.
 #[derive(Debug, PartialEq)]
 #[must_use]
-pub struct Reply(Content);
+pub struct Reply(Option<Content>);
 
 impl Reply {
     /// Pass the actual exit code after waiting for termination. None means the exit could not be verified.
@@ -133,7 +133,7 @@ impl Reply {
         if code != Some(0) {
             return Err(Error::Io);
         }
-        Ok(Answer(self.0))
+        self.0.map(Answer).ok_or(Error::Empty)
     }
 }
 
@@ -201,7 +201,7 @@ impl Request {
         }
         lines.retain(|line| line.characters.iter().any(|part| !part.text.trim().is_empty()));
         if lines.is_empty() {
-            return Err(Error::Empty);
+            return Ok(Reply(None));
         }
         // Allocate once, including the Windows line breaks. Reallocation would leave old copies behind.
         let bytes: usize = lines.iter().flat_map(|line| &line.characters).map(|part| part.text.len()).sum();
@@ -218,7 +218,7 @@ impl Request {
                 text.push_str(part.text);
             }
         }
-        Ok(Reply(Content::Text(text)))
+        Ok(Reply(Some(Content::Text(text))))
     }
 
     /// BGR to BGR0 in bounded blocks. Drop the screenshot as soon as the last block has gone.

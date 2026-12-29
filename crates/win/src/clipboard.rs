@@ -388,11 +388,36 @@ struct Block {
     len: usize,
 }
 
-impl Drop for Block {
-    fn drop(&mut self) {
-        if self.handle.is_null() {
-            return;
+impl Block {
+    fn new(format: u32, bytes: &[u8]) -> io::Result<Self> {
+        // SAFETY: the allocation holds the whole slice and is locked while being filled.
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let memory = GlobalLock(handle);
+            if memory.is_null() {
+                let error = io::Error::last_os_error();
+                GlobalFree(handle);
+                return Err(error);
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast(), bytes.len());
+            GlobalUnlock(handle);
+            Ok(Self { format, handle, len: bytes.len() })
         }
+    }
+
+    fn transfer(&mut self) -> io::Result<()> {
+        // SAFETY: an unlocked moveable block belongs to Windows only on success.
+        if unsafe { SetClipboardData(self.format, self.handle) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        self.handle = null_mut();
+        Ok(())
+    }
+
+    fn erase(&mut self) {
         // SAFETY: this handle has not been given away. Only the initialized part needs to be overwritten.
         unsafe {
             let memory = GlobalLock(self.handle);
@@ -400,7 +425,16 @@ impl Drop for Block {
                 std::slice::from_raw_parts_mut(memory.cast::<u8>(), self.len).zeroize();
                 GlobalUnlock(self.handle);
             }
-            GlobalFree(self.handle);
+        }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            self.erase();
+            // SAFETY: the allocation is still ours and no longer locked.
+            unsafe { GlobalFree(self.handle) };
         }
     }
 }
@@ -416,22 +450,7 @@ impl Destination for Open {
         if format == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the allocation holds the whole slice and is locked while being filled.
-        unsafe {
-            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let memory = GlobalLock(handle);
-            if memory.is_null() {
-                let error = io::Error::last_os_error();
-                GlobalFree(handle);
-                return Err(error);
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast(), bytes.len());
-            GlobalUnlock(handle);
-            Ok(Block { format, handle, len: bytes.len() })
-        }
+        Block::new(format, bytes)
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -443,12 +462,7 @@ impl Destination for Open {
     }
 
     fn set(&mut self, mut part: Block) -> io::Result<()> {
-        // SAFETY: open on this thread. An unlocked moveable block belongs to Windows only on success.
-        if unsafe { SetClipboardData(part.format, part.handle) }.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        part.handle = null_mut();
-        Ok(())
+        part.transfer()
     }
 }
 
@@ -471,6 +485,29 @@ mod tests {
 
     const OLD: Format = Format::Data(CF_DIB);
     const TEXT: Format = Format::Data(CF_UNICODETEXT);
+
+    #[test]
+    fn a_failed_transfer_keeps_the_block_for_erasure() {
+        let matches = |block: &Block, expected: &[u8]| {
+            // SAFETY: inspect only the initialized bytes, while locked and before the block is freed.
+            unsafe {
+                let memory = GlobalLock(block.handle);
+                assert!(!memory.is_null());
+                let same = std::slice::from_raw_parts(memory.cast::<u8>(), block.len) == expected;
+                GlobalUnlock(block.handle);
+                same
+            }
+        };
+        let bytes = [b'x', 0, b'y', 0, 0, 0];
+        let mut block = Block::new(CF_UNICODETEXT, &bytes).unwrap();
+        let handle = block.handle;
+        // This thread has not opened the clipboard, so Windows must refuse the transfer.
+        assert!(block.transfer().is_err());
+        assert_eq!(block.handle, handle);
+        assert!(matches(&block, &bytes));
+        block.erase();
+        assert!(matches(&block, &[0; 6]));
+    }
 
     #[test]
     fn only_contention_errors_are_busy() {

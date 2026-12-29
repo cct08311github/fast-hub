@@ -31,10 +31,19 @@ fn read(bytes: &[u8]) -> Result<Content, Error> {
 
 #[test]
 fn a_complete_answer_from_a_failed_or_missing_reader_is_not_usable() {
-    let bytes = reply(&[vec!["好"]]);
-    for exit in [Some(1), Some(2), Some(u32::MAX), None] {
-        let result = request().exchange(io::sink(), READY.chain(bytes.as_slice())).unwrap();
-        assert_eq!(result.after_exit(exit), Err(Error::Io));
+    for bytes in [reply(&[vec!["好"]]), reply(&[]), reply(&[vec![" ", "　"]])] {
+        for exit in [Some(1), Some(2), Some(u32::MAX), None] {
+            let response = request().exchange(io::sink(), READY.chain(bytes.as_slice()));
+            assert_eq!(response.and_then(|r| r.after_exit(exit)), Err(Error::Io));
+        }
+    }
+}
+
+#[test]
+fn only_a_successful_reader_can_report_no_text() {
+    for bytes in [reply(&[]), reply(&[vec![]]), reply(&[vec![" ", "　"]])] {
+        let response = request().exchange(io::sink(), READY.chain(bytes.as_slice())).unwrap();
+        assert_eq!(response.after_exit(Some(0)), Err(Error::Empty));
     }
 }
 
@@ -169,7 +178,7 @@ fn only_the_finished_pixels_go_to_the_reader() {
     shot.add(Mark::Cover(Rect::new(1, 0, 2, 1).unwrap()));
     let mut sent = Vec::new();
     let result = Request::new(&shot).unwrap().exchange(&mut sent, READY.chain(READY));
-    assert_eq!(result, Err(Error::Empty));
+    assert_eq!(result.and_then(exited), Err(Error::Empty));
     assert_eq!(sent, [2, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 9, 10, 11, 0, 13, 14, 15, 0]);
 }
 
@@ -184,7 +193,8 @@ fn picture_blocks_keep_every_pixel_in_order_and_clear_the_padding() {
     let mut shot = Shot::new(Image::from_screen(129, 65, &rows).unwrap());
     shot.add(Mark::Cover(Rect::new(96, 31, 99, 32).unwrap()));
     let mut sent = Vec::new();
-    assert_eq!(Request::new(&shot).unwrap().exchange(&mut sent, READY.chain(READY)), Err(Error::Empty));
+    let result = Request::new(&shot).unwrap().exchange(&mut sent, READY.chain(READY));
+    assert_eq!(result.and_then(exited), Err(Error::Empty));
     assert_eq!(&sent[..8], &[129, 0, 0, 0, 65, 0, 0, 0]);
     assert_eq!(sent.len(), 8 + rows.len());
     for (i, pixel) in sent[8..].chunks_exact(4).enumerate() {

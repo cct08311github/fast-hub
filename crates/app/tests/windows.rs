@@ -233,12 +233,15 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
     let link = entry_in_start_menu();
-    assert!(!link.exists(), "{} is there already", link.display());
+    assert_eq!(link.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
     let folder = lay_out();
+    // Both phases can start FastHub. Their child processes must exit before cleanup, even on a failed assertion.
+    let cleanup = Cleared(link.clone());
     portable(&folder, &link);
-    assert!(!link.exists());
+    assert!(!link.try_exists().unwrap());
     requests(&folder);
-    assert!(!link.exists(), "a request must not add an entry to the start menu");
+    assert!(!link.try_exists().unwrap(), "a request must not add an entry to the start menu");
+    drop(cleanup);
     // Only this test process gets a simulated reader, after the distributed program has exited.
     synthetic_text();
 }
@@ -293,8 +296,6 @@ fn requests(folder: &Folder) {
 }
 
 fn portable(folder: &Folder, link: &Path) {
-    // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
-    let _cleared = Cleared(link.to_path_buf());
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
     assert!(asked.ended("the capabilities").success());
@@ -539,7 +540,7 @@ fn while_busy(check: impl FnOnce()) {
 
 /// Real window, timer and clipboard. Only the pixels and the pipe reply are made up.
 fn synthetic_text() {
-    use fasthub::{ocr::Error, shot::Picker, win::open_capture};
+    use fasthub::{shot::Picker, win::open_capture};
     use fasthub_core::capture::{Point, Rect, Screen};
     use fasthub_win::{clipboard, Window};
     use windows::Win32::{
@@ -584,10 +585,10 @@ fn synthetic_text() {
     assert_eq!(clipboard::sequence(), before);
 
     let (window, jobs) = start();
-    let answer = |exit| {
+    let text = wire::reply(&[vec!["甲"], vec!["乙"]]);
+    let answer = |bytes: &[u8], exit| {
         jobs.try_recv().unwrap().run(|request, _| {
-            let reply = wire::reply(&[vec!["甲"], vec!["乙"]]);
-            let reply = request.exchange(std::io::sink(), wire::READY.chain(reply.as_slice()))?;
+            let reply = request.exchange(std::io::sink(), wire::READY.chain(bytes))?;
             reply.after_exit(exit)
         });
     };
@@ -615,23 +616,24 @@ fn synthetic_text() {
     cancelled.run(|_, _| panic!("Esc must cancel the request"));
     assert!(is_in_front(CAPTURE));
     assert!(text_of(window).contains("已取消文字辨識"));
-    for exit in [Some(2), None] {
+    for (bytes, exit, notice) in [
+        (text.as_slice(), Some(2), "文字辨識中斷"),
+        (wire::READY, Some(0), "沒有辨識到文字"),
+        (wire::READY, Some(2), "文字辨識中斷"),
+        (&[4, 0, 0, 0], Some(0), "辨識結果無法安全複製"),
+        (wire::READY, None, "文字辨識中斷"),
+        (text.as_slice(), None, "文字辨識中斷"),
+    ] {
         text_key(window, false);
-        answer(exit);
-        tick();
-        assert_eq!(clipboard::sequence(), before);
-        assert!(text_of(window).contains(Error::Io.message()));
-    }
-    for error in [Error::Empty, Error::Invalid, Error::Io] {
-        text_key(window, false);
-        jobs.try_recv().unwrap().run(|_, _| Err(error));
+        answer(bytes, exit);
         tick();
         assert!(is_in_front(CAPTURE));
         assert_eq!(clipboard::sequence(), before);
+        assert!(text_of(window).contains(notice));
     }
     // Five failed attempts stop the timer and leave the selection available.
     text_key(window, false);
-    answer(Some(0));
+    answer(&text, Some(0));
     while_busy(|| {
         // A failed open is retryable. It must not even reach the final write checks.
         let other = Content::Text("other".to_owned().into());
@@ -647,7 +649,7 @@ fn synthetic_text() {
     assert_eq!(clipboard::sequence(), before);
     // The clipboard changes between the first attempt and a retry.
     text_key(window, false);
-    answer(Some(0));
+    answer(&text, Some(0));
     while_busy(tick);
     let newer = Content::Text("newer".to_owned().into());
     clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
@@ -660,7 +662,7 @@ fn synthetic_text() {
     text_key(window, true);
     assert!(jobs.try_recv().is_err(), "a held key must not start another job");
     text_key(window, false);
-    answer(Some(0));
+    answer(&text, Some(0));
     while_busy(tick);
     assert!(is_in_front(CAPTURE));
     assert_eq!(clipboard::sequence(), state);
