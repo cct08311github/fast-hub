@@ -60,8 +60,14 @@ const DIM: f32 = 0.45;
 const TEXT_TIMER: usize = 1;
 const TEXT_LIMIT_MS: u64 = 60_000;
 
-fn in_time(start: u64, tick: u64) -> bool {
-    tick.saturating_sub(start) < TEXT_LIMIT_MS
+fn interruption(foreground: bool, start: u64, tick: u64) -> Option<Error> {
+    if !foreground {
+        Some(Error::Cancelled)
+    } else if tick.saturating_sub(start) >= TEXT_LIMIT_MS {
+        Some(Error::TimedOut)
+    } else {
+        None
+    }
 }
 
 struct Overlay {
@@ -167,22 +173,7 @@ fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
 }
 
 fn act(what: Do) {
-    let end = with(|overlay| {
-        let end = overlay.picker.act_checked(what, || {
-            let state = clipboard::sequence();
-            // SAFETY: this thread owns the window. Its procedure receives WM_TIMER.
-            if state == 0 || unsafe { SetTimer(Some(overlay.window), TEXT_TIMER, 50, None) } == 0 {
-                return false;
-            }
-            overlay.reading = Some((now(), state));
-            true
-        });
-        if !overlay.picker.is_reading() {
-            overlay.stop_timer();
-        }
-        overlay.redraw();
-        end
-    });
+    let end = with(|overlay| overlay.act(what, clipboard::sequence));
     match end.flatten() {
         Some(End::Save(image)) => save(&image),
         Some(end) => close(end),
@@ -226,6 +217,23 @@ pub fn close(end: End) {
 }
 
 impl Overlay {
+    fn act(&mut self, what: Do, sequence: impl FnOnce() -> u32) -> Option<End> {
+        let end = self.picker.act_checked(what, || {
+            let state = sequence();
+            // SAFETY: this thread owns the window. Its procedure receives WM_TIMER.
+            if state == 0 || unsafe { SetTimer(Some(self.window), TEXT_TIMER, 50, None) } == 0 {
+                return false;
+            }
+            self.reading = Some((now(), state));
+            true
+        });
+        if !self.picker.is_reading() {
+            self.stop_timer();
+        }
+        self.redraw();
+        end
+    }
+
     fn stop_timer(&mut self) {
         if self.reading.take().is_some() {
             // SAFETY: this thread owns the window and its timer.
@@ -241,19 +249,20 @@ impl Overlay {
 
     fn check_text_at(&mut self, foreground: bool, tick: u64) -> bool {
         let Some((start, state)) = self.reading else { return false };
-        if !foreground {
-            self.picker.stop_reading("已取消文字辨識");
-        } else if !in_time(start, tick) {
-            self.picker.stop_reading(Error::TimedOut.message());
-        } else {
+        let mut stopped = interruption(foreground, start, tick);
+        if stopped.is_none() {
             let owner = Window(self.window.0 as isize);
             let wanted = || {
-                // SAFETY: no pointers. Check once more under the clipboard lock.
-                (unsafe { GetForegroundWindow() } == self.window) && in_time(start, now())
+                // SAFETY: no pointers. Remember why the last check under the clipboard lock failed.
+                stopped = interruption(unsafe { GetForegroundWindow() } == self.window, start, now());
+                stopped.is_none()
             };
             if self.picker.poll_text(|text| clipboard::put_recognized(owner, text, state, wanted)) {
                 return true;
             }
+        }
+        if let Some(error) = stopped {
+            self.picker.stop_reading(error.message());
         }
         if !self.picker.is_reading() {
             self.stop_timer();
@@ -468,9 +477,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 #[test]
 fn the_text_deadline_applies_from_the_first_tick_at_sixty_seconds() {
     let start = 123_456;
-    assert!(in_time(start, start + 59_999));
-    assert!(!in_time(start, start + 60_000));
-    assert!(!in_time(start, start + 60_001));
+    // The timer may allow the copy and the final check just before EmptyClipboard must still stop it.
+    assert_eq!(interruption(true, start, start + 59_999), None);
+    assert_eq!(interruption(true, start, start + 60_000), Some(Error::TimedOut));
+    assert_eq!(interruption(true, start, start + 60_001), Some(Error::TimedOut));
+    assert_eq!(interruption(false, start, start + 59_999), Some(Error::Cancelled));
 }
 
 #[test]
@@ -492,12 +503,11 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     overlay.picker.act(Do::Enter);
     let area = overlay.picker.area();
     for (focus, age, notice) in [(false, 1, "已取消文字辨識"), (true, 60_000, Error::TimedOut.message())] {
-        overlay.picker.act(Do::CopyText);
+        assert!(overlay.act(Do::CopyText, || 1).is_none());
         let job = jobs.try_recv().unwrap();
-        // SAFETY: a live window of this thread, no callback.
-        assert_ne!(unsafe { SetTimer(Some(window), TEXT_TIMER, 50, None) }, 0);
-        overlay.reading = Some((100, 1));
-        assert!(!overlay.check_text_at(focus, 100 + age));
+        let (start, sequence) = overlay.reading.unwrap();
+        assert_eq!(sequence, 1);
+        assert!(!overlay.check_text_at(focus, start + age));
         assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
         assert!(overlay.picker.is_editing());
         assert_eq!(overlay.picker.area(), area);
@@ -508,6 +518,22 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
         let length = unsafe { GetWindowTextW(window, &mut caption) };
         assert!(String::from_utf16(&caption[..length as usize]).unwrap().contains(notice));
     }
+    // Leave the cancelled job in the one-slot queue. Submission fails after the timer has started.
+    assert!(overlay.act(Do::CopyText, || 1).is_none());
+    assert!(overlay.reading.is_some());
+    assert!(overlay.act(Do::Back, || unreachable!()).is_none());
+    let mut rejected = |error: Error| {
+        assert!(overlay.act(Do::CopyText, || 1).is_none());
+        assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
+        assert_eq!(overlay.picker.text_status(), Some(error.message()));
+        assert_eq!(overlay.picker.area(), area);
+        // SAFETY: the still-live hidden window belongs to this thread.
+        assert!(unsafe { KillTimer(Some(window), TEXT_TIMER) }.is_err());
+    };
+    rejected(Error::Busy);
+    jobs.try_recv().unwrap().run(|_, _| panic!("cancelled request"));
+    drop(jobs);
+    rejected(Error::Unavailable);
     // SAFETY: this thread created the window.
     unsafe { DestroyWindow(window) }.unwrap();
 }

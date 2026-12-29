@@ -275,7 +275,7 @@ impl Picker {
         let Some(edit) = &mut self.edit else { return (what == Do::Back).then_some(End::Nothing) };
         if edit.reading.is_some() {
             if what == Do::Back {
-                self.stop_reading("已取消文字辨識");
+                self.stop_reading(Error::Cancelled.message());
             }
             return None;
         }

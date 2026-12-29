@@ -146,6 +146,31 @@ fn only_the_finished_pixels_go_to_the_reader() {
 }
 
 #[test]
+fn picture_blocks_keep_every_pixel_in_order_and_clear_the_padding() {
+    // Two 4096-pixel boundaries fall inside rows. The final block is short.
+    let mut rows = Vec::new();
+    for i in 0..(129u16 * 65) {
+        let [lo, hi] = i.to_le_bytes();
+        rows.extend([lo, hi, lo ^ hi, 0xff]);
+    }
+    let mut shot = Shot::new(Image::from_screen(129, 65, &rows).unwrap());
+    shot.add(Mark::Cover(Rect::new(96, 31, 99, 32).unwrap()));
+    let mut sent = Vec::new();
+    assert_eq!(Request::new(&shot).unwrap().exchange(&mut sent, READY.chain(READY)), Err(Error::Empty));
+    assert_eq!(&sent[..8], &[129, 0, 0, 0, 65, 0, 0, 0]);
+    assert_eq!(sent.len(), 8 + rows.len());
+    for (i, pixel) in sent[8..].chunks_exact(4).enumerate() {
+        // Row 31 begins at pixel 3999. The cover crosses the first block boundary.
+        if (4095..4098).contains(&i) {
+            assert_eq!(pixel, [0; 4]);
+        } else {
+            assert_eq!(&pixel[..3], &rows[i * 4..i * 4 + 3]);
+            assert_eq!(pixel[3], 0);
+        }
+    }
+}
+
+#[test]
 fn no_pixels_before_a_complete_empty_greeting() {
     let nonempty = reply(&[vec!["x"]]);
     for greeting in [&READY[..8], &[5, 0, 0, 0, 2, 0, 0, 0, 0], nonempty.as_slice(), &[255; 4]] {
