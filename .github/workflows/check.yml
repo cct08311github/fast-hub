@@ -31,11 +31,17 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # Only PRs and main run FastSetup tests, which create temporary signing keys.
-      - if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+      # Keep the existing PR and main checks. Only the Issue 13 branch push
+      # omits the FastSetup integration tests that generate signing keys.
+      - id: workspace_tests
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: cargo test --locked --workspace --release
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/codex/13-fasthub-portable'
+      - id: hub_tests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/13-fasthub-portable'
         run: cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win
+      - name: Fail if neither Rust test suite ran
+        if: steps.workspace_tests.outcome == 'skipped' && steps.hub_tests.outcome == 'skipped'
+        run: exit 1
       - run: python tools/test_release.py
       - run: python -X utf8 tools/test_portable.py
       - run: python -X utf8 tools/test_licences.py

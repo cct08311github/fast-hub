@@ -18,6 +18,8 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 第一個正式版只出免安裝版。FastSetup 擱置期間不可建立任何金鑰，包含測試金鑰。`fastsetup-core` 的整合測試和 CI 的 `setup` 都會產生金鑰，暫時不要執行全工作區測試或觸發這兩項。FastHub 測試用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`。發佈前須另得使用者同意。
 
+Issue #13 只核准在 `codex/13-fasthub-portable` 推送時加跑不建立金鑰的檢查，PR 與 `main` 的檢查維持原樣。推送前確認分支沒有開啟中的 PR。現有流程會在 PR（含草稿）與 `main` 建立測試金鑰，因此本階段不得開 PR、推送至已有 PR 的分支或合併。
+
 完整檢查項目（涉及金鑰的部分須等另行授權）：
 
 - `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
