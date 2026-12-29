@@ -363,4 +363,4 @@ FastHub 的核心與畫面分開。日後若改用 C#，核心也要改寫，這
 | fast-hub | Codex | 驗證免安裝版與 fast-common 候選版，定案後再核對相依版本 |
 | fast-common | Claude | 統一處理各工具提出的共用元件需求 |
 
-各工具需要修改 fast-common 時，Codex 在該工具的 `docs/HANDOFF.md` 記錄需求，由 Claude 統一修改 fast-common。功能完成後，Claude 與 Codex 互看對方的程式，再用 ai-review 做獨立的完整與安全審查，通過才請使用者測試。
+各工具需要修改 fast-common 時，Codex 在該工具的 `docs/HANDOFF.md` 記錄需求，由 Claude 統一修改 fast-common。功能完成後先由沒參與撰寫的審查者做 Code Review 與安全檢查，再用 ai-review 做獨立的完整與安全審查，通過才請使用者測試。
