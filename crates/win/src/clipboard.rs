@@ -225,9 +225,8 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wante
         return CopyResult::Changed;
     }
     // Our own clear changes the sequence. Check focus and cancellation at both points.
-    match replace(&mut open, content, true, |stage| {
-        (stage == Stage::BeforeData || sequence() == expected) && wanted()
-    }) {
+    match replace(&mut open, content, true, |stage| (stage == Stage::BeforeData || sequence() == expected) && wanted())
+    {
         Ok(true) => CopyResult::Copied,
         Ok(false) => CopyResult::Changed,
         Err(error) => error.copy_result(),
