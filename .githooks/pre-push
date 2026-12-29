@@ -1,9 +1,9 @@
 #!/bin/sh
 # Stops private things before they reach GitHub. What it checks and how to allow something:
-# https://github.com/cct08311github/fast-common/blob/f4ea94599a9e471a42a49176963c5c0e99c1e6f5/public-check/README.md
+# https://github.com/cct08311github/fast-common/blob/f60e38acaaefc259b5db16d2c0125065ba5cc706/public-check/README.md
 # Git calls this with two arguments; GitHub Actions calls it with "github".
 set -eu
-commit=f4ea94599a9e471a42a49176963c5c0e99c1e6f5
+commit=f60e38acaaefc259b5db16d2c0125065ba5cc706
 sha256=69a533ef0311ff91da2c1ca5e2072fb1662547e936c643efc484d816172a66b8
 
 case $# in

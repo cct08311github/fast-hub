@@ -266,16 +266,20 @@ fn requests(folder: &Folder) {
         let request = serde_json::json!({ "version": 1, "request_id": id, "action": action });
         hub.0.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
 
-        // Even when the window stays open, the whole answer must be available and the pipe closed.
-        let output = hub.0.stdout.take().unwrap();
+        // Even when the window stays open, the whole answer must be available. Its length in front says where it ends,
+        // as the pipe is not closed.
+        let mut output = hub.0.stdout.take().unwrap();
         let reading = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            output.take(4096).read_to_end(&mut bytes).unwrap();
+            let mut length = [0; 4];
+            output.read_exact(&mut length).unwrap();
+            let length = u32::from_le_bytes(length);
+            assert!(length > 0 && length < 4096, "the answer has a length of {length}");
+            let mut bytes = vec![0; length as usize];
+            output.read_exact(&mut bytes).unwrap();
             bytes
         });
-        soon("end of the answer", || reading.is_finished());
+        soon("the answer", || reading.is_finished());
         let bytes = reading.join().unwrap();
-        assert!(bytes.len() < 4096, "the answer did not end within the test limit");
         let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(answer["version"], 1);
         assert_eq!(answer["request_id"], id);

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A branch can be checked on Windows before its pull request, which needs a finished review, is opened.
+  workflow_dispatch:
 
 permissions:
   contents: read

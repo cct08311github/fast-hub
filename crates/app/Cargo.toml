@@ -15,9 +15,9 @@ workspace = true
 
 [dependencies]
 # Only the v1 wire format. The reader and its models are separate.
-fast-ocr = { git = "https://github.com/cct08311github/fast-common", rev = "f4ea94599a9e471a42a49176963c5c0e99c1e6f5" }
-fast-protocol = { git = "https://github.com/cct08311github/fast-common", rev = "f4ea94599a9e471a42a49176963c5c0e99c1e6f5" }
-fast-ui = { git = "https://github.com/cct08311github/fast-common", rev = "f4ea94599a9e471a42a49176963c5c0e99c1e6f5" }
+fast-ocr = { git = "https://github.com/cct08311github/fast-common", rev = "f60e38acaaefc259b5db16d2c0125065ba5cc706" }
+fast-protocol = { git = "https://github.com/cct08311github/fast-common", rev = "f60e38acaaefc259b5db16d2c0125065ba5cc706" }
+fast-ui = { git = "https://github.com/cct08311github/fast-common", rev = "f60e38acaaefc259b5db16d2c0125065ba5cc706" }
 fasthub-core = { path = "../core" }
 zeroize = "1.9"
 
@@ -25,7 +25,7 @@ zeroize = "1.9"
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-fast-log = { git = "https://github.com/cct08311github/fast-common", rev = "f4ea94599a9e471a42a49176963c5c0e99c1e6f5" }
+fast-log = { git = "https://github.com/cct08311github/fast-common", rev = "f60e38acaaefc259b5db16d2c0125065ba5cc706" }
 fasthub-win = { path = "../win" }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
