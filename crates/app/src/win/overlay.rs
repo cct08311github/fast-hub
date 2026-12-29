@@ -11,7 +11,11 @@ use fasthub_core::{
     capture::{Point, Rect},
     image::Image,
 };
-use fasthub_win::system::{local_time, utc_now};
+use fasthub_win::{
+    clipboard, now,
+    system::{local_time, utc_now},
+    Window,
+};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -33,11 +37,11 @@ use windows::{
                 VK_SHIFT, VK_UP,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, LoadCursorW, RegisterClassW, SetCursor,
-                SetCursorPos, SetForegroundWindow, ShowWindow, CS_DBLCLKS, IDC_ARROW, IDC_CROSS, SW_SHOW, WM_ACTIVATE,
-                WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, KillTimer,
+                LoadCursorW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetTimer, ShowWindow,
+                CS_DBLCLKS, IDC_ARROW, IDC_CROSS, SW_SHOW, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+                WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -45,12 +49,15 @@ use windows::{
 
 use super::{draw::bitmap, files::save_picture};
 use crate::{
+    ocr::Error,
     shot::{Do, End, Picker, Tool},
     view::{AfterLoss, Losses},
 };
 
 /// How much of the picture is left where nothing is chosen.
 const DIM: f32 = 0.45;
+const TEXT_TIMER: usize = 1;
+const TEXT_LIMIT_MS: u64 = 60_000;
 
 struct Overlay {
     window: HWND,
@@ -64,6 +71,8 @@ struct Overlay {
     pictures: Vec<ID2D1Bitmap>,
     /// While the user chooses where to save, another window is in front.
     is_asking: bool,
+    /// Start time and clipboard sequence before the request. No text is posted in window messages.
+    reading: Option<(u64, u32)>,
     /// Told once, when the user is done.
     tell: fn(End),
 }
@@ -117,6 +126,7 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
         losses: Losses::default(),
         pictures: Vec::new(),
         is_asking: false,
+        reading: None,
         tell,
     };
     // Before it is shown, so that the screen does not turn black meanwhile.
@@ -143,7 +153,18 @@ fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
 
 fn act(what: Do) {
     let end = with(|overlay| {
-        let end = overlay.picker.act(what);
+        let end = overlay.picker.act_checked(what, || {
+            let state = clipboard::sequence();
+            // SAFETY: this thread owns the window. Its procedure receives WM_TIMER.
+            if state == 0 || unsafe { SetTimer(Some(overlay.window), TEXT_TIMER, 50, None) } == 0 {
+                return false;
+            }
+            overlay.reading = Some((now(), state));
+            true
+        });
+        if !overlay.picker.is_reading() {
+            overlay.stop_timer();
+        }
         overlay.redraw();
         end
     });
@@ -190,6 +211,40 @@ pub fn close(end: End) {
 }
 
 impl Overlay {
+    fn stop_timer(&mut self) {
+        if self.reading.take().is_some() {
+            // SAFETY: this thread owns the window and its timer.
+            _ = unsafe { KillTimer(Some(self.window), TEXT_TIMER) };
+        }
+    }
+
+    /// True only when the current request has actually put its text on the clipboard.
+    fn check_text(&mut self) -> bool {
+        let Some((start, state)) = self.reading else { return false };
+        // SAFETY: no pointers.
+        if unsafe { GetForegroundWindow() } != self.window {
+            self.picker.stop_reading("已取消文字辨識");
+        } else if now().saturating_sub(start) >= TEXT_LIMIT_MS {
+            self.picker.stop_reading(Error::TimedOut.message());
+        } else if let Some(text) = self.picker.poll_text() {
+            let owner = Window(self.window.0 as isize);
+            let wanted = || {
+                // SAFETY: no pointers. Check once more under the clipboard lock.
+                (unsafe { GetForegroundWindow() } == self.window) && now().saturating_sub(start) < TEXT_LIMIT_MS
+            };
+            match clipboard::put_recognized(owner, &text, state, wanted) {
+                Ok(true) => return true,
+                Ok(false) => self.picker.stop_reading("視窗或剪貼簿狀態已變更，未複製文字"),
+                Err(_) => self.picker.stop_reading("無法寫入剪貼簿，請再試一次"),
+            }
+        }
+        if !self.picker.is_reading() {
+            self.stop_timer();
+            self.redraw();
+        }
+        false
+    }
+
     fn scale(&self) -> f32 {
         // SAFETY: a window of this thread.
         (unsafe { GetDpiForWindow(self.window) }.max(96) as f32) / 96.0
@@ -286,16 +341,13 @@ fn key(code: u16) {
         code if code == VK_UP.0 => (0, -step),
         code if code == VK_DOWN.0 => (0, step),
         _ => {
-            let what = match (ctrl, code) {
-                (_, code) if code == VK_ESCAPE.0 => Do::Back,
-                (_, code) if code == VK_RETURN.0 => Do::Enter,
-                (true, 0x43) => Do::Copy,
-                (true, 0x4E) => Do::Note,
-                (true, 0x53) => Do::Save,
-                (true, 0x5A) => Do::Undo,
-                (false, 0x43) => Do::Use(Tool::Cover),
-                (false, 0x46) => Do::Use(Tool::Frame),
-                _ => return,
+            let what = match code {
+                code if code == VK_ESCAPE.0 => Do::Back,
+                code if code == VK_RETURN.0 => Do::Enter,
+                _ => {
+                    let Some(what) = Do::shortcut(ctrl, code) else { return };
+                    what
+                }
             };
             return act(what);
         }
@@ -336,6 +388,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             }
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == TEXT_TIMER => {
+            if with(Overlay::check_text) == Some(true) {
+                close(End::Nothing);
+                super::say("已複製辨識文字，貼上後請核對內容");
+            }
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => mouse(Event::Move),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // SAFETY: a window of this thread.
@@ -354,6 +413,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             });
         }
         WM_RBUTTONUP => act(Do::Back),
+        // Holding Ctrl+T must not start another request when an error or cancellation has just returned.
+        WM_KEYDOWN if wparam.0 == 0x54 && lparam.0 & (1 << 30) != 0 => return LRESULT(0),
         WM_KEYDOWN => key(wparam.0 as u16),
         WM_SETCURSOR => {
             let is_choosing = with(|overlay| !overlay.picker.is_editing()).unwrap_or(true);

@@ -96,10 +96,12 @@ fn the_buttons_do_what_they_say() {
     drag(&mut picker, (100, 100), (200, 150));
     picker.paint(&mut Painter::new(DARK, 1.0, &Plain), &Plain, 1.0);
     let mut found = Vec::new();
-    // These screens are narrower than the bar, which then goes on to the right.
-    for x in 0..600 {
-        mouse(&mut picker, x, 180, Event::Down);
-        found.extend(mouse(&mut picker, x, 180, Event::Up));
+    // These screens are narrower than a single row. Everything must be reachable on this screen.
+    for y in [180, 216] {
+        for x in 0..400 {
+            mouse(&mut picker, x, y, Event::Down);
+            found.extend(mouse(&mut picker, x, y, Event::Up));
+        }
     }
     found.dedup();
     // There is nothing to undo yet.
@@ -120,7 +122,7 @@ fn a_lost_button_is_let_go() {
 
 #[test]
 fn nothing_but_back_counts_while_the_button_is_down() {
-    let outputs = [Do::Copy, Do::Note, Do::Save, Do::Enter];
+    let outputs = [Do::Copy, Do::CopyText, Do::Note, Do::Save, Do::Enter];
     let mut picker = picker();
     mouse(&mut picker, 10, 150, Event::Down);
     for what in outputs {
@@ -189,4 +191,126 @@ fn a_cover_hides_its_edges_and_corners_and_nothing_beside_them() {
     drag(&mut picker, (-30, 40), (29, 99));
     drag(&mut picker, (9, 70), (-10, 50));
     assert_covered(&copied(&mut picker), (20, 10), (39, 30));
+}
+
+#[test]
+fn the_text_button_can_be_reached_on_a_narrow_screen() {
+    use fast_ui::paint::Shape;
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (100, 100), (200, 150));
+    let mut painter = Painter::new(DARK, 1.0, &Plain);
+    picker.paint(&mut painter, &Plain, 1.0);
+    let mut found = None;
+    for shape in painter.finish() {
+        if let Shape::Text(text) = shape {
+            let at = text.rect();
+            assert!(at.x >= 400.0 && at.right() <= 800.0 && at.bottom() <= 300.0);
+            if text.text() == "複製文字" {
+                found = Some(((at.x + at.w / 2.0) as i32 - 400, (at.y + at.h / 2.0) as i32));
+            }
+        }
+    }
+    let (x, y) = found.unwrap();
+    mouse(&mut picker, x, y, Event::Down);
+    let action = mouse(&mut picker, x, y, Event::Up).unwrap();
+    assert_eq!(action, Do::CopyText);
+    picker.act(action);
+    assert!(jobs.try_recv().is_ok());
+}
+
+#[test]
+fn no_reader_leaves_the_selection_alone() {
+    let mut picker = picker();
+    drag(&mut picker, (20, 20), (90, 90));
+    assert_eq!(Do::shortcut(false, b'T'.into()), None);
+    assert_eq!(Do::shortcut(true, b'C'.into()), Some(Do::Copy));
+    let key = Do::shortcut(true, b'T'.into()).unwrap();
+    assert_eq!(key, Do::CopyText);
+    assert_eq!(picker.act_checked(key, || panic!("no timer without a reader")), None);
+    assert!(!picker.is_reading());
+    assert!(picker.is_editing());
+    let mut painter = Painter::new(DARK, 1.0, &Plain);
+    picker.paint(&mut painter, &Plain, 1.0);
+    assert!(painter.finish().iter().any(|shape| {
+        matches!(shape, fast_ui::paint::Shape::Text(t) if t.text().contains("文字辨識尚未啟用"))
+    }));
+    assert_eq!(picker.poll_text(), None);
+    assert_eq!(copied(&mut picker).width(), 71);
+}
+
+#[test]
+fn a_failed_precondition_leaves_no_job() {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (10, 10), (70, 40));
+    picker.act_checked(Do::CopyText, || false);
+    assert!(jobs.try_recv().is_err());
+    assert!(picker.is_editing() && !picker.is_reading());
+    picker.act_checked(Do::CopyText, || true);
+    picker.act_checked(Do::CopyText, || panic!("do not replace a running timer"));
+    assert!(picker.is_reading());
+    picker.stop_reading("逾時");
+    jobs.try_recv().unwrap().run(|_, _| panic!("an expired job must not start"));
+    assert_eq!(picker.poll_text(), None);
+}
+
+#[test]
+fn a_text_request_uses_the_selected_pixels_and_freezes_the_marks() {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    assert_eq!(picker.act(Do::CopyText), None);
+    drag(&mut picker, (-30, 40), (29, 99));
+    mouse(&mut picker, 9, 70, Event::Down);
+    mouse(&mut picker, -10, 50, Event::Move);
+    assert_eq!(picker.act(Do::CopyText), None);
+    assert!(jobs.try_recv().is_err());
+    mouse(&mut picker, -10, 50, Event::Up);
+    let finished = copied(&mut picker);
+    assert_eq!(picker.act(Do::CopyText), None);
+    let job = jobs.try_recv().unwrap();
+    assert!(picker.is_reading());
+    for action in [Do::Undo, Do::CopyText, Do::Enter, Do::Save, Do::Copy] {
+        assert_eq!(picker.act(action), None);
+    }
+    assert!(jobs.try_recv().is_err());
+    drag(&mut picker, (-30, 40), (29, 99));
+    job.run(|request, cancelled| {
+        assert!(!cancelled());
+        let mut sent = Vec::new();
+        let ready = [5, 0, 0, 0, 1, 0, 0, 0, 0];
+        let answer = request.exchange(&mut sent, ready.repeat(2).as_slice());
+        assert_eq!(&sent[..8], &[60, 0, 0, 0, 60, 0, 0, 0]);
+        let read = Image::from_screen(60, 60, &sent[8..]).unwrap();
+        assert_covered(&read, (20, 10), (39, 30));
+        assert_eq!(read, finished);
+        answer
+    });
+    assert_eq!(picker.poll_text(), None, "no text is not a copy");
+    assert!(!picker.is_reading());
+    assert_eq!(copied(&mut picker), finished);
+}
+
+#[test]
+fn cancelling_a_request_or_closing_the_overlay_discards_late_results() {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (20, 20), (90, 90));
+    picker.act(Do::CopyText);
+    let first = jobs.try_recv().unwrap();
+    assert_eq!(picker.act(Do::Back), None);
+    assert!(picker.is_editing() && !picker.is_reading());
+    picker.act(Do::CopyText);
+    let second = jobs.try_recv().unwrap();
+    first.run(|_, _| panic!("a cancelled job cannot start"));
+    assert_eq!(picker.poll_text(), None);
+    drop(second);
+    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.is_reading());
+    picker.act(Do::CopyText);
+    jobs.try_recv().unwrap().run(|_, cancelled| {
+        drop(picker);
+        assert!(cancelled());
+        Err(fasthub::ocr::Error::Io)
+    });
 }

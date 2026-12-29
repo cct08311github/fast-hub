@@ -47,6 +47,11 @@ version = "0.1.0"
 source = "git+https://github.com/cct08311github/fast-common?rev=3778f46905b18446cae5973dc80ca6ef36ff0280#3778f46905b18446cae5973dc80ca6ef36ff0280"
 
 [[package]]
+name = "fast-ocr"
+version = "0.1.0"
+source = "git+https://github.com/cct08311github/fast-common?rev=3778f46905b18446cae5973dc80ca6ef36ff0280#3778f46905b18446cae5973dc80ca6ef36ff0280"
+
+[[package]]
 name = "fast-protocol"
 version = "0.1.0"
 source = "git+https://github.com/cct08311github/fast-common?rev=3778f46905b18446cae5973dc80ca6ef36ff0280#3778f46905b18446cae5973dc80ca6ef36ff0280"
@@ -71,6 +76,7 @@ name = "fasthub"
 version = "0.1.0"
 dependencies = [
  "fast-log",
+ "fast-ocr",
  "fast-protocol",
  "fast-ui",
  "fasthub-core",

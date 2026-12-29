@@ -203,6 +203,29 @@ pub fn sequence() -> u32 {
 /// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
 pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32> {
     let open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
+    replace(&open, content, is_secret)
+}
+
+/// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
+/// Always ask clipboard history and cloud sync to leave this text out.
+pub fn put_recognized(
+    owner: Window,
+    content: &Content,
+    expected: u32,
+    wanted: impl FnOnce() -> bool,
+) -> io::Result<bool> {
+    if expected == 0 || !matches!(content, Content::Text(_)) {
+        return Ok(false);
+    }
+    // Never sleep here while Escape or a session lock could be waiting in the window's message queue.
+    let open = Open::once(owner.raw()).ok_or_else(io::Error::last_os_error)?;
+    if sequence() != expected || !wanted() {
+        return Ok(false);
+    }
+    replace(&open, content, true).map(|_| true)
+}
+
+fn replace(open: &Open, content: &Content, is_secret: bool) -> io::Result<u32> {
     // SAFETY: the clipboard is open.
     if unsafe { EmptyClipboard() } == 0 {
         return Err(io::Error::last_os_error());
@@ -227,15 +250,23 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32>
 struct Open;
 
 impl Open {
+    fn once(window: HWND) -> Option<Self> {
+        // SAFETY: a window of this thread. Construct the guard only on success.
+        if unsafe { OpenClipboard(window) } != 0 {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+
     /// Another program may have it open for a moment. After a fifth of a second it is given up.
     fn new(window: HWND) -> Option<Self> {
         for attempt in 0..10 {
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(20));
             }
-            // SAFETY: a window of this thread.
-            if unsafe { OpenClipboard(window) } != 0 {
-                return Some(Self);
+            if let Some(open) = Self::once(window) {
+                return Some(open);
             }
         }
         None

@@ -15,7 +15,7 @@ use fasthub_core::{
     pins::Pins,
 };
 use fasthub_win::{
-    clipboard::{put, sequence, Event, Watcher},
+    clipboard::{put, put_recognized, sequence, Event, Watcher},
     now,
     pins::{set_aside, PinFile},
     screen,
@@ -139,7 +139,21 @@ fn clipboard() {
             .map(|name| read(window, named(name)))
     };
     assert_eq!(marks(), [None, None, None]);
-    put(fasthub_win::Window(window as isize), &text, true).unwrap();
+    let owner = fasthub_win::Window(window as isize);
+    let newer = Content::Text("後來複製的內容".to_owned().into());
+    let old = sequence();
+    put(owner, &newer, false).unwrap();
+    nothing();
+    assert!(!put_recognized(owner, &text, 0, || true).unwrap());
+    assert!(!put_recognized(owner, &text, old, || true).unwrap());
+    // A focus change or timeout seen after taking the clipboard must also leave the newer text alone.
+    assert!(!put_recognized(owner, &text, sequence(), || false).unwrap());
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    assert!(put_recognized(owner, &text, sequence(), || true).unwrap());
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
+    nothing();
+    assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
+    put(owner, &text, true).unwrap();
     nothing();
     // Some systems hand out more memory than was asked for.
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));

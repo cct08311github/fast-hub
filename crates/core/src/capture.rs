@@ -160,6 +160,11 @@ impl Shot {
         &self.marks
     }
 
+    /// For checking the reader's limits before making a copy.
+    pub fn size(&self) -> (usize, usize) {
+        (self.image.width(), self.image.height())
+    }
+
     /// Positions count from the upper left corner of the picture. False when nothing of the picture is touched.
     pub fn add(&mut self, mark: Mark) -> bool {
         let whole = Rect::new(0, 0, self.image.width() as i32, self.image.height() as i32);

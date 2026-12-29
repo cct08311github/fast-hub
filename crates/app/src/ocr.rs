@@ -1,0 +1,180 @@
+//! The client side of one FastOcr v1 exchange. No executable, model or file name is part of the request.
+#![forbid(unsafe_code)]
+use std::{
+    io::{Read, Write},
+    sync::{
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        Arc, Mutex, Weak,
+    },
+};
+
+use fasthub_core::{
+    capture::Shot,
+    clipboard::{Content, MOST_TEXT_BYTES},
+    image::Image,
+    text::is_plain_line,
+};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    TooLarge,
+    Invalid,
+    Empty,
+    Io,
+    Busy,
+    Unavailable,
+    TimedOut,
+}
+
+impl Error {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::TooLarge => "圖片或文字太大，請縮小選取範圍",
+            Self::Invalid => "辨識結果無法安全複製，請重新框選",
+            Self::Empty => "沒有辨識到文字，請重新框選",
+            Self::Io => "文字辨識中斷，請再試一次",
+            Self::Busy => "仍在處理上一張截圖，請稍後再試",
+            Self::Unavailable => "文字辨識尚未啟用，仍可複製圖片",
+            Self::TimedOut => "文字辨識逾時，請縮小範圍再試",
+        }
+    }
+}
+
+/// One private reply channel per request. Closing or cancelling the selection drops the only receiver.
+pub(crate) struct Pending {
+    reply: Receiver<Result<Answer, Error>>,
+    // A queued job must not keep pixels alive after a lock or cancellation.
+    _request: Arc<Mutex<Option<Request>>>,
+}
+
+pub struct Job {
+    request: Weak<Mutex<Option<Request>>>,
+    done: SyncSender<Result<Answer, Error>>,
+}
+
+impl Pending {
+    pub fn submit(jobs: &SyncSender<Job>, shot: &Shot) -> Result<Self, Error> {
+        let request = Arc::new(Mutex::new(Some(Request::new(shot)?)));
+        let (done, reply) = mpsc::sync_channel(1);
+        let job = Job { request: Arc::downgrade(&request), done };
+        jobs.try_send(job).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => Error::Busy,
+            mpsc::TrySendError::Disconnected(_) => Error::Unavailable,
+        })?;
+        Ok(Self { reply, _request: request })
+    }
+
+    pub fn poll(&self) -> Option<Result<Content, Error>> {
+        match self.reply.try_recv() {
+            Ok(result) => Some(result.map(Answer::into_content)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Error::Io)),
+        }
+    }
+}
+
+impl Job {
+    /// The worker checks cancellation while supervising the isolated reader, including during a blocked pipe call.
+    pub fn run(self, read: impl FnOnce(Request, &dyn Fn() -> bool) -> Result<Answer, Error>) {
+        let Some(slot) = self.request.upgrade() else { return };
+        let Some(request) = slot.lock().ok().and_then(|mut slot| slot.take()) else { return };
+        drop(slot);
+        let cancelled = || self.request.strong_count() == 0;
+        if !cancelled() {
+            let result = read(request, &cancelled);
+            _ = self.done.try_send(result);
+        }
+    }
+}
+
+/// Only a complete, checked reply can be handed back to the selection.
+#[derive(Debug, PartialEq)]
+pub struct Answer(Content);
+
+impl Answer {
+    pub fn into_content(self) -> Content {
+        self.0
+    }
+}
+
+/// A finished selection, never the desktop or an unmarked copy. Debug for Image only prints its dimensions.
+#[derive(Debug, PartialEq)]
+pub struct Request {
+    head: [u8; 8],
+    image: Image,
+}
+
+impl Request {
+    pub fn new(shot: &Shot) -> Result<Self, Error> {
+        let (width, height) = shot.size();
+        let head = fast_ocr::head(width as u32, height as u32).ok_or(Error::TooLarge)?;
+        Ok(Self { head, image: shot.result() })
+    }
+
+    /// For one isolated reader only. Its owner must enforce a deadline and end the reader on cancellation.
+    /// It must also check for a successful exit before using the text. A write end is closed after one image.
+    pub fn exchange(self, mut input: impl Write, mut output: impl Read) -> Result<Answer, Error> {
+        let mut ready = [0; 9];
+        output.read_exact(&mut ready).map_err(|_| Error::Io)?;
+        if ready != [5, 0, 0, 0, 1, 0, 0, 0, 0] {
+            return Err(Error::Invalid);
+        }
+        let (width, height) = (self.image.width() as u32, self.image.height() as u32);
+        self.write_picture(&mut input).map_err(|_| Error::Io)?;
+        drop(input);
+
+        let mut size = [0; 4];
+        output.read_exact(&mut size).map_err(|_| Error::Io)?;
+        let size = u32::from_le_bytes(size) as usize;
+        if !(5..=fast_ocr::LONGEST_ANSWER).contains(&size) {
+            return Err(Error::Invalid);
+        }
+        let mut bytes = Zeroizing::new(vec![0; size]);
+        output.read_exact(&mut bytes).map_err(|_| Error::Io)?;
+        if output.read(&mut [0]).map_err(|_| Error::Io)? != 0 {
+            return Err(Error::Invalid);
+        }
+        let mut lines = fast_ocr::lines(&bytes, width, height).map_err(|_| Error::Invalid)?;
+        for line in &lines {
+            if !is_plain_line(line.characters.iter().flat_map(|part| part.text.chars())) {
+                return Err(Error::Invalid);
+            }
+        }
+        lines.retain(|line| line.characters.iter().any(|part| !part.text.trim().is_empty()));
+        if lines.is_empty() {
+            return Err(Error::Empty);
+        }
+        // Allocate once, including the Windows line breaks. Reallocation would leave old copies behind.
+        let bytes: usize = lines.iter().flat_map(|line| &line.characters).map(|part| part.text.len()).sum();
+        let size = bytes + 2 * (lines.len() - 1);
+        if size > MOST_TEXT_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let mut text = Zeroizing::new(String::with_capacity(size));
+        for line in lines {
+            if !text.is_empty() {
+                text.push_str("\r\n");
+            }
+            for part in line.characters {
+                text.push_str(part.text);
+            }
+        }
+        Ok(Answer(Content::Text(text)))
+    }
+
+    /// BGR to BGR0 in bounded blocks. Drop the screenshot as soon as the last block has gone.
+    fn write_picture(self, input: &mut impl Write) -> std::io::Result<()> {
+        input.write_all(&self.head)?;
+        const PIXELS: usize = 4096;
+        let mut buffer = Zeroizing::new(vec![0; PIXELS * 4]);
+        for group in self.image.pixels().chunks(PIXELS * 3) {
+            let used = &mut buffer[..group.len() / 3 * 4];
+            for (pixel, source) in used.chunks_exact_mut(4).zip(group.chunks_exact(3)) {
+                pixel[..3].copy_from_slice(source);
+            }
+            input.write_all(used)?;
+        }
+        input.flush()
+    }
+}

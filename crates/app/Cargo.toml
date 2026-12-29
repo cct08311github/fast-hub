@@ -14,6 +14,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+# Only the v1 wire format. The reader and its models are separate.
+fast-ocr = { git = "https://github.com/cct08311github/fast-common", rev = "3778f46905b18446cae5973dc80ca6ef36ff0280" }
 fast-protocol = { git = "https://github.com/cct08311github/fast-common", rev = "3778f46905b18446cae5973dc80ca6ef36ff0280" }
 fast-ui = { git = "https://github.com/cct08311github/fast-common", rev = "3778f46905b18446cae5973dc80ca6ef36ff0280" }
 fasthub-core = { path = "../core" }

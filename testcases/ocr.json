@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"name": "reading order", "lines": [["臺", "灣"], ["𠮷", "  ", "日"], ["早安"]], "text": "臺灣\r\n𠮷  日\r\n早安"},
+    {"name": "blank lines", "lines": [[], ["  "], ["甲"], [], ["乙"], ["　"]], "text": "甲\r\n乙"},
+    {"name": "no lines", "lines": [], "error": "Empty"},
+    {"name": "only spaces", "lines": [[], ["  ", "　"]], "error": "Empty"},
+    {"name": "nul in a later line", "lines": [["first"], ["last\u0000part"]], "error": "Invalid"},
+    {"name": "line break in a character", "lines": [["one\ntwo"]], "error": "Invalid"},
+    {"name": "tab", "lines": [["a\tb"]], "error": "Invalid"},
+    {"name": "hidden line separator", "lines": [["one\u2028two"]], "error": "Invalid"},
+    {"name": "direction change", "lines": [["ABC", "\u202e", "123"]], "error": "Invalid"},
+    {"name": "variation selector with a base", "lines": [["\u2600", "\ufe0f"]], "text": "\u2600\ufe0f"},
+    {"name": "unattached variation selector", "lines": [["\ufe0f"]], "error": "Invalid"}
+  ]
+}

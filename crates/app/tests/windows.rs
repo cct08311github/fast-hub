@@ -19,7 +19,7 @@ use windows::{
         Foundation::{HGLOBAL, HWND, LPARAM, RECT, WPARAM},
         System::{
             Com::CoTaskMemFree,
-            DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+            DataExchange::{CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard},
             Memory::{GlobalLock, GlobalSize, GlobalUnlock},
         },
         UI::{
@@ -323,6 +323,13 @@ fn like_a_user() {
     soon("the picture of the screen", || is_in_front(CAPTURE));
     drag((100, 100), (300, 200));
     drag((120, 120), (180, 140));
+    // The portable package has no approved reader. Trying text preserves both the clipboard and the selection.
+    // SAFETY: no conditions.
+    let before = unsafe { GetClipboardSequenceNumber() };
+    press(&[VK_CONTROL, letter(b't')]);
+    assert!(is_in_front(CAPTURE));
+    // SAFETY: no conditions.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
     press(&[VK_CONTROL, letter(b'c')]);
     soon("it is gone", || is_gone(CAPTURE));
     let mut copied = None;

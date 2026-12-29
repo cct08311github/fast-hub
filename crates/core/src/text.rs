@@ -28,6 +28,19 @@ pub fn shown(text: &str) -> String {
     format!("{front}…{}", back.chars().rev().collect::<String>())
 }
 
+/// A line offered for pasting must not contain commands, extra line breaks or hidden changes of direction.
+/// Unlike a label, it may not be shortened or have any character silently replaced.
+pub fn is_plain_line(chars: impl Iterator<Item = char>) -> bool {
+    let mut before = None;
+    for c in chars {
+        if c.is_control() || marked(c, before) != c {
+            return false;
+        }
+        before = Some(c);
+    }
+    true
+}
+
 /// The first characters that are shown, at least one more than fits when there are more.
 fn tidy(chars: impl Iterator<Item = char>) -> String {
     let mut tidy = String::new();

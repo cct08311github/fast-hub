@@ -89,6 +89,7 @@ class Licences(unittest.TestCase):
                 licence_dir(p, deep)
             (root / "LICENSE").write_text("M", encoding="utf-8")
             self.assertEqual(licence_dir(p, deep), root)
+            self.assertEqual(licence_dir(dict(p, name="fast-ocr"), root / "ocr/rust"), root)
             for name in ["fast-log", "fast-look", "fast-ui"]:
                 self.assertEqual(licence_dir(dict(p, name=name), near), root)
             self.assertEqual(licence_dir(dict(p, name="another"), deep), deep)
