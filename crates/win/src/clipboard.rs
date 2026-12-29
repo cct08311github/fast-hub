@@ -204,7 +204,7 @@ pub fn sequence() -> u32 {
 /// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
 pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32> {
     let mut open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
-    match replace(&mut open, content, is_secret, || true) {
+    match replace(&mut open, content, is_secret, |_| true) {
         Ok(_) => Ok(sequence()),
         Err(WriteError::Before(error) | WriteError::After(error)) => Err(error),
     }
@@ -212,7 +212,7 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32>
 
 /// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
 /// Always ask clipboard history and cloud sync to leave this text out.
-pub fn put_recognized(owner: Window, content: &Content, expected: u32, wanted: impl FnOnce() -> bool) -> CopyResult {
+pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wanted: impl FnMut() -> bool) -> CopyResult {
     if !matches!(content, Content::Text(_)) {
         return CopyResult::Failed(None);
     }
@@ -224,11 +224,20 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, wanted: i
     if sequence() != expected {
         return CopyResult::Changed;
     }
-    match replace(&mut open, content, true, || sequence() == expected && wanted()) {
+    // Our own clear changes the sequence. Check focus and cancellation at both points.
+    match replace(&mut open, content, true, |stage| {
+        (stage == Stage::BeforeData || sequence() == expected) && wanted()
+    }) {
         Ok(true) => CopyResult::Copied,
         Ok(false) => CopyResult::Changed,
         Err(error) => error.copy_result(),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    BeforeClear,
+    BeforeData,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,7 +274,7 @@ fn replace(
     open: &mut impl Destination,
     content: &Content,
     is_secret: bool,
-    wanted: impl FnOnce() -> bool,
+    mut wanted: impl FnMut(Stage) -> bool,
 ) -> Result<bool, WriteError> {
     // Prepare every format before touching the previous content. Only the final block holds user data.
     let mut parts = Vec::with_capacity(5);
@@ -281,11 +290,17 @@ fn replace(
         Content::Image(_) => CF_DIB,
     };
     parts.push(open.prepare(Format::Data(format), &content.to_memory()).map_err(WriteError::Before)?);
-    if !wanted() {
+    if !wanted(Stage::BeforeClear) {
         return Ok(false);
     }
     open.clear().map_err(WriteError::Before)?;
-    for part in parts {
+    let data = parts.len() - 1;
+    for (index, part) in parts.into_iter().enumerate() {
+        // EmptyClipboard may have called the old owner, allowing a session lock or deactivation in the meantime.
+        if index == data && !wanted(Stage::BeforeData) {
+            let _ = open.clear();
+            return Err(WriteError::After(io::ErrorKind::Interrupted.into()));
+        }
         if let Err(error) = open.set(part) {
             // At most markers are present. Never send the text if any of its privacy markers failed.
             let _ = open.clear();
@@ -497,13 +512,19 @@ mod tests {
     fn no_clear_before_preparation_and_no_text_before_all_marks() {
         let text = Content::Text("test".to_owned().into());
         let mut target = TestClipboard::new(0);
-        assert!(!replace(&mut target, &text, true, || false).unwrap());
+        assert!(!replace(&mut target, &text, true, |_| false).unwrap());
         assert_eq!(target.step, 5);
         assert_eq!(target.contents, [OLD]);
+        // A reentrant close after the clear must prevent the actual text from reaching the clipboard.
+        let mut target = TestClipboard::new(0);
+        let result = replace(&mut target, &text, true, |stage| stage == Stage::BeforeClear);
+        assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
+        assert!(!target.written.contains(&TEXT));
+        assert!(target.contents.is_empty());
         // Five preparations, one clear and five writes. Fail each one in turn.
         for fail in 1..=11 {
             let mut target = TestClipboard::new(fail);
-            let error = replace(&mut target, &text, true, || true).unwrap_err();
+            let error = replace(&mut target, &text, true, |_| true).unwrap_err();
             if fail <= 6 {
                 assert_eq!(error.copy_result(), CopyResult::Failed(Some(fail as i32)));
                 assert_eq!(target.contents, [OLD]);
@@ -514,12 +535,12 @@ mod tests {
             assert!(!target.written.contains(&TEXT));
         }
         let mut target = TestClipboard::new(0);
-        assert!(replace(&mut target, &text, true, || true).unwrap());
+        assert!(replace(&mut target, &text, true, |_| true).unwrap());
         let marks = [OWN, EXCLUDE, HISTORY, CLOUD].map(Format::Mark);
         assert_eq!(target.contents[..4], marks);
         assert_eq!(target.contents[4..], [TEXT]);
         let mut ordinary = TestClipboard::new(0);
-        assert!(replace(&mut ordinary, &text, false, || true).unwrap());
+        assert!(replace(&mut ordinary, &text, false, |_| true).unwrap());
         assert_eq!(ordinary.contents, [Format::Mark(OWN), TEXT]);
     }
 }

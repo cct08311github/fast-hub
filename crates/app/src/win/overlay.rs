@@ -1,5 +1,5 @@
 //! The window over all screens for taking a screenshot. It shows a picture taken before, so nothing moves meanwhile.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use fast_ui::{
     d2d::Renderer,
@@ -92,6 +92,8 @@ struct Overlay {
 
 thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    // A synchronous Windows call can dispatch a close, session change or loss of focus back into this thread.
+    static CLOSE_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn is_open() -> bool {
@@ -170,7 +172,16 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
 }
 
 fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
-    OVERLAY.with(|overlay| overlay.try_borrow_mut().ok()?.as_mut().map(f))
+    OVERLAY.with(|slot| {
+        let mut current = slot.try_borrow_mut().ok()?;
+        let result = f(current.as_mut()?);
+        drop(current);
+        if CLOSE_PENDING.take() {
+            close(End::Nothing);
+            return None;
+        }
+        Some(result)
+    })
 }
 
 fn act(what: Do) {
@@ -208,7 +219,14 @@ fn save(image: &Image) {
 }
 
 pub fn close(end: End) {
-    let Some(overlay) = OVERLAY.with(|overlay| overlay.try_borrow_mut().ok()?.take()) else { return };
+    let current = OVERLAY.with(|slot| match slot.try_borrow_mut() {
+        Ok(mut current) => current.take(),
+        Err(_) => {
+            CLOSE_PENDING.set(true);
+            None
+        }
+    });
+    let Some(overlay) = current else { return };
     // SAFETY: a window of this thread.
     _ = unsafe { DestroyWindow(overlay.window) };
     let tell = overlay.tell;
@@ -258,13 +276,17 @@ impl Overlay {
         let mut stopped = interruption(foreground, start, tick);
         if stopped.is_none() {
             let owner = Window(self.window.0 as isize);
-            let wanted = || {
-                // SAFETY: no pointers. Remember why the last check under the clipboard lock failed.
-                stopped = interruption(unsafe { GetForegroundWindow() } == self.window, start, now());
-                stopped.is_none()
-            };
             if self.picker.poll_text(|text| {
-                let result = clipboard::put_recognized(owner, text, state, wanted);
+                let result = clipboard::put_recognized(owner, text, state, || {
+                    // SAFETY: no pointers. Do not publish a result after a reentrant close.
+                    let active = !CLOSE_PENDING.get() && unsafe { GetForegroundWindow() } == self.window;
+                    stopped = interruption(active, start, now());
+                    stopped.is_none()
+                });
+                // If the clear already happened, its warning takes priority over a late timeout.
+                if matches!(result, CopyResult::Cleared(_)) {
+                    stopped = None;
+                }
                 // The clipboard is closed. Log only the stage and the system code, never the text.
                 match result {
                     CopyResult::Failed(Some(code)) => fast_log::error("OcrBeforeClear", code),
@@ -479,7 +501,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(1);
         }
         // The user went elsewhere, or the screens are not the ones in the picture any more.
-        WM_ACTIVATE if wparam.0 as u16 == 0 && with(|overlay| overlay.is_asking) == Some(false) => {
+        WM_ACTIVATE if wparam.0 as u16 == 0 && with(|overlay| overlay.is_asking) != Some(true) => {
             close(End::Nothing);
         }
         WM_DISPLAYCHANGE | WM_CLOSE => close(End::Nothing),
@@ -506,7 +528,7 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     use fasthub_core::capture::Screen;
     use windows::Win32::{
         Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
-        UI::WindowsAndMessaging::GetWindowTextW,
+        UI::WindowsAndMessaging::{GetWindowTextW, SendMessageW},
     };
 
     // The overlay is never shown. No real screen or clipboard content is read or written.
@@ -554,6 +576,17 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     jobs.try_recv().unwrap().run(|_, _| panic!("cancelled request"));
     drop(jobs);
     rejected(Error::Stopped);
-    // SAFETY: this thread created the window.
-    unsafe { DestroyWindow(window) }.unwrap();
+    // Exercise a nested WM_ACTIVATE like the one that can arrive during EmptyClipboard. Only the outermost
+    // borrow may destroy the window, and no pending action may run after that.
+    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+    let action = with(|active| {
+        // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
+        unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+        assert!(CLOSE_PENDING.get());
+        assert!(with(|_| ()).is_none());
+        assert!(CLOSE_PENDING.get());
+        Do::CopyText
+    });
+    assert_eq!(action, None);
+    assert!(!is_open() && !CLOSE_PENDING.get());
 }
