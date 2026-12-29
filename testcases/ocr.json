@@ -4,6 +4,8 @@
     {"name": "blank lines", "lines": [[], ["  "], ["甲"], [], ["乙"], ["　"]], "text": "甲\r\n乙"},
     {"name": "spacing on a visible line", "lines": [["  ", "甲", "　"], [" 乙 "]], "text": "  甲　\r\n 乙 "},
     {"name": "empty character", "lines": [["a", "", "b"]], "error": "Invalid"},
+    {"name": "empty character alone", "lines": [[""]], "error": "Invalid"},
+    {"name": "empty character on a blank line", "lines": [["first"], [" ", ""], ["last"]], "error": "Invalid"},
     {"name": "no lines", "lines": [], "error": "Empty"},
     {"name": "only spaces", "lines": [[], ["  ", "　"]], "error": "Empty"},
     {"name": "unicode blank lines", "lines": [["\u00a0"], ["\u2003"]], "error": "Empty"},

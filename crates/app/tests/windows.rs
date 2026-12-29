@@ -581,6 +581,12 @@ fn synthetic_text() {
     text_key(window, false);
     answer(Some(0));
     while_busy(|| {
+        // A failed open is retryable. It must not even reach the final write checks.
+        let other = Content::Text("other".to_owned().into());
+        let owner = Window(window.0 as isize);
+        let result = clipboard::put_recognized(owner, &other, before, || panic!("clipboard still held"));
+        assert_eq!(result, fasthub_core::clipboard::CopyResult::Busy);
+        assert_eq!(clipboard::sequence(), before);
         for _ in 0..5 {
             tick();
         }

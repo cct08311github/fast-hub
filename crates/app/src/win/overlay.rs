@@ -9,7 +9,7 @@ use fast_ui::{
 };
 use fasthub_core::{
     capture::{Point, Rect},
-    clipboard::CopyResult,
+    clipboard::{Content, CopyResult},
     image::Image,
 };
 use fasthub_win::{
@@ -291,21 +291,30 @@ impl Overlay {
     }
 
     fn check_text(&mut self) -> TextOutcome {
+        let window = self.window;
         // SAFETY: no pointers.
-        self.check_text_at(unsafe { GetForegroundWindow() } == self.window, now())
+        let status = || (unsafe { GetForegroundWindow() } == window, now());
+        self.check_text_at(status, |text, state, wanted| {
+            clipboard::put_recognized(Window(window.0 as isize), text, state, wanted)
+        })
     }
 
-    fn check_text_at(&mut self, foreground: bool, tick: u64) -> TextOutcome {
+    fn check_text_at(
+        &mut self,
+        status: impl Fn() -> (bool, u64),
+        copy: impl FnOnce(&Content, u32, &mut dyn FnMut() -> bool) -> CopyResult,
+    ) -> TextOutcome {
         let Some((start, state)) = self.reading else { return TextOutcome::NoCopy };
+        let interrupted = || {
+            let (foreground, tick) = status();
+            interruption(foreground && !CLOSE_PENDING.get(), start, tick)
+        };
         let mut outcome = TextOutcome::NoCopy;
-        let mut stopped = interruption(foreground, start, tick);
+        let mut stopped = interrupted();
         if stopped.is_none() {
-            let owner = Window(self.window.0 as isize);
-            if self.picker.poll_text(|text| {
-                let result = clipboard::put_recognized(owner, text, state, || {
-                    // SAFETY: no pointers. Do not publish a result after a reentrant close.
-                    let active = !CLOSE_PENDING.get() && unsafe { GetForegroundWindow() } == self.window;
-                    stopped = interruption(active, start, now());
+            let copied = self.picker.poll_text(|text| {
+                let result = copy(text, state, &mut || {
+                    stopped = interrupted();
                     stopped.is_none()
                 });
                 // If the clear already happened, its warning takes priority over a late timeout.
@@ -322,7 +331,9 @@ impl Overlay {
                     _ => {}
                 }
                 result
-            }) {
+            });
+            if copied {
+                self.stop_timer();
                 return TextOutcome::Copied;
             }
         }
@@ -548,26 +559,44 @@ fn the_text_deadline_applies_from_the_first_tick_at_sixty_seconds() {
     assert_eq!(interruption(false, start, start + 59_999), Some(Error::Cancelled));
 }
 
-#[test]
-fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
+#[cfg(test)]
+#[path = "../../tests/support/ocr.rs"]
+mod wire;
+
+#[cfg(test)]
+fn test_overlay() -> (Overlay, std::sync::mpsc::Receiver<crate::ocr::Job>) {
     use fasthub_core::capture::Screen;
-    use windows::Win32::{
-        Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
-        UI::WindowsAndMessaging::{GetWindowTextW, SendMessageW},
-    };
+    use windows::Win32::Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED};
 
     // The overlay is never shown. No real screen or clipboard content is read or written.
-    let picker = || {
-        let screen = Screen { area: Rect::new(0, 0, 30, 20).unwrap(), image: Image::black(30, 20).unwrap() };
-        Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap()
-    };
+    let screen = Screen { area: Rect::new(0, 0, 30, 20).unwrap(), image: Image::black(30, 20).unwrap() };
+    let picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap();
     let (send, jobs) = std::sync::mpsc::sync_channel(1);
     // SAFETY: no pointers. All use is on this thread.
     let factory: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
-    let make = |picker| hidden(picker, fast_ui::theme::DARK, factory.clone(), |_| {}).unwrap();
-    let mut overlay = make(picker().with_ocr(send));
-    let window = overlay.window;
+    let mut overlay = hidden(picker.with_ocr(send), fast_ui::theme::DARK, factory, |_| {}).unwrap();
     overlay.picker.act(Do::Enter);
+    (overlay, jobs)
+}
+
+#[cfg(test)]
+fn ready(overlay: &mut Overlay, jobs: &std::sync::mpsc::Receiver<crate::ocr::Job>) -> u64 {
+    use std::io::Read;
+
+    assert!(overlay.act(Do::CopyText, || 42).is_none());
+    jobs.try_recv().unwrap().run(|request, _| {
+        let bytes = wire::reply(&[vec!["字"]]);
+        request.exchange(std::io::sink(), wire::READY.chain(bytes.as_slice()))?.after_exit(Some(0))
+    });
+    overlay.reading.unwrap().0
+}
+
+#[test]
+fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+
+    let (mut overlay, jobs) = test_overlay();
+    let window = overlay.window;
     let area = overlay.picker.area();
     assert!(overlay.act(Do::CopyText, || 0).is_none());
     assert_eq!(overlay.picker.text_status(), Some(Error::NoClipboardState.message()));
@@ -577,7 +606,8 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
         let job = jobs.try_recv().unwrap();
         let (start, sequence) = overlay.reading.unwrap();
         assert_eq!(sequence, 1);
-        assert_eq!(overlay.check_text_at(focus, start + age), TextOutcome::NoCopy);
+        let result = overlay.check_text_at(|| (focus, start + age), |_, _, _| unreachable!());
+        assert_eq!(result, TextOutcome::NoCopy);
         assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
         assert!(overlay.picker.is_editing());
         assert_eq!(overlay.picker.area(), area);
@@ -604,27 +634,104 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     jobs.try_recv().unwrap().run(|_, _| panic!("cancelled request"));
     drop(jobs);
     rejected(Error::Stopped);
-    // A nested WM_ACTIVATE must defer destruction and still report the actual clipboard change.
-    let deactivate = |overlay, outcome| {
+    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+    close(End::Nothing);
+}
+
+#[test]
+fn the_timer_preserves_the_reason_for_failure_during_copy() {
+    let (mut overlay, jobs) = test_overlay();
+    let area = overlay.picker.area();
+    for (result, focus, age, error) in [
+        (CopyResult::Changed, true, 1, Error::Changed),
+        (CopyResult::Changed, false, 1, Error::Cancelled),
+        (CopyResult::Changed, true, TEXT_LIMIT_MS, Error::TimedOut),
+        (CopyResult::Failed(Some(8)), true, 1, Error::CopyFailed),
+        (CopyResult::Failed(None), true, 1, Error::CopyFailed),
+        (CopyResult::Cleared(Some(8)), true, 1, Error::ClipboardCleared),
+        (CopyResult::Cleared(None), true, TEXT_LIMIT_MS, Error::ClipboardCleared),
+        (CopyResult::Cleared(None), false, 1, Error::ClipboardCleared),
+    ] {
+        let start = ready(&mut overlay, &jobs);
+        let status = Cell::new((true, start));
+        let outcome = overlay.check_text_at(
+            || status.get(),
+            |text, state, wanted| {
+                assert_eq!(text, &Content::Text("字".to_owned().into()));
+                assert_eq!(state, 42);
+                if matches!(result, CopyResult::Cleared(_)) {
+                    assert!(wanted());
+                }
+                status.set((focus, start + age));
+                assert_eq!(wanted(), focus && age < TEXT_LIMIT_MS);
+                result
+            },
+        );
+        let expected = if error == Error::ClipboardCleared { TextOutcome::Cleared } else { TextOutcome::NoCopy };
+        assert_eq!(outcome, expected);
+        assert_eq!(overlay.picker.area(), area);
+        assert_eq!(overlay.picker.text_status(), Some(error.message()));
+        assert_eq!(overlay.status, Some(error.message()));
+        assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
+        // SAFETY: this hidden window is still alive and its timer should already be gone.
+        assert!(unsafe { KillTimer(Some(overlay.window), TEXT_TIMER) }.is_err());
+    }
+    let start = ready(&mut overlay, &jobs);
+    let status = || (true, start);
+    for _ in 0..4 {
+        assert_eq!(overlay.check_text_at(status, |_, _, _| CopyResult::Busy), TextOutcome::NoCopy);
+        assert!(overlay.reading.is_some() && overlay.picker.is_reading());
+    }
+    let outcome = overlay.check_text_at(status, |_, _, wanted| {
+        assert!(wanted() && wanted());
+        CopyResult::Copied
+    });
+    assert_eq!(outcome, TextOutcome::Copied);
+    assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
+    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+    close(End::Nothing);
+}
+
+#[test]
+fn a_nested_close_still_reports_the_actual_clipboard_change() {
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    let deactivate = |result| {
+        let (mut overlay, jobs) = test_overlay();
+        let start = ready(&mut overlay, &jobs);
         OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
         let notice = text_tick(|active| {
+            let window = active.window;
             // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
-            let lose_focus = || unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+            let lose_focus = || unsafe { SendMessageW(window, WM_ACTIVATE, Some(WPARAM(0)), None) };
             SAVING.set(true);
             lose_focus();
             SAVING.set(false);
             assert!(!CLOSE_PENDING.get());
-            lose_focus();
-            assert!(CLOSE_PENDING.get());
-            assert!(with(|_| ()).is_none());
-            assert!(CLOSE_PENDING.get());
-            outcome
+            active.check_text_at(
+                || (true, start),
+                |_, _, wanted| {
+                    if result != CopyResult::Changed {
+                        assert!(wanted());
+                    }
+                    if result == CopyResult::Copied {
+                        assert!(wanted());
+                    }
+                    lose_focus();
+                    assert!(CLOSE_PENDING.get());
+                    assert!(with(|_| ()).is_none());
+                    if result != CopyResult::Copied {
+                        assert!(!wanted());
+                    }
+                    result
+                },
+            )
         });
         assert!(!is_open() && !CLOSE_PENDING.get());
         notice
     };
-    assert_eq!(deactivate(overlay, TextOutcome::Cleared), Some(Error::ClipboardCleared.message()));
-    let copied = deactivate(make(picker()), TextOutcome::Copied);
+    assert_eq!(deactivate(CopyResult::Cleared(None)), Some(Error::ClipboardCleared.message()));
+    let copied = deactivate(CopyResult::Copied);
     assert_eq!(copied, Some("已複製辨識文字，貼上後請核對內容"));
-    assert_eq!(deactivate(make(picker()), TextOutcome::NoCopy), None);
+    assert_eq!(deactivate(CopyResult::Changed), None);
 }

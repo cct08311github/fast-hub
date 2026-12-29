@@ -159,6 +159,7 @@ fn clipboard() {
     assert_eq!(put_recognized(owner, &text, 0, unexpected), CopyResult::Changed);
     assert_eq!(put_recognized(owner, &text, old, unexpected), CopyResult::Changed);
     assert_eq!(put_recognized(owner, &image, state, unexpected), CopyResult::Failed(None));
+    assert_eq!(put_recognized(owner, &files, state, unexpected), CopyResult::Failed(None));
     assert_eq!(sequence(), state);
     assert_eq!(marks(), [None, None, None]);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
