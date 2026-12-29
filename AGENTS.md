@@ -34,7 +34,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 ## 接力規則（八個儲存庫相同）
 
-Claude 與 Codex 輪流開發，只靠儲存庫內容交接；沒推上 GitHub 就等於沒做。使用者說「接手」或「交棒」，或第一次在這裡開工時，先讀 [docs/relay.md](docs/relay.md) 並照步驟做。平常記住：
+Claude 與 Codex 依 [工具分工](docs/suite.md#claude-與-codex-的分工) 開發，只靠儲存庫內容交接；沒推上 GitHub 就等於沒做。使用者說「接手」或「交棒」，或第一次在這裡開工時，先讀 [docs/relay.md](docs/relay.md) 並照步驟做。平常記住：
 
 - 先看工作分支 `docs/HANDOFF.md` 的「接力棒」。寫著對方進行中，就不要在這個分支提交。
 - 推送前要啟用檢查：`git config core.hooksPath .githooks`。被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
