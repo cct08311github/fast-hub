@@ -626,7 +626,8 @@ fn synthetic_text() {
         Graphics::Direct2D::{D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::WindowsAndMessaging::{
-            DispatchMessageW, GetWindowThreadProcessId, PeekMessageW, MSG, PM_REMOVE, WM_ACTIVATE, WM_KEYDOWN, WM_TIMER,
+            DispatchMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, MSG, PM_REMOVE, WM_ACTIVATE,
+            WM_KEYDOWN, WM_TIMER,
         },
     };
 
@@ -672,8 +673,8 @@ fn synthetic_text() {
         });
     };
     let next_tick = |window| {
+        let mut msg = MSG::default();
         soon("the text timer", || {
-            let mut msg = MSG::default();
             // SAFETY: dispatch only the timer message retrieved for this window.
             unsafe {
                 if !PeekMessageW(&mut msg, Some(window), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
@@ -683,8 +684,11 @@ fn synthetic_text() {
             }
             true
         });
+        msg.wParam.0
     };
-    let tick = || next_tick(window);
+    let tick = || {
+        next_tick(window);
+    };
     let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
     // Only the first Esc should cancel. Repeats must not remove the selection or close its window.
     text_key(window, false);
@@ -721,9 +725,14 @@ fn synthetic_text() {
         let result = clipboard::put_recognized(owner, &other, before, || panic!("clipboard still held"));
         assert_eq!(result, fasthub_core::clipboard::CopyResult::Busy);
         assert_eq!(clipboard::sequence(), before);
-        for _ in 0..5 {
+        for _ in 0..4 {
             tick();
+            assert!(text_of(window).contains("正在辨識文字"));
         }
+        let timer = next_tick(window);
+        assert!(text_of(window).contains("無法寫入剪貼簿"));
+        // SAFETY: the same live window and the ID from its fifth tick. The handler must have removed this timer.
+        assert!(unsafe { KillTimer(Some(window), timer) }.is_err());
     });
     assert!(is_in_front(CAPTURE));
     assert_eq!(clipboard::sequence(), before);
