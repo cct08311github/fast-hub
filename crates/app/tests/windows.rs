@@ -232,18 +232,34 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[test]
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
+    let link = entry_in_start_menu();
+    assert!(!link.exists(), "{} is there already", link.display());
     let folder = lay_out();
-    portable(&folder);
+    portable(&folder, &link);
+    assert!(!link.exists());
     requests(&folder);
+    assert!(!link.exists(), "a request must not add an entry to the start menu");
     // Only this test process gets a simulated reader, after the distributed program has exited.
     synthetic_text();
 }
 
 fn requests(folder: &Folder) {
-    let ask = |id: &str, action: &str, code: u32| {
+    let start = || {
         let mut command = Command::new(folder.file("FastHub"));
         command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut hub = Running(command.spawn().unwrap());
+        Running(command.spawn().unwrap())
+    };
+    // The sender wrote a complete object but did not close its end. No action may be taken before EOF.
+    let mut stalled = start();
+    let mut input = stalled.0.stdin.take().unwrap();
+    input.write_all(br#"{"version":1,"request_id":"unfinished","action":"show"}"#).unwrap();
+    assert_eq!(stalled.ended("a request without EOF times out").code(), Some(2));
+    drop(input);
+    assert_eq!(stalled.0.stdout.take().unwrap().read(&mut [0]).unwrap(), 0);
+    assert!(is_gone(HUB));
+
+    let ask = |id: &str, action: &str, code: u32| {
+        let mut hub = start();
         let request = serde_json::json!({ "version": 1, "request_id": id, "action": action });
         hub.0.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
 
@@ -269,16 +285,16 @@ fn requests(folder: &Folder) {
     soon("show on startup", || is_in_front(HUB));
     press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
+    assert!(ask("refused", "lock", 4).ended("a request refused while running").success());
+    assert!(is_gone(HUB));
     assert!(ask("again", "show", 0).ended("forwarding to the running program").success());
     soon("the forwarded show", || is_in_front(HUB));
     assert!(first.0.try_wait().unwrap().is_none());
 }
 
-fn portable(folder: &Folder) {
-    let link = entry_in_start_menu();
-    assert!(!link.exists(), "{} is there already", link.display());
+fn portable(folder: &Folder, link: &Path) {
     // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
-    let _cleared = Cleared(link.clone());
+    let _cleared = Cleared(link.to_path_buf());
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
     assert!(asked.ended("the capabilities").success());

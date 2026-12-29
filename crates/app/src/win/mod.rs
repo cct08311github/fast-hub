@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use fast_protocol::{Action, Answer, Code, Program, Receiver as Listener, Request, Server};
+use fast_protocol::{Action, Answer, Code, Failed, Program, Receiver as Listener, Request, Server};
 use fast_ui::{
     d2d::{system_theme, wheel_step, EditStyle, Renderer},
     input::{Event, Key},
@@ -1112,17 +1112,51 @@ fn refuse(words: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(words), w!("FastHub"), MB_OK | MB_ICONINFORMATION) };
 }
 
-/// Asks the FastHub that runs already to show its window. That one may just be starting.
-fn show_the_other() {
-    let Ok(file) = std::env::current_exe() else { return };
-    let request = Request { id: "hub-start".into(), action: Action::Show {} };
-    for _ in 0..20 {
-        match fast_protocol::ask(Program::FastHub, &file, &request) {
-            Err(fast_protocol::Failed::NotRunning) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            _ => return,
+/// A second launch can race the first one. Only a missing pipe means we may try again.
+fn ask_to_show(mut ask: impl FnMut() -> std::result::Result<Answer, Failed>) -> Option<&'static str> {
+    for attempt in 1..=20 {
+        match ask() {
+            Ok(Answer { code: Code::TAKEN, .. }) => return None,
+            Err(Failed::NotRunning) if attempt < 20 => std::thread::sleep(Duration::from_millis(100)),
+            Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => {
+                return Some("FastHub 沒有回應。請先確認視窗是否已開啟。");
+            }
+            Ok(Answer { code: Code::BUSY, .. }) => return Some("FastHub 目前無法顯示視窗，請稍後再試。"),
+            _ => break,
         }
     }
-    refuse("FastHub 正在執行，但是沒有回應。請重新登入 Windows 後再試一次。");
+    Some("無法連線到正在執行的 FastHub，請稍後再試。")
+}
+
+#[test]
+fn a_second_launch_waits_only_for_a_missing_pipe() {
+    let mut starting = [Err(Failed::NotRunning), Ok(Code::TAKEN.into())].into_iter();
+    assert_eq!(ask_to_show(|| starting.next().unwrap()), None);
+    assert_eq!(starting.len(), 0);
+
+    // A missing answer may mean that the window is already on its way.
+    for (response, reason) in [
+        (Err(Failed::NoAnswer), "沒有回應"),
+        (Ok(Code::NO_ANSWER.into()), "沒有回應"),
+        (Ok(Code::BUSY.into()), "稍後再試"),
+    ] {
+        let mut once = Some(response);
+        let notice = ask_to_show(|| once.take().expect("must not resend")).unwrap();
+        assert!(notice.contains(reason));
+        assert!(once.is_none());
+    }
+}
+
+/// Asks the FastHub that runs already to show its window.
+fn show_the_other() {
+    let Ok(file) = std::env::current_exe() else {
+        refuse("無法確認 FastHub 的程式位置。");
+        return;
+    };
+    let request = Request { id: "hub-start".into(), action: Action::Show {} };
+    if let Some(words) = ask_to_show(|| fast_protocol::ask(Program::FastHub, &file, &request)) {
+        refuse(words);
+    }
 }
 
 /// The whole program. Returns its exit code.
