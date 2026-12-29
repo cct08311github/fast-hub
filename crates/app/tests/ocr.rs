@@ -142,9 +142,19 @@ fn no_pixels_before_a_complete_empty_greeting() {
 
 #[test]
 fn no_partial_or_trailing_answer() {
+    // Reject an impossible length before trying to read even one byte of the body.
+    for size in 0u32..5 {
+        assert_eq!(read(&size.to_le_bytes()), Err(Error::Invalid));
+    }
+    assert_eq!(read(&[4, 0, 0, 0, 1, 0, 0, 0]), Err(Error::Invalid));
+    assert_eq!(read(&5u32.to_le_bytes()), Err(Error::Io));
+    assert_eq!(read(READY), Err(Error::Empty));
+    let limit = u32::try_from(fast_ocr::LONGEST_ANSWER).unwrap();
+    assert_eq!(read(&limit.to_le_bytes()), Err(Error::Io));
+    assert_eq!(read(&(limit + 1).to_le_bytes()), Err(Error::Invalid));
     let good = reply(&[vec!["ok"], vec!["好"]]);
     for end in 0..good.len() {
-        assert!(read(&good[..end]).is_err());
+        assert_eq!(read(&good[..end]), Err(Error::Io));
     }
     assert_eq!(read(&[good.as_slice(), &[0]].concat()), Err(Error::Invalid));
     assert_eq!(read(&[255; 4]), Err(Error::Invalid));
