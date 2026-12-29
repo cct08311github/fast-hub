@@ -255,11 +255,11 @@ impl Picker {
     }
 
     pub fn act(&mut self, what: Do) -> Option<End> {
-        self.act_checked(what, || true)
+        self.act_checked(what, || Ok(()))
     }
 
     /// Before a worker can see any pixels the window must be ready to receive a reply or cancel the request.
-    pub fn act_checked(&mut self, what: Do, prepare_text: impl FnOnce() -> bool) -> Option<End> {
+    pub fn act_checked(&mut self, what: Do, prepare_text: impl FnOnce() -> Result<(), Error>) -> Option<End> {
         // While the button is down, the picture is not finished. Back lets go of what is being dragged.
         if self.from.is_some() {
             if what == Do::Back {
@@ -287,8 +287,7 @@ impl Picker {
             Do::CopyText => {
                 let started = match &self.jobs {
                     None => Err(Error::Unavailable),
-                    Some(_) if !prepare_text() => Err(Error::Io),
-                    Some(jobs) => Pending::submit(jobs, &edit.shot),
+                    Some(jobs) => prepare_text().and_then(|()| Pending::submit(jobs, &edit.shot)),
                 };
                 match started {
                     Ok(pending) => edit.reading = Some(pending),

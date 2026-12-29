@@ -27,6 +27,8 @@ pub enum Error {
     Stopped,
     Cancelled,
     TimedOut,
+    NoClipboardState,
+    NoTimer,
     Changed,
     CopyFailed,
     ClipboardCleared,
@@ -44,6 +46,8 @@ impl Error {
             Self::Stopped => "文字辨識已停止，請重新啟動 FastHub",
             Self::Cancelled => "已取消文字辨識",
             Self::TimedOut => "文字辨識逾時，請縮小範圍再試",
+            Self::NoClipboardState => "無法確認剪貼簿狀態，未開始辨識",
+            Self::NoTimer => "無法啟動計時器，未開始辨識",
             Self::Changed => "剪貼簿狀態已變更，未複製文字",
             Self::CopyFailed => "無法寫入剪貼簿，請再試一次",
             Self::ClipboardCleared => "寫入失敗，原剪貼簿內容可能已清除",
@@ -92,13 +96,13 @@ impl Pending {
         Some(match copy(&text) {
             CopyResult::Copied => Ok(()),
             CopyResult::Changed => Err(Error::Changed),
-            CopyResult::Cleared => Err(Error::ClipboardCleared),
+            CopyResult::Cleared(_) => Err(Error::ClipboardCleared),
             CopyResult::Busy if self.retries_left > 0 => {
                 self.retries_left -= 1;
                 self.ready = Some(text);
                 return None;
             }
-            CopyResult::Busy | CopyResult::Failed => Err(Error::CopyFailed),
+            CopyResult::Busy | CopyResult::Failed(_) => Err(Error::CopyFailed),
         })
     }
 }

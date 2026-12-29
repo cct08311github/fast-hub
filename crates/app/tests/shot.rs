@@ -358,13 +358,21 @@ fn no_reader_leaves_the_selection_alone() {
 
 #[test]
 fn a_failed_precondition_leaves_no_job() {
+    use fast_ui::paint::Shape;
+    use fasthub::ocr::Error;
     let (send, jobs) = std::sync::mpsc::sync_channel(1);
     let mut picker = picker().with_ocr(send);
     drag(&mut picker, (10, 10), (70, 40));
-    picker.act_checked(Do::CopyText, || false);
-    assert!(jobs.try_recv().is_err());
-    assert!(picker.is_editing() && !picker.is_reading());
-    picker.act_checked(Do::CopyText, || true);
+    for error in [Error::NoClipboardState, Error::NoTimer] {
+        picker.act_checked(Do::CopyText, || Err(error));
+        assert!(jobs.try_recv().is_err());
+        assert!(picker.is_editing() && !picker.is_reading());
+        let mut painter = Painter::new(DARK, 1.0, &Plain);
+        picker.paint(&mut painter, &Plain, 1.0);
+        assert!(painter.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.text() == error.message())));
+    }
+    assert_ne!(Error::NoClipboardState.message(), Error::NoTimer.message());
+    picker.act_checked(Do::CopyText, || Ok(()));
     picker.act_checked(Do::CopyText, || panic!("do not replace a running timer"));
     assert!(picker.is_reading());
     picker.stop_reading("逾時");

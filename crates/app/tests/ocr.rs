@@ -101,7 +101,9 @@ fn retries_are_bounded_and_never_rerun_the_reader() {
 
 #[test]
 fn cancelling_or_refusing_a_copy_discards_the_waiting_text() {
-    for next in [None, Some(CopyResult::Changed), Some(CopyResult::Failed), Some(CopyResult::Cleared)] {
+    let failed = CopyResult::Failed(Some(8));
+    let cleared = CopyResult::Cleared(Some(5));
+    for next in [None, Some(CopyResult::Changed), Some(failed), Some(cleared)] {
         let mut picker = waiting_to_copy();
         assert!(!picker.poll_text(|_| CopyResult::Busy));
         if let Some(result) = next {
@@ -122,8 +124,21 @@ fn plain_lines_reject_all_c0_and_c1_controls_and_allow_combining_marks() {
         assert_eq!(read(&reply(&[vec!["a", &c.to_string(), "b"]])), Err(Error::Invalid));
     }
     assert!(is_plain_line("e\u{301}葛\u{e0100}".chars()));
-    for c in ['\u{200b}', '\u{202e}', '\u{2066}', '\u{feff}'] {
-        assert!(!is_plain_line(['a', c, 'b'].into_iter()));
+    for range in [
+        '\u{180b}'..='\u{180f}',
+        '\u{200b}'..='\u{200f}',
+        '\u{2028}'..='\u{202e}',
+        '\u{2060}'..='\u{206f}',
+        '\u{fff0}'..='\u{fffb}',
+        '\u{13430}'..='\u{1343f}',
+        '\u{1bca0}'..='\u{1bca3}',
+        '\u{1d173}'..='\u{1d17a}',
+        '\u{e0000}'..='\u{e00ff}',
+        '\u{e01f0}'..='\u{e0fff}',
+    ] {
+        for c in range {
+            assert!(!is_plain_line(['a', c, 'b'].into_iter()), "{c:?}");
+        }
     }
 }
 

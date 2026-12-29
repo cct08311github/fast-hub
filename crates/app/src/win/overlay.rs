@@ -9,6 +9,7 @@ use fast_ui::{
 };
 use fasthub_core::{
     capture::{Point, Rect},
+    clipboard::CopyResult,
     image::Image,
 };
 use fasthub_win::{
@@ -220,12 +221,17 @@ impl Overlay {
     fn act(&mut self, what: Do, sequence: impl FnOnce() -> u32) -> Option<End> {
         let end = self.picker.act_checked(what, || {
             let state = sequence();
+            if state == 0 {
+                fast_log::error("OcrClipboardState", "Unknown");
+                return Err(Error::NoClipboardState);
+            }
             // SAFETY: this thread owns the window. Its procedure receives WM_TIMER.
-            if state == 0 || unsafe { SetTimer(Some(self.window), TEXT_TIMER, 50, None) } == 0 {
-                return false;
+            if unsafe { SetTimer(Some(self.window), TEXT_TIMER, 50, None) } == 0 {
+                fast_log::error("OcrTimer", "Unavailable");
+                return Err(Error::NoTimer);
             }
             self.reading = Some((now(), state));
-            true
+            Ok(())
         });
         if !self.picker.is_reading() {
             self.stop_timer();
@@ -257,7 +263,18 @@ impl Overlay {
                 stopped = interruption(unsafe { GetForegroundWindow() } == self.window, start, now());
                 stopped.is_none()
             };
-            if self.picker.poll_text(|text| clipboard::put_recognized(owner, text, state, wanted)) {
+            if self.picker.poll_text(|text| {
+                let result = clipboard::put_recognized(owner, text, state, wanted);
+                // The clipboard is closed. Log only the stage and the system code, never the text.
+                match result {
+                    CopyResult::Failed(Some(code)) => fast_log::error("OcrBeforeClear", code),
+                    CopyResult::Cleared(Some(code)) => fast_log::error("OcrAfterClear", code),
+                    CopyResult::Failed(None) => fast_log::error("OcrBeforeClear", "Unknown"),
+                    CopyResult::Cleared(None) => fast_log::error("OcrAfterClear", "Unknown"),
+                    _ => {}
+                }
+                result
+            }) {
                 return true;
             }
         }
@@ -502,6 +519,9 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     let window = overlay.window;
     overlay.picker.act(Do::Enter);
     let area = overlay.picker.area();
+    assert!(overlay.act(Do::CopyText, || 0).is_none());
+    assert_eq!(overlay.picker.text_status(), Some(Error::NoClipboardState.message()));
+    assert!(overlay.reading.is_none() && jobs.try_recv().is_err());
     for (focus, age, notice) in [(false, 1, "已取消文字辨識"), (true, 60_000, Error::TimedOut.message())] {
         assert!(overlay.act(Do::CopyText, || 1).is_none());
         let job = jobs.try_recv().unwrap();

@@ -69,9 +69,10 @@ pub enum CopyResult {
     Copied,
     Busy,
     Changed,
-    Failed,
+    /// Nothing was cleared. Keep only the system code, if there is one.
+    Failed(Option<i32>),
     /// Windows accepted the clear, then refused one of the new formats.
-    Cleared,
+    Cleared(Option<i32>),
 }
 
 #[derive(Clone, PartialEq, Eq)]

@@ -214,7 +214,7 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32>
 /// Always ask clipboard history and cloud sync to leave this text out.
 pub fn put_recognized(owner: Window, content: &Content, expected: u32, wanted: impl FnOnce() -> bool) -> CopyResult {
     if !matches!(content, Content::Text(_)) {
-        return CopyResult::Failed;
+        return CopyResult::Failed(None);
     }
     if expected == 0 {
         return CopyResult::Changed;
@@ -227,8 +227,7 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, wanted: i
     match replace(&mut open, content, true, || sequence() == expected && wanted()) {
         Ok(true) => CopyResult::Copied,
         Ok(false) => CopyResult::Changed,
-        Err(WriteError::Before(_)) => CopyResult::Failed,
-        Err(WriteError::After(_)) => CopyResult::Cleared,
+        Err(error) => error.copy_result(),
     }
 }
 
@@ -251,6 +250,15 @@ trait Destination {
 enum WriteError {
     Before(io::Error),
     After(io::Error),
+}
+
+impl WriteError {
+    fn copy_result(self) -> CopyResult {
+        match self {
+            Self::Before(error) => CopyResult::Failed(error.raw_os_error()),
+            Self::After(error) => CopyResult::Cleared(error.raw_os_error()),
+        }
+    }
 }
 
 fn replace(
@@ -453,7 +461,7 @@ mod tests {
         fn advance(&mut self) -> io::Result<()> {
             self.step += 1;
             if self.step == self.fail {
-                return Err(io::Error::other("simulated clipboard failure"));
+                return Err(io::Error::from_raw_os_error(self.step as i32));
             }
             Ok(())
         }
@@ -497,10 +505,10 @@ mod tests {
             let mut target = TestClipboard::new(fail);
             let error = replace(&mut target, &text, true, || true).unwrap_err();
             if fail <= 6 {
-                assert!(matches!(error, WriteError::Before(_)));
+                assert_eq!(error.copy_result(), CopyResult::Failed(Some(fail as i32)));
                 assert_eq!(target.contents, [OLD]);
             } else {
-                assert!(matches!(error, WriteError::After(_)));
+                assert_eq!(error.copy_result(), CopyResult::Cleared(Some(fail as i32)));
                 assert!(target.contents.is_empty());
             }
             assert!(!target.written.contains(&TEXT));

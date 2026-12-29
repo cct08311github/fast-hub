@@ -146,7 +146,7 @@ fn clipboard() {
     nothing();
     assert_eq!(put_recognized(owner, &text, 0, || true), CopyResult::Changed);
     assert_eq!(put_recognized(owner, &text, old, || true), CopyResult::Changed);
-    assert_eq!(put_recognized(owner, &image, sequence(), || true), CopyResult::Failed);
+    assert_eq!(put_recognized(owner, &image, sequence(), || true), CopyResult::Failed(None));
     // A focus change or timeout seen after taking the clipboard must also leave the newer text alone.
     assert_eq!(put_recognized(owner, &text, sequence(), || false), CopyResult::Changed);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
