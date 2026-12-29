@@ -50,7 +50,7 @@ use windows::{
 use super::{draw::bitmap, files::save_picture};
 use crate::{
     ocr::Error,
-    shot::{Do, End, Picker, Tool},
+    shot::{Do, End, Picker},
     view::{AfterLoss, Losses},
 };
 
