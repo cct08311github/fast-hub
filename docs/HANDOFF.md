@@ -6,10 +6,10 @@
 
 ## 目前進度（2026-12-29）
 
-- Codex 主責七個工具，Claude 只負責 fast-common。見[分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
-- [截圖文字辨識](design.md#複製截圖文字)尚未啟用。免安裝版不含引擎與模型。框選後按 Ctrl+T 顯示提示，保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
+- [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。Codex 主責七個工具，Claude 只負責 fast-common。
+- [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 81 筆案例。模擬高縮放、單行選區、失焦、逾時、取消、異常退出與剪貼簿保護。尚未實測讀字。
-- [`d792db6` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52481562752)。Rust 測試 Linux 151 項、Windows 161 項，Python 各 20 項。Windows 解壓與操作、供應鏈、授權檔比對及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52481562767)通過。只測三個 FastHub 套件，跳過 FastSetup，未上傳成品。`tools/test_release.py` 用固定資料，不建金鑰。
+- [`b373088` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52484575687)。Rust 測試 Linux 151 項、Windows 161 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔比對及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52484575734)通過。依 [AGENTS.md](../AGENTS.md) 只測三個 FastHub 套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
@@ -21,8 +21,8 @@
 ## 未解決與待確認
 
 - PR（含草稿）與 `main` 檢查會建立測試金鑰，禁止觸發。先另獲授權，確保流程調整本身及往後的 PR、主線推送均不建立金鑰。再 `git fetch origin`、同步主線、移除臨時分支設定，核對 `git diff origin/main -- .github/workflows/check.yml` 並重驗。無差異不代表可開 PR。
-- fast-common 需求只寫本節，交 Claude 處理。可評估共用授權工具。
-- 發佈前實測遠端桌面全螢幕 Ctrl+Alt+Break 再按 Ctrl+Alt+空白鍵開本機搜尋。含無 Break 鍵、視窗模式與按鍵轉送。說明不符須修正複驗。
+- fast-common 需求只記於此，交 Claude。可評估共用授權工具。
+- 遠端桌面全螢幕實測 Ctrl+Alt+Break 再按 Ctrl+Alt+空白鍵開本機搜尋，含無 Break 鍵、視窗模式與按鍵轉送。說明不符須修正複驗，通過後移除待確認註記才可發佈。
 - Windows 待測截圖殘影、中文輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、長按 Enter、登入啟動與更新中斷。Wine 不能代替實機。
 - FastSetup 恢復後再處理 `actionlint` 的 `SC2155` 與 `make_release.py` 不加 `--test` 的驗證，金鑰須另獲授權。
 - 發佈前核對版本與說明範例。合併後從同次檢查取 zip、指紋、下載頁文字與 `.pdb`，重算指紋並核對下載頁。成品 90 天後刪除，符號檔須長期另存，不公開，位置待定。
