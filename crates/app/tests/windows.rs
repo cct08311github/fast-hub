@@ -522,11 +522,15 @@ fn synthetic_text() {
             true
         });
     };
+    let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
     text_key(window, false);
     let newer = Content::Text("newer".to_owned().into());
-    let state = clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
+    clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
+    // Closing the clipboard can advance the sequence again. Compare the two closed states and the actual text.
+    let state = clipboard::sequence();
     answer();
     assert_eq!(clipboard::sequence(), state);
+    soon("the newer copy is untouched", || copied_text().as_ref() == Some(&newer));
     assert!(is_in_front(CAPTURE));
     text_key(window, true);
     assert!(jobs.try_recv().is_err(), "a held key must not start another job");
@@ -534,7 +538,6 @@ fn synthetic_text() {
     answer();
     assert!(is_gone(CAPTURE));
     let expected = Content::Text("甲\r\n乙".to_owned().into());
-    let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
     soon("the recognized text", || copied_text().as_ref() == Some(&expected));
     // SAFETY: matches the initialization above.
     unsafe { CoUninitialize() };
