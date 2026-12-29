@@ -10,7 +10,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 **主責：** Codex（2026-12-29 起）
 
-**工作分支：** `codex/13-fasthub-portable`（[Issue #13](https://github.com/cct08311github/fast-hub/issues/13)，目標 `main`）
+**工作分支：** 依 [接力棒](docs/HANDOFF.md) 核對未結 Issue 與分支。新工作從最新 `origin/main` 開 `codex/` 分支，目標 `main`。
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 

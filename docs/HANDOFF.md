@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 21:14 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。
+**接力棒：** 可接手（Codex，2026-12-29 21:27 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。審查綁定提交，續審先核對收據，勿改版。
 
 **`main`（`f01fb38`）含 PR 9、10、11。先合併再補審是一次性例外，全版審查尚未完成，不可發佈。**
 
@@ -11,18 +11,18 @@
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留選區與剪貼簿，Enter 或 Ctrl+C 複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、跨螢幕、取消、逾時、異常退出與清空剪貼簿時失焦。空白回覆須核對退出狀態。未實測讀字。
-- [`8290529` 通過](https://github.com/cct08311github/fast-hub/actions/runs/52525737894)。FastHub 三套件 Rust 測試 Linux 154 項、Windows 172 項，Python 各 20 項。含免安裝版、剪貼簿重試與提示、`--request` 啟動、轉送、逾時與拒絕。再次啟動只在找不到管道時重試。供應鏈、授權檔和[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52525737873)通過，未上傳成品。
-- 全版審查逐檔核對 `git ls-files`，補審排除項。含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
+- [`ea8ad1d` 無金鑰檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52529144964)。Rust 測試 Linux 154 項、Windows 190 項（含 FastSetup 單元測試 18 項），Python 各 20 項。含免安裝版、剪貼簿重試、`--request` 啟動、轉送、逾時與拒絕。`setup` 建置、程式檢查、供應鏈、授權檔和[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52529145028)通過。
+- 全版審查核對 `git ls-files`，含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11。僅 `crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審，其餘須正式審查。
 
 ## 下一步
 
 1. 定案 SHA 不同就更新 `crates/{app,core,setup}/Cargo.toml`、`Cargo.lock` 及 `.githooks/pre-push` 的提交與檢查器 SHA-256。重跑 `python3 tools/licences.py` 與 `--check`，重驗 Linux、Windows 並複審。
 2. 目標 Windows 通過 FastProbe 最嚴格隔離後，才可用 `Picker::with_ocr` 接上獨立的 FastOcr。模型限 NTFS 或 ReFS，不退回一般隔離。實測遮蓋、讀字、取消、逾時、鎖定、程序退出與剪貼簿保護。
-3. 待雙方互看、修正並處理 PR 限制後，凍結提交做全版 ai-review（含安全）。須有全版收據及使用者確認的圖片清單（2 個圖示、4 張示意圖）。修改後須重驗複審。
+3. 先做 Code Review 和雙方互看，再做全版 ai-review（含安全）。全版收據及圖片清單確認待核對。屬實未修不確認收據，修改後須重驗複審。
 
 ## 未解決與待確認
 
-- 已獲准讓 PR 與 `main` 使用無金鑰 CI。先在工作分支驗證，再移除臨時分支觸發條件。開 PR 前確認不會建鑰。合併前驗證五項必要檢查，含 `setup` 實際建置及程式檢查。
+- 已移除分支特例。PR 與 `main` 走無金鑰 CI，合併前須重驗五項必要檢查。
 - fast-common 需求只記於此，交 Claude。可評估共用授權工具。
 - 遠端桌面全螢幕實測 Ctrl+Alt+Break 再按 Ctrl+Alt+空白鍵開本機搜尋，含無 Break 鍵、視窗模式與按鍵轉送。說明不符須修正複驗，通過後移除待確認註記才可發佈。
 - Windows 待測截圖殘影、中文輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、長按 Enter、登入啟動與更新中斷。Wine 不能代替實機。
