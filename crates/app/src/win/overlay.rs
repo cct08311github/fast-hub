@@ -533,7 +533,7 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     rejected(Error::Busy);
     jobs.try_recv().unwrap().run(|_, _| panic!("cancelled request"));
     drop(jobs);
-    rejected(Error::Unavailable);
+    rejected(Error::Stopped);
     // SAFETY: this thread created the window.
     unsafe { DestroyWindow(window) }.unwrap();
 }

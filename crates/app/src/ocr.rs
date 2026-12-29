@@ -24,6 +24,7 @@ pub enum Error {
     Io,
     Busy,
     Unavailable,
+    Stopped,
     Cancelled,
     TimedOut,
     Changed,
@@ -40,9 +41,10 @@ impl Error {
             Self::Io => "文字辨識中斷，請再試一次",
             Self::Busy => "仍在處理上一張截圖，請稍後再試",
             Self::Unavailable => "文字辨識尚未啟用，仍可複製圖片",
+            Self::Stopped => "文字辨識已停止，請重新啟動 FastHub",
             Self::Cancelled => "已取消文字辨識",
             Self::TimedOut => "文字辨識逾時，請縮小範圍再試",
-            Self::Changed => "視窗或剪貼簿狀態已變更，未複製文字",
+            Self::Changed => "剪貼簿狀態已變更，未複製文字",
             Self::CopyFailed => "無法寫入剪貼簿，請再試一次",
             Self::ClipboardCleared => "寫入失敗，原剪貼簿內容可能已清除",
         }
@@ -71,7 +73,7 @@ impl Pending {
         let job = Job { request: Arc::downgrade(&request), done };
         jobs.try_send(job).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => Error::Busy,
-            mpsc::TrySendError::Disconnected(_) => Error::Unavailable,
+            mpsc::TrySendError::Disconnected(_) => Error::Stopped,
         })?;
         Ok(Self { reply, ready: None, retries_left: 4, _request: request })
     }

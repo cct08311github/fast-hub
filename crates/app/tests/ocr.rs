@@ -115,6 +115,19 @@ fn cancelling_or_refusing_a_copy_discards_the_waiting_text() {
 }
 
 #[test]
+fn plain_lines_reject_all_c0_and_c1_controls_and_allow_combining_marks() {
+    use fasthub_core::text::is_plain_line;
+    for c in ('\0'..='\u{1f}').chain('\u{7f}'..='\u{9f}') {
+        assert!(!is_plain_line(['a', c, 'b'].into_iter()), "{c:?}");
+        assert_eq!(read(&reply(&[vec!["a", &c.to_string(), "b"]])), Err(Error::Invalid));
+    }
+    assert!(is_plain_line("e\u{301}葛\u{e0100}".chars()));
+    for c in ['\u{200b}', '\u{202e}', '\u{2066}', '\u{feff}'] {
+        assert!(!is_plain_line(['a', c, 'b'].into_iter()));
+    }
+}
+
+#[test]
 fn clipboard_text() {
     let cases: Value = serde_json::from_str(include_str!("../../../testcases/ocr.json")).unwrap();
     for case in cases["cases"].as_array().unwrap() {
@@ -247,6 +260,8 @@ fn text_at_the_limit_is_not_shortened() {
 fn the_size_of_the_picture_is_checked_first() {
     let shot = |w, h| Shot::new(Image::black(w, h).unwrap());
     assert!(Request::new(&shot(10_000, 1)).is_ok());
+    assert!(Request::new(&shot(1, 10_000)).is_ok());
+    assert!(Request::new(&shot(5_000, 5_000)).is_ok());
     for (w, h) in [(10_001, 1), (1, 10_001), (5_000, 5_001)] {
         assert!(matches!(Request::new(&shot(w, h)), Err(Error::TooLarge)));
     }

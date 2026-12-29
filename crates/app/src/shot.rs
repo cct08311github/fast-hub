@@ -362,7 +362,12 @@ impl Picker {
         } else {
             Font::Small.line()
         };
-        let label = beside(&at, width.min(screen.w), height + 2.0 * GAP, &screen, true);
+        let mut label = beside(&at, width.min(screen.w), height + 2.0 * GAP, &screen, true);
+        self.paint_bar(p, ruler, &at, &screen, &mut label);
+        // On a screen too short for even the controls, never draw a hint over a clickable action.
+        if label.h == 0.0 {
+            return;
+        }
         p.fill(label, CORNER, t.tip);
         let text = if wrap {
             Text::wrapped(label.inset(GAP), &words, Font::Small, t.on_tip)
@@ -370,10 +375,9 @@ impl Picker {
             Text::new(label, &words, Font::Small, t.on_tip)
         };
         p.text(text.centered());
-        self.paint_bar(p, ruler, &at, &screen);
     }
 
-    fn paint_bar(&mut self, p: &mut Painter, ruler: &dyn Measure, at: &Dips, screen: &Dips) {
+    fn paint_bar(&mut self, p: &mut Painter, ruler: &dyn Measure, at: &Dips, screen: &Dips, label: &mut Dips) {
         // While something is drawn, the bar must not be in the way.
         let is_drawing = self.dragged().is_some();
         let Some(edit) = self.edit.as_mut() else { return };
@@ -384,25 +388,53 @@ impl Picker {
         let t = p.theme;
         // Make room for both copy actions even on a narrow display or at high scaling.
         let pad = 2.0 * GAP;
-        let (mut x, mut y, mut whole) = (pad, pad, 0.0f32);
+        let (mut x, mut row, mut whole) = (pad, 0.0, 0.0f32);
         for (_, button) in &mut edit.buttons {
-            let width = button.width(ruler);
+            let width = button.width(ruler).min((screen.w - 2.0 * pad).max(0.0));
             if x > pad && x + width + pad > screen.w {
                 x = pad;
-                // Leave room for the mark below the selected tool.
-                y += CONTROL + pad;
+                row += 1.0;
             }
-            button.rect = Dips::new(x, y, width, CONTROL);
+            // Store the row until we know how much vertical space each can take.
+            button.rect = Dips::new(x, row, width, CONTROL);
             whole = whole.max(x + width + pad);
             x += width + GAP;
         }
-        let bar = beside(at, whole, y + CONTROL + pad, screen, false);
+        let rows = row + 1.0;
+        // Keep the mark below a selected tool and at least one line of text in every visible row.
+        let minimum = Font::Body.line() + pad;
+        let mut room = screen.h - pad - label.h - GAP;
+        if room < rows * minimum && edit.notice.is_none() {
+            label.h = 0.0;
+            room = screen.h - pad;
+        }
+        let step = (room / rows).floor().clamp(minimum, CONTROL + pad);
+        let visible = (room / step).floor().clamp(0.0, rows);
+        if visible == 0.0 || screen.w < CONTROL + 2.0 * pad {
+            edit.bar = Dips::default();
+            for (_, button) in &mut edit.buttons {
+                button.rect = Dips::default();
+            }
+            return;
+        }
+        let mut bar = beside(at, whole, pad + visible * step, screen, false);
+        // A wrapped bar may no longer fit on either side of a small selection. Share the whole screen.
+        if bar.y < label.bottom() + GAP {
+            bar.y = (screen.bottom() - bar.h).max(screen.y);
+            label.y = (bar.y - GAP - label.h).max(screen.y);
+        }
         edit.bar = bar;
         p.fill(bar, CORNER, t.surface);
         p.frame(bar, CORNER, 1.0, t.border);
         for (what, button) in &mut edit.buttons {
+            // On an exceptionally small desktop, leave only whole rows clickable. Shortcuts still work.
+            if button.rect.y >= visible {
+                button.rect = Dips::default();
+                continue;
+            }
             button.rect.x += bar.x;
-            button.rect.y += bar.y;
+            button.rect.y = bar.y + pad + button.rect.y * step;
+            button.rect.h = step - pad;
             button.disabled = *what == Do::Undo && edit.shot.marks().is_empty();
             button.paint(p);
             if *what == Do::Use(edit.tool) {
@@ -443,5 +475,6 @@ fn beside(at: &Dips, width: f32, height: f32, screen: &Dips, is_above: bool) -> 
         false => at.bottom().min(screen.bottom()) - height - 2.0 * GAP,
     };
     let x = at.x.min(screen.right() - width).max(screen.x);
+    let y = y.min(screen.bottom() - height).max(screen.y);
     Dips::new(x, y, width, height)
 }

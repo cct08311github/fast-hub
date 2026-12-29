@@ -220,6 +220,74 @@ fn the_text_button_can_be_reached_on_a_narrow_screen() {
 }
 
 #[test]
+fn a_short_screen_at_triple_scale_keeps_the_notice_and_wrapped_actions_visible() {
+    use fast_ui::paint::Shape;
+    use fasthub::ocr::Error;
+    let (send, _jobs) = std::sync::mpsc::sync_channel(1);
+    let screen = Screen { area: Rect::new(0, 0, 960, 576).unwrap(), image: Image::black(960, 576).unwrap() };
+    let mut picker = Picker::new(vec![screen], vec![], Point { x: 10, y: 10 }).unwrap().with_ocr(send);
+    drag(&mut picker, (300, 240), (500, 288));
+    let notice = Error::TimedOut.message();
+    picker.stop_reading(notice);
+    let mut painter = Painter::new(DARK, 3.0, &Plain);
+    picker.paint(&mut painter, &Plain, 3.0);
+    let shapes = painter.finish();
+    let mut buttons = Vec::new();
+    let mut label = None;
+    for shape in &shapes {
+        if let Shape::Text(t) = shape {
+            let rect = t.rect();
+            assert!(rect.x >= 0.0 && rect.right() <= 320.0 && rect.y >= 0.0 && rect.bottom() <= 192.0, "{rect:?}");
+            if t.text() == notice {
+                label = Some(rect);
+            } else {
+                buttons.push((t.text(), rect));
+            }
+        }
+    }
+    let label = label.unwrap();
+    assert!(buttons.iter().all(|(_, rect)| rect.y >= label.bottom()));
+    let (_, button) = buttons.iter().find(|(text, _)| *text == "複製文字").unwrap();
+    let (x, y) = (button.x + button.w / 2.0, button.y + button.h / 2.0);
+    let point = Point { x: (x * 3.0) as i32, y: (y * 3.0) as i32 };
+    picker.mouse(point, &Event::Down(x, y));
+    assert_eq!(picker.mouse(point, &Event::Up(x, y)), Some(Do::CopyText));
+}
+
+#[test]
+fn compact_rows_never_cover_an_ocr_error_or_leave_partly_visible_buttons() {
+    use fast_ui::paint::Shape;
+    use fasthub::ocr::Error;
+    let notice = Error::ClipboardCleared.message();
+    for height in [100, 140, 176, 216] {
+        let (send, _jobs) = std::sync::mpsc::sync_channel(1);
+        let area = Rect::new(0, 0, 384, height * 2).unwrap();
+        let image = Image::black(area.width(), area.height()).unwrap();
+        let screen = Screen { area, image };
+        let mut picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap().with_ocr(send);
+        picker.act(Do::Enter);
+        picker.stop_reading(notice);
+        let mut painter = Painter::new(DARK, 2.0, &Plain);
+        picker.paint(&mut painter, &Plain, 2.0);
+        let shapes = painter.finish();
+        let words: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(t) => Some((t.text(), t.rect())),
+                _ => None,
+            })
+            .collect();
+        let (_, label) = words.iter().find(|(text, _)| *text == notice).unwrap();
+        assert!(words.iter().any(|(text, _)| *text == "複製圖片"));
+        assert!(words.iter().any(|(text, _)| *text == "複製文字"));
+        for (text, rect) in &words {
+            assert!(rect.x >= 0.0 && rect.right() <= 192.0 && rect.y >= 0.0 && rect.bottom() <= height as f32);
+            assert!(*text == notice || rect.y >= label.bottom());
+        }
+    }
+}
+
+#[test]
 fn the_selected_tool_mark_fits_between_rows() {
     use fast_ui::paint::Shape;
     let (send, _jobs) = std::sync::mpsc::sync_channel(1);
@@ -283,7 +351,9 @@ fn no_reader_leaves_the_selection_alone() {
         matches!(shape, fast_ui::paint::Shape::Text(t) if t.text().contains("文字辨識尚未啟用"))
     }));
     assert!(!picker.poll_text(|_| panic!("unavailable")));
-    assert_eq!(copied(&mut picker).width(), 71);
+    let picture = copied(&mut picker);
+    assert_eq!(picture.width(), 71);
+    assert_eq!(picker.act(Do::Enter), Some(End::Copy(picture)));
 }
 
 #[test]
@@ -322,7 +392,29 @@ fn a_busy_or_closed_reader_keeps_the_selection() {
     };
     check(Error::Busy);
     drop(jobs);
-    check(Error::Unavailable);
+    check(Error::Stopped);
+}
+
+#[test]
+fn losing_one_reply_does_not_disable_the_reader() {
+    use fast_ui::paint::Shape;
+    use fasthub::ocr::Error;
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (10, 10), (70, 40));
+    picker.act(Do::CopyText);
+    drop(jobs.try_recv().unwrap());
+    assert!(!picker.poll_text(|_| panic!("no answer")));
+    assert!(!picker.is_reading() && picker.is_editing());
+    let mut painter = Painter::new(DARK, 1.0, &Plain);
+    picker.paint(&mut painter, &Plain, 1.0);
+    assert!(painter.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.text() == Error::Io.message())));
+    assert_ne!(Error::Stopped.message(), Error::Unavailable.message());
+    picker.act(Do::CopyText);
+    assert!(jobs.try_recv().is_ok());
+    picker.act(Do::Back);
+    let image = copied(&mut picker);
+    assert_eq!((image.width(), image.height()), (61, 31));
 }
 
 #[test]
