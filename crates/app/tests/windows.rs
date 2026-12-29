@@ -213,11 +213,10 @@ fn copied_as<T>(format: u32, read: impl FnOnce(&[u8]) -> Option<T>) -> Option<T>
         let memory = GetClipboardData(format).ok().map(|handle| HGLOBAL(handle.0));
         let result = memory.and_then(|memory| {
             let bytes = GlobalLock(memory);
-            let content = if bytes.is_null() {
-                None
-            } else {
-                read(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory)))
-            };
+            if bytes.is_null() {
+                return None;
+            }
+            let content = read(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory)));
             _ = GlobalUnlock(memory);
             content
         });
