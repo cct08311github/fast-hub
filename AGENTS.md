@@ -16,16 +16,15 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 ## 建置與測試
 
-第一個正式版只出免安裝版。FastSetup 擱置期間不可建立任何金鑰，包含測試金鑰。`fastsetup-core` 的整合測試和 CI 的 `setup` 都會產生金鑰，暫時不要執行全工作區測試或觸發這兩項。FastHub 測試用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`。發佈前須另得使用者同意。
+第一個正式版只出免安裝版，發佈前須另得使用者同意。FastSetup 擱置期間不可建立任何金鑰，包含測試金鑰。不要執行全工作區測試、`fastsetup-core` 整合測試、`test-key` 建置或安裝演練。恢復這些步驟須另獲授權。
 
-Issue #13 只核准在 `codex/13-fasthub-portable` 推送時加跑不建立金鑰的檢查，PR 與 `main` 的檢查維持原樣。推送前確認分支沒有開啟中的 PR。現有流程會在 PR（含草稿）與 `main` 建立測試金鑰，因此本階段不得開 PR、推送至已有 PR 的分支或合併。
+PR 與 `main` 使用相同的無金鑰檢查。推送、開 PR（含草稿）與合併前，先核對實際觸發的工作流程。舊分支可能仍會建鑰。
 
-完整檢查項目（涉及金鑰的部分須等另行授權）：
-
-- `cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`（Linux 與 Windows 都可）。
-- `cargo deny --locked check`。
+- Linux 與 Windows 都跑 `cargo fmt --check` 和 `cargo clippy --locked --workspace --all-targets -- -D warnings`。
+- FastHub 用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`，Windows 另驗免安裝包與視窗操作。
+- FastSetup 只跑 `cargo test --locked --release -p fastsetup-core -p fastsetup --lib --bins`。Windows 的 `setup` 仍須執行 `cargo build --locked --release -p fastsetup` 和 `python tools/check_exe.py target/release/FastSetup.exe`。不安裝、不上傳安裝程式。
+- `cargo deny --locked check`、`python3 tools/licences.py --check` 及公開內容檢查。
 - Windows 程式碼也可以在 Linux 做靜態檢查：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
-- FastSetup 的實際安裝測試只能在 Windows，見 `.github/workflows/check.yml` 的 `setup`。
 
 ## 這個儲存庫要注意的事
 
