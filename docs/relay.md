@@ -9,7 +9,7 @@ Claude 與 Codex 依各儲存庫的分工開發，只靠儲存庫內容交接。
 **接手**
 
 1. 先執行一次 `git config core.hooksPath .githooks`，推送前會檢查有沒有私人內容；被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
-2. `git fetch origin`。使用者指定分支時，先核對該遠端分支的 [AGENTS.md](../AGENTS.md) 和交接文件，再切到工作分支。Issue #13 進行中可用 `git show origin/codex/13-fasthub-portable:AGENTS.md`，主線仍可能列出舊分支。未指定時以目前 Issue 的工作分支和該分支的 `AGENTS.md` 為準。
+2. `git fetch origin`。使用者未指定分支時，先列出未結 Issue 與遠端 `codex/*`、`claude/*` 分支，逐一比對候選分支的 [AGENTS.md](../AGENTS.md) 和接力棒。無法唯一對應時先請使用者確認，主線可能仍列舊分支。指定或確認分支後，先核對遠端的 `AGENTS.md` 和交接文件，再切到該分支。Issue #13 可用 `git show origin/codex/13-fasthub-portable:AGENTS.md`。
 3. 讀工作分支上的 `docs/HANDOFF.md`。它和 `main` 上的不同時，以工作分支為準。
 4. 先核對推送時會觸發的檢查與開啟中的 PR，確認符合授權，再按接力棒狀態處理。Issue #13 禁止觸發會建立金鑰的流程，包含草稿 PR。這項檢查也適用於接手和交棒時的推送。
    - 「可接手」：把它改成「進行中」，寫上自己（Claude 或 Codex）與日期時間，單獨提交並立刻推送。推送被拒絕，代表對方先接了，停下來重讀。
