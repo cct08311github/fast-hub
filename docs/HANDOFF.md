@@ -7,16 +7,16 @@
 ## 目前進度（2026-12-29）
 
 - Codex 主責七個工具，Claude 只負責 fast-common。見[分工](suite.md)與[接力規則](relay.md)。
-- FastHub 已有搜尋、剪貼簿、截圖、設定、系統匣與錯誤日誌。[免安裝版](design.md#5b-免安裝版)的 `tools/使用說明.txt` 已補充遠端桌面快速鍵。
-- [`730c8af` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52418106537)。Linux 通過 124 項 Rust 測試，Windows 通過 131 項（含解壓後操作 FastHub），另各通過 20 項 Python 測試。供應鏈、現有授權檔比對與[公開內容檢查](https://github.com/cct08311github/fast-hub/actions/runs/52418106488) 也通過。
-- 分支 Rust 測試核對五個套件後只跑三個 FastHub 套件，不跑 FastSetup，不上傳成品。`tools/test_release.py` 用固定模擬簽章，不產生金鑰。
+- [截圖文字辨識](design.md#複製截圖文字)尚未啟用。免安裝版不含引擎與模型。框選後按 Ctrl+T 顯示提示，保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
+- `crates/app/src/ocr.rs` 只送出套用遮蓋後的選區。用模擬回覆驗證格式、取消與丟棄遲到的結果，另測剪貼簿保護。尚未實測讀字。已加入同版 `fast-ocr` 格式函式庫並重產授權檔。
+- [`128e6fc` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52452703892)。Rust 測試 Linux 137 項、Windows 144 項，Python 各 20 項。Windows 免安裝版解壓與操作、供應鏈、授權檔比對及[公開內容檢查](https://github.com/cct08311github/fast-hub/actions/runs/52452703870)通過。只測三個 FastHub 套件，跳過 FastSetup，未上傳成品。
 - 雙方尚未互看程式。全版審查須涵蓋 PR 9 後續修正、PR 10、11，以及前次漏審的 `crates/core/src/secret.rs`、`testcases/secret.json`、`docs/design.md` 密碼規則表。
 
 ## 下一步
 
-1. **本項待補 SHA**。fast-common 的 Rust 相依版本仍為 `3778f46`。取得定案提交後，更新 `crates/app`、`crates/core`、`crates/setup` 的 `Cargo.toml` 和根目錄的 `Cargo.lock`，重跑 `python3 tools/licences.py` 與 `python3 tools/licences.py --check`，再驗證 Linux、Windows。
-2. **另開對話做截圖文字辨識**。先確認 fast-common 的 FastOcr 可用。
-3. **再開對話做全版審查與合併**。先處理下方 PR 流程限制，移除臨時設定並通過必要檢查，再凍結提交，用 ai-review 獨立審查全部程式碼（含安全）。修正後須重新檢查與複審，請使用者確認最終圖示清單。取得對應最終提交的全版收據並獲授權後才可合併。
+1. 目標 Windows 電腦通過 FastProbe 最嚴格隔離後，才可用 `Picker::with_ocr` 接上獨立的 FastOcr。模型限 NTFS 或 ReFS，不退回一般隔離。實測遮蓋、讀字、取消、逾時、鎖定、程序退出與剪貼簿保護。
+2. fast-common 仍固定 `3778f46`。待定案 SHA 更新 `crates/app`（含 `fast-ocr`）、`crates/core`、`crates/setup` 的 `Cargo.toml` 及 `Cargo.lock`。重跑 `python3 tools/licences.py` 與 `python3 tools/licences.py --check`，再驗證 Linux、Windows。
+3. 另案處理下方 PR 限制，移除臨時設定並通過必要檢查。凍結提交後用 ai-review 獨立審查全部程式碼（含安全），修正後重驗與複審。請使用者確認最終圖示清單。取得最終提交的全版收據並獲授權後才可合併。
 
 ## 未解決與待確認
 
@@ -27,4 +27,4 @@
 - FastSetup 恢復後才處理既有 `actionlint` 警告 `SC2155` 與 `make_release.py` 不加 `--test` 的驗證，金鑰須另獲授權。
 - 發佈前確認版本號及說明範例，重算壓縮檔指紋。長期保存同次建置的符號檔，位置待定，不公開上傳。
 
-既有設計決議、完整未驗證清單、舊版審查範圍與已試做法見 [主線接手前紀錄](https://github.com/cct08311github/fast-hub/blob/f01fb38bbf9dbd24cfdebcabae025dc9556820b3/docs/HANDOFF.md)。離線可用 `git show f01fb38:docs/HANDOFF.md` 查閱。工作分支與後續順序以本頁為準。
+設計決議、未驗證清單、舊版審查與已試做法見[接手前紀錄](https://github.com/cct08311github/fast-hub/blob/f01fb38bbf9dbd24cfdebcabae025dc9556820b3/docs/HANDOFF.md)。工作分支與後續順序以本頁為準。
