@@ -348,16 +348,28 @@ impl Picker {
         let screen = self.screens.iter().map(|screen| screen.area).find(|screen| screen.contains(self.pointer));
         let screen = dips(&screen.unwrap_or(desktop));
         let size = format!("{} × {}", area.width(), area.height());
-        let words = match self.text_status() {
+        let status = self.text_status();
+        let words = match status {
             Some(words) => words.to_owned(),
             None if self.is_editing() => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
             None if self.from.is_some() => size,
             None => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
         };
         let width = p.measure(&words, Font::Small, None).0.ceil() + 4.0 * GAP;
-        let label = beside(&at, width.min(screen.w), Font::Small.line() + 2.0 * GAP, &screen, true);
+        let wrap = status.is_some() && width > screen.w;
+        let height = if wrap {
+            p.measure(&words, Font::Small, Some((screen.w - 2.0 * GAP).max(1.0))).1.ceil()
+        } else {
+            Font::Small.line()
+        };
+        let label = beside(&at, width.min(screen.w), height + 2.0 * GAP, &screen, true);
         p.fill(label, CORNER, t.tip);
-        p.text(Text::new(label, &words, Font::Small, t.on_tip).centered());
+        let text = if wrap {
+            Text::wrapped(label.inset(GAP), &words, Font::Small, t.on_tip)
+        } else {
+            Text::new(label, &words, Font::Small, t.on_tip)
+        };
+        p.text(text.centered());
         self.paint_bar(p, ruler, &at, &screen);
     }
 

@@ -2,7 +2,7 @@
 use std::io::{self, Cursor, Read};
 
 use fasthub::{
-    ocr::{Answer, Error, Request},
+    ocr::{Answer, Error, Reply, Request},
     shot::{Do, Picker},
 };
 use fasthub_core::{
@@ -20,8 +20,22 @@ fn request() -> Request {
     Request::new(&Shot::new(Image::black(3, 2).unwrap())).unwrap()
 }
 
+/// No real process is involved. Simulate a successful exit.
+fn exited(reply: Reply) -> Result<Answer, Error> {
+    reply.after_exit(Some(0))
+}
+
 fn read(bytes: &[u8]) -> Result<Content, Error> {
-    request().exchange(io::sink(), READY.chain(bytes)).map(Answer::into_content)
+    request().exchange(io::sink(), READY.chain(bytes)).and_then(exited).map(Answer::into_content)
+}
+
+#[test]
+fn a_complete_answer_from_a_failed_or_missing_reader_is_not_usable() {
+    let bytes = reply(&[vec!["好"]]);
+    for exit in [Some(1), Some(2), Some(u32::MAX), None] {
+        let result = request().exchange(io::sink(), READY.chain(bytes.as_slice())).unwrap();
+        assert_eq!(result.after_exit(exit), Err(Error::Io));
+    }
 }
 
 #[test]
@@ -35,13 +49,13 @@ fn only_the_current_result_can_be_copied_once() {
         picker.act(Do::Back);
         picker.act(Do::CopyText);
         assert!(cancelled());
-        request.exchange(io::sink(), READY.chain(reply(&[vec!["舊"]]).as_slice()))
+        request.exchange(io::sink(), READY.chain(reply(&[vec!["舊"]]).as_slice())).and_then(exited)
     });
     assert!(picker.is_reading());
     assert!(!picker.poll_text(|_| panic!("old reply")));
     jobs.try_recv().unwrap().run(|request, cancelled| {
         assert!(!cancelled());
-        request.exchange(io::sink(), READY.chain(reply(&[vec!["新"]]).as_slice()))
+        request.exchange(io::sink(), READY.chain(reply(&[vec!["新"]]).as_slice())).and_then(exited)
     });
     assert!(picker.poll_text(|text| {
         assert_eq!(text, &Content::Text("新".to_string().into()));
@@ -58,7 +72,8 @@ fn waiting_to_copy() -> Picker {
     picker.act(Do::Enter);
     picker.act(Do::CopyText);
     let reply = reply(&[vec!["字"]]);
-    jobs.try_recv().unwrap().run(|request, _| request.exchange(io::sink(), READY.chain(reply.as_slice())));
+    let job = jobs.try_recv().unwrap();
+    job.run(|request, _| request.exchange(io::sink(), READY.chain(reply.as_slice())).and_then(exited));
     picker
 }
 
@@ -86,7 +101,7 @@ fn retries_are_bounded_and_never_rerun_the_reader() {
 
 #[test]
 fn cancelling_or_refusing_a_copy_discards_the_waiting_text() {
-    for next in [None, Some(CopyResult::Changed), Some(CopyResult::Failed)] {
+    for next in [None, Some(CopyResult::Changed), Some(CopyResult::Failed), Some(CopyResult::Cleared)] {
         let mut picker = waiting_to_copy();
         assert!(!picker.poll_text(|_| CopyResult::Busy));
         if let Some(result) = next {
@@ -184,7 +199,7 @@ fn interrupted_end_of_stream_is_not_a_failure_or_an_end_marker() {
     let good = reply(&[vec!["好"]]);
     let check = |tail: &[u8]| {
         let pipe = READY.chain(good.as_slice()).chain(InterruptOnce(true)).chain(tail);
-        request().exchange(io::sink(), pipe).map(Answer::into_content)
+        request().exchange(io::sink(), pipe).and_then(exited).map(Answer::into_content)
     };
     assert_eq!(check(&[]), Ok(Content::Text("好".to_owned().into())));
     assert_eq!(check(&[1]), Err(Error::Invalid));

@@ -358,7 +358,11 @@ fn seen(part: &Rect, from: &Rect) -> D2D_RECT_F {
     D2D_RECT_F { left, top, right: left + part.width() as f32, bottom: top + part.height() as f32 }
 }
 
-fn key(code: u16) {
+fn key(code: u16, repeated: bool) {
+    // A held key may neither restart recognition nor discard a selection after cancelling it.
+    if repeated && (code == VK_ESCAPE.0 || code == 0x54) {
+        return;
+    }
     // SAFETY: no pointers.
     let is_held = |key: u16| unsafe { GetKeyState(key.into()) } < 0;
     let (ctrl, shift) = (is_held(VK_CONTROL.0), is_held(VK_SHIFT.0));
@@ -441,9 +445,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             });
         }
         WM_RBUTTONUP => act(Do::Back),
-        // Holding Ctrl+T must not start another request when an error or cancellation has just returned.
-        WM_KEYDOWN if wparam.0 == 0x54 && lparam.0 & (1 << 30) != 0 => return LRESULT(0),
-        WM_KEYDOWN => key(wparam.0 as u16),
+        WM_KEYDOWN => key(wparam.0 as u16, lparam.0 & (1 << 30) != 0),
         WM_SETCURSOR => {
             let is_choosing = with(|overlay| !overlay.picker.is_editing()).unwrap_or(true);
             // SAFETY: a cursor of Windows, which needs no release.

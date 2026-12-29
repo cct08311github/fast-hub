@@ -27,6 +27,7 @@ pub enum Error {
     TimedOut,
     Changed,
     CopyFailed,
+    ClipboardCleared,
 }
 
 impl Error {
@@ -41,6 +42,7 @@ impl Error {
             Self::TimedOut => "文字辨識逾時，請縮小範圍再試",
             Self::Changed => "視窗或剪貼簿狀態已變更，未複製文字",
             Self::CopyFailed => "無法寫入剪貼簿，請再試一次",
+            Self::ClipboardCleared => "寫入失敗，原剪貼簿內容可能已清除",
         }
     }
 }
@@ -86,6 +88,7 @@ impl Pending {
         Some(match copy(&text) {
             CopyResult::Copied => Ok(()),
             CopyResult::Changed => Err(Error::Changed),
+            CopyResult::Cleared => Err(Error::ClipboardCleared),
             CopyResult::Busy if self.retries_left > 0 => {
                 self.retries_left -= 1;
                 self.ready = Some(text);
@@ -110,7 +113,22 @@ impl Job {
     }
 }
 
-/// Only a complete, checked reply can be handed back to the selection.
+/// A complete message is not enough. Only the supervisor knows the exit code of the isolated reader.
+#[derive(Debug, PartialEq)]
+#[must_use]
+pub struct Reply(Content);
+
+impl Reply {
+    /// Pass the actual exit code after waiting for termination. None means the exit could not be verified.
+    pub fn after_exit(self, code: Option<u32>) -> Result<Answer, Error> {
+        if code != Some(0) {
+            return Err(Error::Io);
+        }
+        Ok(Answer(self.0))
+    }
+}
+
+/// Only a complete reply followed by a successful exit can be handed back to the selection.
 #[derive(Debug, PartialEq)]
 pub struct Answer(Content);
 
@@ -138,8 +156,8 @@ impl Request {
     }
 
     /// For one isolated reader only. Its owner must enforce a deadline and end the reader on cancellation.
-    /// It must also check for a successful exit before using the text. A write end is closed after one image.
-    pub fn exchange(self, mut input: impl Write, mut output: impl Read) -> Result<Answer, Error> {
+    /// The write end is closed after one image. Confirm the exit with `Reply::after_exit`.
+    pub fn exchange(self, mut input: impl Write, mut output: impl Read) -> Result<Reply, Error> {
         let mut ready = [0; 9];
         output.read_exact(&mut ready).map_err(|_| Error::Io)?;
         if ready != [5, 0, 0, 0, 1, 0, 0, 0, 0] {
@@ -191,7 +209,7 @@ impl Request {
                 text.push_str(part.text);
             }
         }
-        Ok(Answer(Content::Text(text)))
+        Ok(Reply(Content::Text(text)))
     }
 
     /// BGR to BGR0 in bounded blocks. Drop the screenshot as soon as the last block has gone.

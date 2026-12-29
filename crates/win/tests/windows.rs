@@ -152,6 +152,7 @@ fn clipboard() {
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
     assert_eq!(put_recognized(owner, &text, sequence(), || true), CopyResult::Copied);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
+    // The real Watcher must not add even a recognized copy with normal-looking text to FastHub's list.
     nothing();
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
     put(owner, &text, true).unwrap();

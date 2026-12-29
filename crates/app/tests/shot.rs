@@ -247,6 +247,26 @@ fn the_selected_tool_mark_fits_between_rows() {
 }
 
 #[test]
+fn a_long_copy_notice_wraps_on_a_narrow_screen() {
+    use fast_ui::paint::{Font, Shape};
+    let screen = Screen { area: Rect::new(0, 0, 288, 480).unwrap(), image: Image::black(288, 480).unwrap() };
+    let mut picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap();
+    picker.act(Do::Enter);
+    let notice = fasthub::ocr::Error::ClipboardCleared.message();
+    picker.stop_reading(notice);
+    let mut painter = Painter::new(DARK, 1.5, &Plain);
+    picker.paint(&mut painter, &Plain, 1.5);
+    let shapes = painter.finish();
+    let label = shapes.iter().find_map(|s| match s {
+        Shape::Text(t) if t.text() == notice => Some(t),
+        _ => None,
+    });
+    let label = label.unwrap();
+    assert!(label.wraps() && label.rect().h >= 2.0 * Font::Small.line());
+    assert!(label.rect().x >= 0.0 && label.rect().right() <= 192.0);
+}
+
+#[test]
 fn no_reader_leaves_the_selection_alone() {
     let mut picker = picker();
     drag(&mut picker, (20, 20), (90, 90));
@@ -348,7 +368,7 @@ fn a_text_request_uses_the_selected_pixels_and_freezes_the_marks() {
         assert!(!cancelled());
         let mut sent = Vec::new();
         let ready = [5, 0, 0, 0, 1, 0, 0, 0, 0];
-        let answer = request.exchange(&mut sent, ready.repeat(2).as_slice());
+        let answer = request.exchange(&mut sent, ready.repeat(2).as_slice()).and_then(|r| r.after_exit(Some(0)));
         assert_eq!(&sent[..8], &[60, 0, 0, 0, 60, 0, 0, 0]);
         let read = Image::from_screen(60, 60, &sent[8..]).unwrap();
         assert_covered(&read, (20, 10), (39, 30));

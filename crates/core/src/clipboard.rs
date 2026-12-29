@@ -70,6 +70,8 @@ pub enum CopyResult {
     Busy,
     Changed,
     Failed,
+    /// Windows accepted the clear, then refused one of the new formats.
+    Cleared,
 }
 
 #[derive(Clone, PartialEq, Eq)]
