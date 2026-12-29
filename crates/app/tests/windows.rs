@@ -538,6 +538,85 @@ fn while_busy(check: impl FnOnce()) {
     });
 }
 
+/// EmptyClipboard notifies the previous owner synchronously. Lose focus at that exact point in the copy.
+fn deactivate_on_clear(capture: HWND, copy: impl FnOnce()) {
+    use std::cell::Cell;
+
+    use fasthub_win::{clipboard, Window};
+    use windows::Win32::{
+        Foundation::{HINSTANCE, LRESULT},
+        System::{DataExchange::CountClipboardFormats, LibraryLoader::GetModuleHandleW},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, HWND_MESSAGE, WM_ACTIVATE,
+            WM_DESTROYCLIPBOARD, WNDCLASSW,
+        },
+    };
+
+    thread_local! {
+        static TARGET: Cell<Option<HWND>> = const { Cell::new(None) };
+    }
+    unsafe extern "system" fn owner(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if message == WM_DESTROYCLIPBOARD {
+            if let Some(target) = TARGET.take() {
+                // SAFETY: synchronous message to our own capture window. No pointers.
+                unsafe { SendMessageW(target, WM_ACTIVATE, Some(WPARAM(0)), None) };
+            }
+        }
+        // SAFETY: pass on the unmodified window message.
+        unsafe { DefWindowProcW(window, message, w, l) }
+    }
+    struct Previous {
+        window: HWND,
+    }
+    impl Drop for Previous {
+        fn drop(&mut self) {
+            TARGET.set(None);
+            // SAFETY: the message-only window belongs to this thread.
+            _ = unsafe { DestroyWindow(self.window) };
+        }
+    }
+
+    // SAFETY: static class name and procedure, created once in this test process.
+    let previous = unsafe {
+        let module: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(owner),
+            hInstance: module,
+            lpszClassName: w!("FastHubTestClipboardOwner"),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&class), 0);
+        let window = CreateWindowExW(
+            Default::default(),
+            class.lpszClassName,
+            None,
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(module),
+            None,
+        );
+        Previous { window: window.unwrap() }
+    };
+    let old = Content::Text("before".to_owned().into());
+    clipboard::put(Window(previous.window.0 as isize), &old, true).unwrap();
+    TARGET.set(Some(capture));
+    copy();
+    assert!(TARGET.get().is_none(), "the previous owner was not notified");
+    assert!(is_gone(CAPTURE));
+    // SAFETY: only inspect the format count while the clipboard is open on this thread.
+    unsafe {
+        soon("check the cleared clipboard", || OpenClipboard(None).is_ok());
+        let count = CountClipboardFormats();
+        CloseClipboard().unwrap();
+        assert_eq!(count, 0, "neither text nor privacy markers should remain");
+    }
+}
+
 /// Real window, timer and clipboard. Only the pixels and the pipe reply are made up.
 fn synthetic_text() {
     use fasthub::{shot::Picker, win::open_capture};
@@ -568,7 +647,7 @@ fn synthetic_text() {
         // SAFETY: pid is writable. Only send keys to the window made here.
         unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
         assert_eq!(pid, std::process::id());
-        assert!(is_in_front(CAPTURE));
+        soon("the capture window in front", || is_in_front(CAPTURE));
         // SAFETY: no pointers in the message.
         unsafe { SendMessageW(window, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0.into())), None) };
         (window, jobs)
@@ -592,7 +671,7 @@ fn synthetic_text() {
             reply.after_exit(exit)
         });
     };
-    let tick = || {
+    let next_tick = |window| {
         soon("the text timer", || {
             let mut msg = MSG::default();
             // SAFETY: dispatch only the timer message retrieved for this window.
@@ -605,6 +684,7 @@ fn synthetic_text() {
             true
         });
     };
+    let tick = || next_tick(window);
     let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
     // Only the first Esc should cancel. Repeats must not remove the selection or close its window.
     text_key(window, false);
@@ -670,6 +750,20 @@ fn synthetic_text() {
     assert!(is_gone(CAPTURE));
     let expected = Content::Text("甲\r\n乙".to_owned().into());
     soon("the recognized text", || copied_text().as_ref() == Some(&expected));
+
+    let (window, jobs) = start();
+    deactivate_on_clear(window, || {
+        text_key(window, false);
+        jobs.try_recv().unwrap().run(|request, _| {
+            request.exchange(std::io::sink(), wire::READY.chain(text.as_slice()))?.after_exit(Some(0))
+        });
+        for _ in 0..5 {
+            next_tick(window);
+            if is_gone(CAPTURE) {
+                break;
+            }
+        }
+    });
     // SAFETY: matches the initialization above.
     unsafe { CoUninitialize() };
 }

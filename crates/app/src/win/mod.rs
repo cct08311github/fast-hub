@@ -1113,16 +1113,21 @@ fn refuse(words: &str) {
 }
 
 /// A second launch can race the first one. Only a missing pipe means we may try again.
-fn ask_to_show(mut ask: impl FnMut() -> std::result::Result<Answer, Failed>) -> Option<&'static str> {
+fn ask_to_show(
+    mut ask: impl FnMut() -> std::result::Result<Answer, Failed>,
+    mut wait: impl FnMut(Duration),
+) -> Option<&'static str> {
     for attempt in 1..=20 {
         match ask() {
             Ok(Answer { code: Code::TAKEN, .. }) => return None,
-            Err(Failed::NotRunning) if attempt < 20 => std::thread::sleep(Duration::from_millis(100)),
+            Err(Failed::NotRunning) if attempt < 20 => wait(Duration::from_millis(100)),
             Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => {
                 return Some("FastHub 沒有回應。請先確認視窗是否已開啟。");
             }
             Ok(Answer { code: Code::BUSY, .. }) => return Some("FastHub 目前無法顯示視窗，請稍後再試。"),
-            _ => break,
+            Ok(_) | Err(Failed::Invalid(_)) => return Some("FastHub 無法處理顯示視窗的要求。"),
+            Err(Failed::NotAllowed(_)) => return Some("無法確認連線權限或 FastHub 的程式位置。"),
+            Err(Failed::NotRunning | Failed::NotSent(_)) => break,
         }
     }
     Some("無法連線到正在執行的 FastHub，請稍後再試。")
@@ -1130,19 +1135,34 @@ fn ask_to_show(mut ask: impl FnMut() -> std::result::Result<Answer, Failed>) -> 
 
 #[test]
 fn a_second_launch_waits_only_for_a_missing_pipe() {
+    let mut waits = Vec::new();
     let mut starting = [Err(Failed::NotRunning), Ok(Code::TAKEN.into())].into_iter();
-    assert_eq!(ask_to_show(|| starting.next().unwrap()), None);
+    assert_eq!(ask_to_show(|| starting.next().unwrap(), |d| waits.push(d)), None);
     assert_eq!(starting.len(), 0);
+    assert_eq!(waits, [Duration::from_millis(100)]);
 
-    // A missing answer may mean that the window is already on its way.
+    waits.clear();
+    let mut missing = (0..20).map(|_| Err(Failed::NotRunning));
+    let notice = ask_to_show(|| missing.next().unwrap(), |d| waits.push(d)).unwrap();
+    assert!(notice.contains("無法連線"));
+    assert_eq!(missing.len(), 0);
+    assert_eq!(waits, [Duration::from_millis(100); 19]);
+
+    // No retry on a refusal, or when the window may already be on its way.
     for (response, reason) in [
         (Err(Failed::NoAnswer), "沒有回應"),
         (Ok(Code::NO_ANSWER.into()), "沒有回應"),
         (Ok(Code::BUSY.into()), "稍後再試"),
+        (Ok(Code::ACTION.into()), "無法處理"),
+        (Ok(Code(42).into()), "無法處理"),
+        (Err(Failed::Invalid(Code::MALFORMED)), "無法處理"),
+        (Err(Failed::NotAllowed("details".into())), "連線權限"),
+        (Err(Failed::NotSent(std::io::Error::other("details"))), "無法連線"),
     ] {
         let mut once = Some(response);
-        let notice = ask_to_show(|| once.take().expect("must not resend")).unwrap();
+        let notice = ask_to_show(|| once.take().expect("must not resend"), |_| panic!("must not wait")).unwrap();
         assert!(notice.contains(reason));
+        assert!(!notice.contains("details"));
         assert!(once.is_none());
     }
 }
@@ -1154,7 +1174,8 @@ fn show_the_other() {
         return;
     };
     let request = Request { id: "hub-start".into(), action: Action::Show {} };
-    if let Some(words) = ask_to_show(|| fast_protocol::ask(Program::FastHub, &file, &request)) {
+    let ask = || fast_protocol::ask(Program::FastHub, &file, &request);
+    if let Some(words) = ask_to_show(ask, std::thread::sleep) {
         refuse(words);
     }
 }

@@ -177,10 +177,10 @@ impl Picker {
 
     /// The mouse. `at` is where it is on the desktop, and `event` the same in the units of `paint`.
     pub fn mouse(&mut self, at: Point, event: &Event) -> Option<Do> {
+        self.pointer = at;
         if self.is_reading() {
             return None;
         }
-        self.pointer = at;
         if let Some(edit) = &mut self.edit {
             let mut clicked = None;
             for (what, button) in &mut edit.buttons {
@@ -285,6 +285,11 @@ impl Picker {
             Do::Undo => drop(edit.shot.undo()),
             Do::Copy | Do::Enter => return Some(End::Copy(edit.shot.result())),
             Do::CopyText => {
+                // Ctrl+T can hide the toolbar between a press and its release, even if Esc soon brings it back.
+                for (_, button) in &mut edit.buttons {
+                    button.event(&Event::CaptureLost);
+                    button.event(&Event::Leave);
+                }
                 let started = match &self.jobs {
                     None => Err(Error::Unavailable),
                     Some(jobs) => prepare_text().and_then(|()| Pending::submit(jobs, &edit.shot)),

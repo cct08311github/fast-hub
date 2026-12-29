@@ -220,6 +220,49 @@ fn the_text_button_can_be_reached_on_a_narrow_screen() {
 }
 
 #[test]
+fn a_text_shortcut_releases_a_held_button_even_if_cancelled_before_mouse_up() {
+    use fast_ui::paint::Shape;
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (100, 100), (200, 150));
+    let mut painter = Painter::new(DARK, 1.0, &Plain);
+    picker.paint(&mut painter, &Plain, 1.0);
+    let shapes = painter.finish();
+    let at = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(t) if t.text() == "複製圖片" => Some(t.rect()),
+        _ => None,
+    });
+    let at = at.unwrap();
+    let (x, y) = ((at.x + at.w / 2.0) as i32 - 400, (at.y + at.h / 2.0) as i32);
+    mouse(&mut picker, x, y, Event::Down);
+    picker.act(Do::CopyText);
+    assert!(picker.is_reading());
+    picker.act(Do::Back);
+    assert_eq!(mouse(&mut picker, x, y, Event::Up), None, "the old press must not copy the picture");
+    jobs.try_recv().unwrap().run(|_, _| panic!("cancelled"));
+
+    // A fresh click still works.
+    mouse(&mut picker, x, y, Event::Down);
+    assert_eq!(mouse(&mut picker, x, y, Event::Up), Some(Do::Copy));
+}
+
+#[test]
+fn the_pointer_can_change_screens_during_a_request_without_changing_the_selection() {
+    let (send, _jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (100, 100), (200, 150));
+    let area = picker.area();
+    picker.act(Do::CopyText);
+    assert!(picker.is_reading());
+    assert_eq!(mouse(&mut picker, -20, 40, Event::Down), None);
+    assert_eq!(mouse(&mut picker, -30, 50, Event::Up), None);
+    assert_eq!(picker.area(), area);
+    picker.act(Do::Back); // cancel
+    picker.act(Do::Back); // choose again
+    assert_eq!(picker.area(), Rect::new(-50, 20, 90, 120));
+}
+
+#[test]
 fn one_line_near_the_top_keeps_the_controls_nearby() {
     use fast_ui::paint::Shape;
     for enabled in [false, true] {
