@@ -11,6 +11,8 @@ FastHub 啟動中心（免安裝版）
 2. 執行 FastHub\FastHub.exe。它會留在右下角的系統匣。不要用「以系統管理員身分執行」，那樣它會拒絕啟動。
 3. 按 Ctrl+Alt+空白鍵開啟搜尋。按 F1 看剪貼簿，按 F2 截圖，按 F3 在 FastNotes 記一筆。
    遠端桌面全螢幕時，先按 Ctrl+Alt+Break 離開全螢幕，再按 Ctrl+Alt+空白鍵。
+   鍵盤沒有 Break 鍵時，可在畫面上方的遠端桌面連線列按「還原」。
+   如果快速鍵仍被遠端電腦接收，先按一下本機桌面，再按 Ctrl+Alt+空白鍵。
 
 其他工具（FastFiles、FastPdf、FastNotes……）的資料夾和 FastHub 資料夾放在一起，FastHub 就會自動找到：
 
