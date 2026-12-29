@@ -461,13 +461,33 @@ fn text_key(window: HWND, repeated: bool) {
     }
 }
 
+/// Hold the clipboard on another thread without changing it. Never wait indefinitely for the test thread.
+fn while_busy(check: impl FnOnce()) {
+    let (opened, ready) = std::sync::mpsc::sync_channel(1);
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // SAFETY: no owner needed for reading. Close on this same thread.
+            soon("hold the clipboard", || unsafe { OpenClipboard(None) }.is_ok());
+            let _ = opened.send(());
+            let released = wait.recv_timeout(Duration::from_secs(10));
+            // SAFETY: opened above.
+            unsafe { CloseClipboard() }.unwrap();
+            released.unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        check();
+        release.send(()).unwrap();
+    });
+}
+
 /// Real window, timer and clipboard. Only the pixels and the pipe reply are made up.
 fn synthetic_text() {
-    use fasthub::{shot::Picker, win::open_capture};
+    use fasthub::{ocr::Error, shot::Picker, win::open_capture};
     use fasthub_core::capture::{Point, Rect, Screen};
     use fasthub_win::{clipboard, Window};
     use windows::Win32::{
-        Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
+        Graphics::Direct2D::{D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::WindowsAndMessaging::{
             DispatchMessageW, GetWindowThreadProcessId, PeekMessageW, MSG, PM_REMOVE, WM_ACTIVATE, WM_KEYDOWN, WM_TIMER,
@@ -476,13 +496,16 @@ fn synthetic_text() {
 
     // SAFETY: all the windows and graphics objects are gone before CoUninitialize.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
-    let start = || {
+    let blank = || {
         let screen = Screen { area: Rect::new(0, 0, 600, 360).unwrap(), image: Image::black(600, 360).unwrap() };
+        Picker::new(vec![screen], vec![], Point { x: 2, y: 2 }).unwrap()
+    };
+    let start = || {
         let (send, jobs) = std::sync::mpsc::sync_channel(1);
-        let picker = Picker::new(vec![screen], vec![], Point { x: 2, y: 2 }).unwrap().with_ocr(send);
         // SAFETY: no pointers. Everything is on this thread.
-        let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
-        open_capture(picker, fast_ui::theme::DARK, d2d, |_| {}).unwrap();
+        let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
+        open_capture(blank().with_ocr(send), fast_ui::theme::DARK, d2d.clone(), |_| {}).unwrap();
+        assert!(open_capture(blank(), fast_ui::theme::DARK, d2d, |_| {}).is_err());
         let window = window(CAPTURE).unwrap();
         let mut pid = 0;
         // SAFETY: pid is writable. Only send keys to the window made here.
@@ -510,6 +533,8 @@ fn synthetic_text() {
             let reply = wire::reply(&[vec!["甲"], vec!["乙"]]);
             request.exchange(std::io::sink(), wire::READY.chain(reply.as_slice()))
         });
+    };
+    let tick = || {
         soon("the text timer", || {
             let mut msg = MSG::default();
             // SAFETY: dispatch only the timer message retrieved for this window.
@@ -523,12 +548,32 @@ fn synthetic_text() {
         });
     };
     let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
+    for error in [Error::Empty, Error::Invalid, Error::Io] {
+        text_key(window, false);
+        jobs.try_recv().unwrap().run(|_, _| Err(error));
+        tick();
+        assert!(is_in_front(CAPTURE));
+        assert_eq!(clipboard::sequence(), before);
+    }
+    // Five failed attempts stop the timer and leave the selection available.
     text_key(window, false);
+    answer();
+    while_busy(|| {
+        for _ in 0..5 {
+            tick();
+        }
+    });
+    assert!(is_in_front(CAPTURE));
+    assert_eq!(clipboard::sequence(), before);
+    // The clipboard changes between the first attempt and a retry.
+    text_key(window, false);
+    answer();
+    while_busy(tick);
     let newer = Content::Text("newer".to_owned().into());
     clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
     // Closing the clipboard can advance the sequence again. Compare the two closed states and the actual text.
     let state = clipboard::sequence();
-    answer();
+    tick();
     assert_eq!(clipboard::sequence(), state);
     soon("the newer copy is untouched", || copied_text().as_ref() == Some(&newer));
     assert!(is_in_front(CAPTURE));
@@ -536,6 +581,10 @@ fn synthetic_text() {
     assert!(jobs.try_recv().is_err(), "a held key must not start another job");
     text_key(window, false);
     answer();
+    while_busy(tick);
+    assert!(is_in_front(CAPTURE));
+    assert_eq!(clipboard::sequence(), state);
+    tick();
     assert!(is_gone(CAPTURE));
     let expected = Content::Text("甲\r\n乙".to_owned().into());
     soon("the recognized text", || copied_text().as_ref() == Some(&expected));

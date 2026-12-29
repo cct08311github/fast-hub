@@ -10,7 +10,7 @@ use std::{
 
 use fasthub_core::{
     capture::{cut, Rect},
-    clipboard::{Content, History, Skipped},
+    clipboard::{Content, CopyResult, History, Skipped},
     image::Image,
     pins::Pins,
 };
@@ -144,12 +144,13 @@ fn clipboard() {
     let old = sequence();
     put(owner, &newer, false).unwrap();
     nothing();
-    assert!(!put_recognized(owner, &text, 0, || true).unwrap());
-    assert!(!put_recognized(owner, &text, old, || true).unwrap());
+    assert_eq!(put_recognized(owner, &text, 0, || true), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &text, old, || true), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &image, sequence(), || true), CopyResult::Failed);
     // A focus change or timeout seen after taking the clipboard must also leave the newer text alone.
-    assert!(!put_recognized(owner, &text, sequence(), || false).unwrap());
+    assert_eq!(put_recognized(owner, &text, sequence(), || false), CopyResult::Changed);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
-    assert!(put_recognized(owner, &text, sequence(), || true).unwrap());
+    assert_eq!(put_recognized(owner, &text, sequence(), || true), CopyResult::Copied);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     nothing();
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));

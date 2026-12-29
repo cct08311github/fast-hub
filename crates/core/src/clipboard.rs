@@ -63,6 +63,15 @@ impl Offer {
     }
 }
 
+/// A conditional copy may be tried again only when the clipboard could not be opened at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyResult {
+    Copied,
+    Busy,
+    Changed,
+    Failed,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(Zeroizing<String>),

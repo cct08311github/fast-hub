@@ -11,7 +11,7 @@ use fast_ui::{
 };
 use fasthub_core::{
     capture::{cut, window_at, Mark, Point, Rect, Screen, Shot, FRAME_COLOR},
-    clipboard::Content,
+    clipboard::{Content, CopyResult},
     image::Image,
 };
 
@@ -119,16 +119,13 @@ impl Picker {
         }
     }
 
-    /// Only the current selection may return text, and only once. On failure the selection stays editable.
-    pub fn poll_text(&mut self) -> Option<Content> {
-        let edit = self.edit.as_mut()?;
-        let result = edit.reading.as_ref()?.poll()?;
+    /// True only for a successful copy. The selection stays frozen while the clipboard is busy.
+    pub fn poll_text(&mut self, copy: impl FnOnce(&Content) -> CopyResult) -> bool {
+        let Some(edit) = self.edit.as_mut() else { return false };
+        let Some(result) = edit.reading.as_mut().and_then(|pending| pending.poll(copy)) else { return false };
         edit.reading = None;
-        match result {
-            Ok(text) => return Some(text),
-            Err(error) => edit.notice = Some(error.message()),
-        }
-        None
+        edit.notice = result.err().map(Error::message);
+        result.is_ok()
     }
 
     pub fn screens(&self) -> &[Screen] {

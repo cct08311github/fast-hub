@@ -10,7 +10,7 @@ use std::{
 
 use fasthub_core::{
     capture::Shot,
-    clipboard::{Content, MOST_TEXT_BYTES},
+    clipboard::{Content, CopyResult, MOST_TEXT_BYTES},
     image::Image,
     text::is_plain_line,
 };
@@ -25,6 +25,8 @@ pub enum Error {
     Busy,
     Unavailable,
     TimedOut,
+    Changed,
+    CopyFailed,
 }
 
 impl Error {
@@ -37,6 +39,8 @@ impl Error {
             Self::Busy => "仍在處理上一張截圖，請稍後再試",
             Self::Unavailable => "文字辨識尚未啟用，仍可複製圖片",
             Self::TimedOut => "文字辨識逾時，請縮小範圍再試",
+            Self::Changed => "視窗或剪貼簿狀態已變更，未複製文字",
+            Self::CopyFailed => "無法寫入剪貼簿，請再試一次",
         }
     }
 }
@@ -44,6 +48,9 @@ impl Error {
 /// One private reply channel per request. Closing or cancelling the selection drops the only receiver.
 pub(crate) struct Pending {
     reply: Receiver<Result<Answer, Error>>,
+    // Keep the single zeroizing result only until the next timer tick or cancellation.
+    ready: Option<Content>,
+    retries_left: u8,
     // A queued job must not keep pixels alive after a lock or cancellation.
     _request: Arc<Mutex<Option<Request>>>,
 }
@@ -62,15 +69,30 @@ impl Pending {
             mpsc::TrySendError::Full(_) => Error::Busy,
             mpsc::TrySendError::Disconnected(_) => Error::Unavailable,
         })?;
-        Ok(Self { reply, _request: request })
+        Ok(Self { reply, ready: None, retries_left: 4, _request: request })
     }
 
-    pub fn poll(&self) -> Option<Result<Content, Error>> {
-        match self.reply.try_recv() {
-            Ok(result) => Some(result.map(Answer::into_content)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(Error::Io)),
-        }
+    /// One nonblocking attempt per tick. Only a busy clipboard before any write permits a retry.
+    pub fn poll(&mut self, copy: impl FnOnce(&Content) -> CopyResult) -> Option<Result<(), Error>> {
+        let text = match self.ready.take() {
+            Some(text) => text,
+            None => match self.reply.try_recv() {
+                Ok(Ok(answer)) => answer.into_content(),
+                Ok(Err(error)) => return Some(Err(error)),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => return Some(Err(Error::Io)),
+            },
+        };
+        Some(match copy(&text) {
+            CopyResult::Copied => Ok(()),
+            CopyResult::Changed => Err(Error::Changed),
+            CopyResult::Busy if self.retries_left > 0 => {
+                self.retries_left -= 1;
+                self.ready = Some(text);
+                return None;
+            }
+            CopyResult::Busy | CopyResult::Failed => Err(Error::CopyFailed),
+        })
     }
 }
 

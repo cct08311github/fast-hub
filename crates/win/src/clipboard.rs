@@ -9,7 +9,7 @@ use std::{
 };
 
 use fasthub_core::{
-    clipboard::{Content, Offer, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
+    clipboard::{Content, CopyResult, Offer, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
     image::Image,
 };
 use windows_sys::Win32::{
@@ -208,21 +208,22 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32>
 
 /// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
 /// Always ask clipboard history and cloud sync to leave this text out.
-pub fn put_recognized(
-    owner: Window,
-    content: &Content,
-    expected: u32,
-    wanted: impl FnOnce() -> bool,
-) -> io::Result<bool> {
-    if expected == 0 || !matches!(content, Content::Text(_)) {
-        return Ok(false);
+pub fn put_recognized(owner: Window, content: &Content, expected: u32, wanted: impl FnOnce() -> bool) -> CopyResult {
+    if !matches!(content, Content::Text(_)) {
+        return CopyResult::Failed;
+    }
+    if expected == 0 {
+        return CopyResult::Changed;
     }
     // Never sleep here while Escape or a session lock could be waiting in the window's message queue.
-    let open = Open::once(owner.raw()).ok_or_else(io::Error::last_os_error)?;
+    let Some(open) = Open::once(owner.raw()) else { return CopyResult::Busy };
     if sequence() != expected || !wanted() {
-        return Ok(false);
+        return CopyResult::Changed;
     }
-    replace(&open, content, true).map(|_| true)
+    match replace(&open, content, true) {
+        Ok(_) => CopyResult::Copied,
+        Err(_) => CopyResult::Failed,
+    }
 }
 
 fn replace(open: &Open, content: &Content, is_secret: bool) -> io::Result<u32> {

@@ -262,7 +262,7 @@ fn no_reader_leaves_the_selection_alone() {
     assert!(painter.finish().iter().any(|shape| {
         matches!(shape, fast_ui::paint::Shape::Text(t) if t.text().contains("文字辨識尚未啟用"))
     }));
-    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.poll_text(|_| panic!("unavailable")));
     assert_eq!(copied(&mut picker).width(), 71);
 }
 
@@ -279,7 +279,7 @@ fn a_failed_precondition_leaves_no_job() {
     assert!(picker.is_reading());
     picker.stop_reading("逾時");
     jobs.try_recv().unwrap().run(|_, _| panic!("an expired job must not start"));
-    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.poll_text(|_| panic!("expired")));
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn a_text_request_uses_the_selected_pixels_and_freezes_the_marks() {
         assert_eq!(read, finished);
         answer
     });
-    assert_eq!(picker.poll_text(), None, "no text is not a copy");
+    assert!(!picker.poll_text(|_| panic!("no text is not a copy")));
     assert!(!picker.is_reading());
     assert_eq!(copied(&mut picker), finished);
 }
@@ -372,9 +372,9 @@ fn cancelling_a_request_or_closing_the_overlay_discards_late_results() {
     picker.act(Do::CopyText);
     let second = jobs.try_recv().unwrap();
     first.run(|_, _| panic!("a cancelled job cannot start"));
-    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.poll_text(|_| panic!("cancelled")));
     drop(second);
-    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.poll_text(|_| panic!("disconnected")));
     assert!(!picker.is_reading());
     picker.act(Do::CopyText);
     jobs.try_recv().unwrap().run(|_, cancelled| {

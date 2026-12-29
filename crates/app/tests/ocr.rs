@@ -7,7 +7,7 @@ use fasthub::{
 };
 use fasthub_core::{
     capture::{Mark, Point, Rect, Screen, Shot},
-    clipboard::{Content, MOST_TEXT_BYTES},
+    clipboard::{Content, CopyResult, MOST_TEXT_BYTES},
     image::Image,
 };
 use serde_json::Value;
@@ -38,14 +38,65 @@ fn only_the_current_result_can_be_copied_once() {
         request.exchange(io::sink(), READY.chain(reply(&[vec!["舊"]]).as_slice()))
     });
     assert!(picker.is_reading());
-    assert_eq!(picker.poll_text(), None);
+    assert!(!picker.poll_text(|_| panic!("old reply")));
     jobs.try_recv().unwrap().run(|request, cancelled| {
         assert!(!cancelled());
         request.exchange(io::sink(), READY.chain(reply(&[vec!["新"]]).as_slice()))
     });
-    assert_eq!(picker.poll_text(), Some(Content::Text("新".to_string().into())));
-    assert_eq!(picker.poll_text(), None);
+    assert!(picker.poll_text(|text| {
+        assert_eq!(text, &Content::Text("新".to_string().into()));
+        CopyResult::Copied
+    }));
+    assert!(!picker.poll_text(|_| panic!("already copied")));
     assert!(!picker.is_reading());
+}
+
+fn waiting_to_copy() -> Picker {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let screen = Screen { area: Rect::new(0, 0, 3, 2).unwrap(), image: Image::black(3, 2).unwrap() };
+    let mut picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap().with_ocr(send);
+    picker.act(Do::Enter);
+    picker.act(Do::CopyText);
+    let reply = reply(&[vec!["字"]]);
+    jobs.try_recv().unwrap().run(|request, _| request.exchange(io::sink(), READY.chain(reply.as_slice())));
+    picker
+}
+
+#[test]
+fn retries_are_bounded_and_never_rerun_the_reader() {
+    let mut picker = waiting_to_copy();
+    for _ in 0..4 {
+        assert!(!picker.poll_text(|_| CopyResult::Busy));
+        assert!(picker.is_reading());
+        assert_eq!(picker.act(Do::Copy), None);
+    }
+    assert!(picker.poll_text(|text| {
+        assert_eq!(text, &Content::Text("字".to_owned().into()));
+        CopyResult::Copied
+    }));
+    assert!(!picker.is_reading());
+
+    let mut picker = waiting_to_copy();
+    for _ in 0..5 {
+        assert!(!picker.poll_text(|_| CopyResult::Busy));
+    }
+    assert!(picker.is_editing() && !picker.is_reading());
+    assert!(!picker.poll_text(|_| panic!("too many attempts")));
+}
+
+#[test]
+fn cancelling_or_refusing_a_copy_discards_the_waiting_text() {
+    for next in [None, Some(CopyResult::Changed), Some(CopyResult::Failed)] {
+        let mut picker = waiting_to_copy();
+        assert!(!picker.poll_text(|_| CopyResult::Busy));
+        if let Some(result) = next {
+            assert!(!picker.poll_text(|_| result));
+        } else {
+            picker.act(Do::Back);
+        }
+        assert!(picker.is_editing() && !picker.is_reading());
+        assert!(!picker.poll_text(|_| panic!("the result is gone")));
+    }
 }
 
 #[test]

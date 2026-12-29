@@ -233,16 +233,14 @@ impl Overlay {
             self.picker.stop_reading("已取消文字辨識");
         } else if !in_time(start, now()) {
             self.picker.stop_reading(Error::TimedOut.message());
-        } else if let Some(text) = self.picker.poll_text() {
+        } else {
             let owner = Window(self.window.0 as isize);
             let wanted = || {
                 // SAFETY: no pointers. Check once more under the clipboard lock.
                 (unsafe { GetForegroundWindow() } == self.window) && in_time(start, now())
             };
-            match clipboard::put_recognized(owner, &text, state, wanted) {
-                Ok(true) => return true,
-                Ok(false) => self.picker.stop_reading("視窗或剪貼簿狀態已變更，未複製文字"),
-                Err(_) => self.picker.stop_reading("無法寫入剪貼簿，請再試一次"),
+            if self.picker.poll_text(|text| clipboard::put_recognized(owner, text, state, wanted)) {
+                return true;
             }
         }
         if !self.picker.is_reading() {
