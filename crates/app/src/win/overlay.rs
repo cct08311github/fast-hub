@@ -217,29 +217,31 @@ fn act(what: Do) {
 
 /// The screenshot stays until it is really saved.
 fn save(image: &Image) {
-    if SAVING.get() {
-        return;
-    }
-    let Some(window) = with(|overlay| overlay.window) else { return };
     let now = local_time(utc_now());
     let name = format!("截圖 {}-{:02}-{:02} {:02}{:02}", now.year, now.month, now.day, now.hour, now.minute);
-    SAVING.set(true);
-    let result = save_picture(window, image, &name);
-    SAVING.set(false);
-    // A lock or display change still closes the overlay while the file dialog is up.
-    if !is_open() {
-        return;
+    if let Some(words) = save_with(|window| save_picture(window, image, &name)) {
+        super::say(words);
     }
-    match result {
-        Some(Ok(())) => {
+}
+
+fn save_with(ask: impl FnOnce(HWND) -> Option<Result<()>>) -> Option<&'static str> {
+    if SAVING.get() {
+        return None;
+    }
+    let window = with(|overlay| overlay.window)?;
+    SAVING.set(true);
+    let result = ask(window);
+    SAVING.set(false);
+    // A lock or display change may already have closed the overlay. Report the result without using its handle.
+    match result? {
+        Ok(()) => {
             close(End::Nothing);
-            super::say("截圖已存檔");
+            Some("截圖已存檔")
         }
-        Some(Err(error)) => {
+        Err(error) => {
             fast_log::error("SavePicture", error.code().0);
-            super::say("圖片存不進去，請換一個位置");
+            Some("圖片存不進去，請換一個位置")
         }
-        None => {}
     }
 }
 
@@ -589,6 +591,28 @@ fn ready(overlay: &mut Overlay, jobs: &std::sync::mpsc::Receiver<crate::ocr::Job
         request.exchange(std::io::sink(), wire::READY.chain(bytes.as_slice()))?.after_exit(Some(0))
     });
     overlay.reading.unwrap().0
+}
+
+#[test]
+fn a_close_during_the_save_dialog_does_not_hide_the_result() {
+    use windows::Win32::Foundation::E_FAIL;
+
+    for (result, expected) in [
+        (Some(Ok(())), Some("截圖已存檔")),
+        (Some(Err(E_FAIL.into())), Some("圖片存不進去，請換一個位置")),
+        (None, None),
+    ] {
+        let (overlay, _jobs) = test_overlay();
+        OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+        let notice = save_with(|_| {
+            close(End::Nothing);
+            assert!(SAVING.get());
+            assert!(with(|_| ()).is_none());
+            result
+        });
+        assert_eq!(notice, expected);
+        assert!(!is_open());
+    }
 }
 
 #[test]

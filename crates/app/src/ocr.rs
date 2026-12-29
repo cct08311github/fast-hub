@@ -79,6 +79,7 @@ impl Pending {
             mpsc::TrySendError::Full(_) => Error::Busy,
             mpsc::TrySendError::Disconnected(_) => Error::Stopped,
         })?;
+        // Four more 50 ms ticks match the ordinary clipboard's short wait without blocking the screenshot controls.
         Ok(Self { reply, ready: None, retries_left: 4, _request: request })
     }
 

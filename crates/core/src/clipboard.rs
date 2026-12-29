@@ -68,10 +68,11 @@ impl Offer {
 pub enum CopyResult {
     Copied,
     Busy,
+    /// The sequence changed or the caller withdrew permission before the clear. The caller knows which.
     Changed,
     /// Nothing was cleared. Keep only the system code, if there is one.
     Failed(Option<i32>),
-    /// Windows accepted the clear, then refused one of the new formats.
+    /// Cleared, then cancelled or failed. If cleanup also failed, markers may remain, never the new text.
     Cleared(Option<i32>),
 }
 

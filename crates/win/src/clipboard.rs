@@ -212,6 +212,7 @@ pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32>
 
 /// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
 /// Always ask clipboard history and cloud sync to leave this text out.
+/// Before clearing, a false `wanted` also returns `Changed`. The caller gives its own cancellation reason priority.
 pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wanted: impl FnMut() -> bool) -> CopyResult {
     if !matches!(content, Content::Text(_)) {
         return CopyResult::Failed(None);
@@ -472,7 +473,7 @@ mod tests {
     const TEXT: Format = Format::Data(CF_UNICODETEXT);
 
     #[test]
-    fn only_contention_errors_are_retried() {
+    fn only_contention_errors_are_busy() {
         use windows_sys::Win32::Foundation::ERROR_INVALID_WINDOW_HANDLE;
         assert_eq!(open_failure(ERROR_ACCESS_DENIED), CopyResult::Busy);
         assert_eq!(open_failure(ERROR_BUSY), CopyResult::Busy);
@@ -482,7 +483,7 @@ mod tests {
     }
 
     struct TestClipboard {
-        fail: usize,
+        fail: [usize; 2],
         step: usize,
         contents: Vec<Format>,
         written: Vec<Format>,
@@ -490,12 +491,12 @@ mod tests {
 
     impl TestClipboard {
         fn new(fail: usize) -> Self {
-            Self { fail, step: 0, contents: vec![OLD], written: Vec::new() }
+            Self { fail: [fail, 0], step: 0, contents: vec![OLD], written: Vec::new() }
         }
 
         fn advance(&mut self) -> io::Result<()> {
             self.step += 1;
-            if self.step == self.fail {
+            if self.fail.contains(&self.step) {
                 return Err(io::Error::from_raw_os_error(self.step as i32));
             }
             Ok(())
@@ -526,6 +527,29 @@ mod tests {
             self.contents.push(part);
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_failed_cleanup_preserves_the_first_error_and_leaves_only_markers() {
+        let text = Content::Text("test".to_owned().into());
+        let marks = [OWN, EXCLUDE, HISTORY, CLOUD].map(Format::Mark);
+        // Five preparations and a clear, then four markers and the data. Fail each write and its cleanup.
+        for step in 7..=11 {
+            let mut target = TestClipboard::new(step);
+            target.fail[1] = step + 1;
+            let result = replace(&mut target, &text, true, |_| true);
+            assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(Some(step as i32)));
+            assert_eq!(target.step, step + 1);
+            assert_eq!(target.contents, marks[..step - 7]);
+            assert!(!target.written.contains(&TEXT));
+        }
+        // Cancellation before the data write makes step 11 the attempted cleanup.
+        let mut target = TestClipboard::new(11);
+        let result = replace(&mut target, &text, true, |stage| stage == Stage::BeforeClear);
+        assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
+        assert_eq!(target.step, 11);
+        assert_eq!(target.contents, marks);
+        assert!(!target.written.contains(&TEXT));
     }
 
     #[test]
