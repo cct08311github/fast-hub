@@ -369,7 +369,8 @@ impl Picker {
             let width = button.width(ruler);
             if x > pad && x + width + pad > screen.w {
                 x = pad;
-                y += CONTROL + GAP;
+                // Leave room for the mark below the selected tool.
+                y += CONTROL + pad;
             }
             button.rect = Dips::new(x, y, width, CONTROL);
             whole = whole.max(x + width + pad);

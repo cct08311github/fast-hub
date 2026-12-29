@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fasthub_core::image::Image;
+use fasthub_core::{clipboard::Content, image::Image};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -205,22 +205,24 @@ impl Drop for Cleared {
     }
 }
 
-/// The picture on the clipboard, as another program gets it.
-fn copied_picture() -> Option<Image> {
+/// The clipboard as another program gets it.
+fn copied_as<T>(format: u32, read: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
     // SAFETY: the clipboard is closed again, and the memory is locked while it is read and as long as is said.
     unsafe {
         OpenClipboard(None).ok()?;
-        let memory = GetClipboardData(8).ok().map(|handle| HGLOBAL(handle.0));
-        let image = memory.and_then(|memory| {
+        let memory = GetClipboardData(format).ok().map(|handle| HGLOBAL(handle.0));
+        let result = memory.and_then(|memory| {
             let bytes = GlobalLock(memory);
-            let image = (!bytes.is_null())
-                .then(|| Image::from_dib(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory))))
-                .flatten();
+            let content = if bytes.is_null() {
+                None
+            } else {
+                read(std::slice::from_raw_parts(bytes.cast(), GlobalSize(memory)))
+            };
             _ = GlobalUnlock(memory);
-            image
+            content
         });
         _ = CloseClipboard();
-        image
+        result
     }
 }
 
@@ -231,6 +233,12 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[test]
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
+    portable();
+    // Only this test process gets a simulated reader, after the distributed program has exited.
+    synthetic_text();
+}
+
+fn portable() {
     let link = entry_in_start_menu();
     assert!(!link.exists(), "{} is there already", link.display());
     // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
@@ -334,7 +342,7 @@ fn like_a_user() {
     soon("it is gone", || is_gone(CAPTURE));
     let mut copied = None;
     soon("the picture is on the clipboard", || {
-        copied = copied_picture();
+        copied = copied_as(8, Image::from_dib);
         copied.is_some()
     });
     let copied = copied.unwrap();
@@ -430,4 +438,105 @@ fn like_a_user() {
     assert!(second.ended("the second one ends").success());
     assert!(hub.0.try_wait().unwrap().is_none(), "the first one still runs");
     assert!(notepad.0.try_wait().unwrap().is_none());
+}
+
+#[path = "support/ocr.rs"]
+mod wire;
+
+/// Set Ctrl on this thread only, for the duration of the key message.
+fn text_key(window: HWND, repeated: bool) {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState},
+        WindowsAndMessaging::WM_KEYDOWN,
+    };
+    let mut saved = [0; 256];
+    // SAFETY: these are full keyboard states and a window on this thread. No pointers in the message.
+    unsafe {
+        GetKeyboardState(&mut saved).unwrap();
+        let mut held = saved;
+        held[VK_CONTROL.0 as usize] = 0x80;
+        SetKeyboardState(&held).unwrap();
+        let flags = if repeated { 1 << 30 } else { 0 };
+        SendMessageW(window, WM_KEYDOWN, Some(WPARAM(0x54)), Some(LPARAM(flags)));
+        SetKeyboardState(&saved).unwrap();
+    }
+}
+
+/// Real window, timer and clipboard. Only the pixels and the pipe reply are made up.
+fn synthetic_text() {
+    use fasthub::{shot::Picker, win::open_capture};
+    use fasthub_core::capture::{Point, Rect, Screen};
+    use fasthub_win::{clipboard, Window};
+    use windows::Win32::{
+        Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, GetWindowThreadProcessId, PeekMessageW, MSG, PM_REMOVE, WM_ACTIVATE, WM_KEYDOWN, WM_TIMER,
+        },
+    };
+
+    // SAFETY: all the windows and graphics objects are gone before CoUninitialize.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
+    let start = || {
+        let screen = Screen { area: Rect::new(0, 0, 600, 360).unwrap(), image: Image::black(600, 360).unwrap() };
+        let (send, jobs) = std::sync::mpsc::sync_channel(1);
+        let picker = Picker::new(vec![screen], vec![], Point { x: 2, y: 2 }).unwrap().with_ocr(send);
+        // SAFETY: no pointers. Everything is on this thread.
+        let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
+        open_capture(picker, fast_ui::theme::DARK, d2d, |_| {}).unwrap();
+        let window = window(CAPTURE).unwrap();
+        let mut pid = 0;
+        // SAFETY: pid is writable. Only send keys to the window made here.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        assert_eq!(pid, std::process::id());
+        assert!(is_in_front(CAPTURE));
+        // SAFETY: no pointers in the message.
+        unsafe { SendMessageW(window, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0.into())), None) };
+        (window, jobs)
+    };
+
+    let (window, jobs) = start();
+    let before = clipboard::sequence();
+    text_key(window, false);
+    let cancelled = jobs.try_recv().unwrap();
+    // SAFETY: simulated deactivation of our window.
+    unsafe { SendMessageW(window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+    assert!(is_gone(CAPTURE));
+    cancelled.run(|_, _| panic!("lost focus"));
+    assert_eq!(clipboard::sequence(), before);
+
+    let (window, jobs) = start();
+    let answer = || {
+        jobs.try_recv().unwrap().run(|request, _| {
+            let reply = wire::reply(&[vec!["甲"], vec!["乙"]]);
+            request.exchange(std::io::sink(), wire::READY.chain(reply.as_slice()))
+        });
+        soon("the text timer", || {
+            let mut msg = MSG::default();
+            // SAFETY: dispatch only the timer message retrieved for this window.
+            unsafe {
+                if !PeekMessageW(&mut msg, Some(window), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                    return false;
+                }
+                DispatchMessageW(&msg);
+            }
+            true
+        });
+    };
+    text_key(window, false);
+    let newer = Content::Text("newer".to_owned().into());
+    let state = clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
+    answer();
+    assert_eq!(clipboard::sequence(), state);
+    assert!(is_in_front(CAPTURE));
+    text_key(window, true);
+    assert!(jobs.try_recv().is_err(), "a held key must not start another job");
+    text_key(window, false);
+    answer();
+    assert!(is_gone(CAPTURE));
+    let expected = Content::Text("甲\r\n乙".to_owned().into());
+    let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
+    soon("the recognized text", || copied_text().as_ref() == Some(&expected));
+    // SAFETY: matches the initialization above.
+    unsafe { CoUninitialize() };
 }

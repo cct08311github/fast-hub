@@ -220,6 +220,33 @@ fn the_text_button_can_be_reached_on_a_narrow_screen() {
 }
 
 #[test]
+fn the_selected_tool_mark_fits_between_rows() {
+    use fast_ui::paint::Shape;
+    let (send, _jobs) = std::sync::mpsc::sync_channel(1);
+    // Two buttons per row at 150%, with 復原 directly under 遮蓋.
+    let screen = Screen { area: Rect::new(0, 0, 288, 480).unwrap(), image: Image::black(288, 480).unwrap() };
+    let mut picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap().with_ocr(send);
+    picker.act(Do::Enter);
+    let mut painter = Painter::new(DARK, 1.5, &Plain);
+    picker.paint(&mut painter, &Plain, 1.5);
+    let shapes = painter.finish();
+    let mark = shapes.iter().find_map(|s| match s {
+        Shape::Fill { rect, color, .. } if *color == DARK.accent && rect.h <= 4.0 => Some(rect),
+        _ => None,
+    });
+    let row = |label: &str| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Text(t) if t.text() == label => Some(t.rect()),
+            _ => None,
+        })
+    };
+    let (mark, tool, below) = (mark.unwrap(), row("遮蓋").unwrap(), row("復原").unwrap());
+    assert!(mark.x >= below.x && mark.right() <= below.right());
+    assert!(mark.y >= tool.bottom());
+    assert!(mark.bottom() <= below.y, "{mark:?} touches the next row {below:?}");
+}
+
+#[test]
 fn no_reader_leaves_the_selection_alone() {
     let mut picker = picker();
     drag(&mut picker, (20, 20), (90, 90));
@@ -253,6 +280,48 @@ fn a_failed_precondition_leaves_no_job() {
     picker.stop_reading("逾時");
     jobs.try_recv().unwrap().run(|_, _| panic!("an expired job must not start"));
     assert_eq!(picker.poll_text(), None);
+}
+
+#[test]
+fn a_busy_or_closed_reader_keeps_the_selection() {
+    use fast_ui::paint::Shape;
+    use fasthub::ocr::Error;
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (10, 10), (70, 40));
+    let area = picker.area();
+    picker.act(Do::CopyText);
+    picker.act(Do::Back); // The cancelled request still fills the queue.
+    let mut check = |error: Error| {
+        picker.act(Do::CopyText);
+        assert!(!picker.is_reading() && picker.is_editing());
+        assert_eq!(picker.area(), area);
+        let mut painter = Painter::new(DARK, 1.0, &Plain);
+        picker.paint(&mut painter, &Plain, 1.0);
+        assert!(painter.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.text() == error.message())));
+    };
+    check(Error::Busy);
+    drop(jobs);
+    check(Error::Unavailable);
+}
+
+#[test]
+fn even_an_unmarked_selection_cannot_move_or_stretch_while_reading() {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (20, 20), (90, 90));
+    let area = picker.area();
+    picker.act(Do::CopyText);
+    let job = jobs.try_recv().unwrap();
+    for is_stretching in [false, true] {
+        picker.act(Do::Nudge { x: 10, y: 0, is_stretching });
+        assert!(picker.is_reading());
+        assert_eq!(picker.area(), area);
+    }
+    picker.act(Do::Back);
+    job.run(|_, _| panic!("the request was cancelled"));
+    picker.act(Do::Nudge { x: 10, y: 0, is_stretching: false });
+    assert_ne!(picker.area(), area);
 }
 
 #[test]

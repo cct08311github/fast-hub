@@ -59,6 +59,10 @@ const DIM: f32 = 0.45;
 const TEXT_TIMER: usize = 1;
 const TEXT_LIMIT_MS: u64 = 60_000;
 
+fn in_time(start: u64, tick: u64) -> bool {
+    tick.saturating_sub(start) < TEXT_LIMIT_MS
+}
+
 struct Overlay {
     window: HWND,
     picker: Picker,
@@ -87,6 +91,9 @@ pub fn is_open() -> bool {
 
 /// Shows it. `tell` is called when the user is done, after the window is gone.
 pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<()> {
+    if is_open() {
+        return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+    }
     let desktop = picker.desktop();
     let renderer = Renderer::new()?;
     // SAFETY: plain window setup; every string is static.
@@ -224,13 +231,13 @@ impl Overlay {
         // SAFETY: no pointers.
         if unsafe { GetForegroundWindow() } != self.window {
             self.picker.stop_reading("已取消文字辨識");
-        } else if now().saturating_sub(start) >= TEXT_LIMIT_MS {
+        } else if !in_time(start, now()) {
             self.picker.stop_reading(Error::TimedOut.message());
         } else if let Some(text) = self.picker.poll_text() {
             let owner = Window(self.window.0 as isize);
             let wanted = || {
                 // SAFETY: no pointers. Check once more under the clipboard lock.
-                (unsafe { GetForegroundWindow() } == self.window) && now().saturating_sub(start) < TEXT_LIMIT_MS
+                (unsafe { GetForegroundWindow() } == self.window) && in_time(start, now())
             };
             match clipboard::put_recognized(owner, &text, state, wanted) {
                 Ok(true) => return true,
@@ -433,4 +440,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
     }
     // SAFETY: the arguments are the ones received.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+#[test]
+fn the_text_deadline_applies_from_the_first_tick_at_sixty_seconds() {
+    let start = 123_456;
+    assert!(in_time(start, start + 59_999));
+    assert!(!in_time(start, start + 60_000));
+    assert!(!in_time(start, start + 60_001));
 }

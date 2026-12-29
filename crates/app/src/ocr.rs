@@ -132,8 +132,14 @@ impl Request {
         }
         let mut bytes = Zeroizing::new(vec![0; size]);
         output.read_exact(&mut bytes).map_err(|_| Error::Io)?;
-        if output.read(&mut [0]).map_err(|_| Error::Io)? != 0 {
-            return Err(Error::Invalid);
+        // The one-picture reader must close its output. As with read_exact, retry an interrupted read.
+        loop {
+            match output.read(&mut [0]) {
+                Ok(0) => break,
+                Ok(_) => return Err(Error::Invalid),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Error::Io),
+            }
         }
         let mut lines = fast_ocr::lines(&bytes, width, height).map_err(|_| Error::Invalid)?;
         for line in &lines {

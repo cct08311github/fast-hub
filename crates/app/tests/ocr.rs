@@ -12,31 +12,12 @@ use fasthub_core::{
 };
 use serde_json::Value;
 
-const READY: &[u8] = &[5, 0, 0, 0, 1, 0, 0, 0, 0];
+#[path = "support/ocr.rs"]
+mod wire;
+use wire::{reply, READY};
 
 fn request() -> Request {
     Request::new(&Shot::new(Image::black(3, 2).unwrap())).unwrap()
-}
-
-/// Make a v1 answer including its length. One character may have several code points.
-fn reply(lines: &[Vec<&str>]) -> Vec<u8> {
-    let mut bytes = vec![0, 0, 0, 0, 1];
-    bytes.extend((lines.len() as u32).to_le_bytes());
-    for line in lines {
-        for number in [0.0f64, 0.0, 3.0, 1.0, 0.0, 0.92] {
-            bytes.extend(number.to_le_bytes());
-        }
-        bytes.extend((line.len() as u32).to_le_bytes());
-        for part in line {
-            bytes.push(u8::try_from(part.len()).unwrap());
-            bytes.extend(part.as_bytes());
-            bytes.extend(0f64.to_le_bytes());
-            bytes.extend(1f64.to_le_bytes());
-        }
-    }
-    let size = (bytes.len() - 4) as u32;
-    bytes[..4].copy_from_slice(&size.to_le_bytes());
-    bytes
 }
 
 fn read(bytes: &[u8]) -> Result<Content, Error> {
@@ -124,6 +105,28 @@ fn no_partial_or_trailing_answer() {
     let mut wrong = good;
     wrong[9..17].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(read(&wrong), Err(Error::Invalid));
+}
+
+#[test]
+fn interrupted_end_of_stream_is_not_a_failure_or_an_end_marker() {
+    struct InterruptOnce(bool);
+    impl Read for InterruptOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(0)
+            }
+        }
+    }
+
+    let good = reply(&[vec!["好"]]);
+    let check = |tail: &[u8]| {
+        let pipe = READY.chain(good.as_slice()).chain(InterruptOnce(true)).chain(tail);
+        request().exchange(io::sink(), pipe).map(Answer::into_content)
+    };
+    assert_eq!(check(&[]), Ok(Content::Text("好".to_owned().into())));
+    assert_eq!(check(&[1]), Err(Error::Invalid));
 }
 
 #[test]

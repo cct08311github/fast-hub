@@ -6,6 +6,8 @@ mod shortcut;
 mod tools;
 mod tray;
 
+pub use overlay::open as open_capture;
+
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -327,7 +329,7 @@ fn capture() {
     let pointer = fasthub_core::capture::Point { x: at.x, y: at.y };
     let opened = match screen::screens() {
         Ok(screens) => Picker::new(screens, windows, pointer)
-            .and_then(|picker| with(|app| overlay::open(picker, app.theme, app.d2d.clone(), captured).is_ok())),
+            .and_then(|picker| with(|app| open_capture(picker, app.theme, app.d2d.clone(), captured).is_ok())),
         Err(error) => {
             fast_log::error("Capture", &error);
             None
