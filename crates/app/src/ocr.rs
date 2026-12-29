@@ -124,14 +124,17 @@ impl Answer {
 #[derive(Debug, PartialEq)]
 pub struct Request {
     head: [u8; 8],
+    size: (u32, u32),
     image: Image,
 }
 
 impl Request {
     pub fn new(shot: &Shot) -> Result<Self, Error> {
         let (width, height) = shot.size();
-        let head = fast_ocr::head(width as u32, height as u32).ok_or(Error::TooLarge)?;
-        Ok(Self { head, image: shot.result() })
+        let width = u32::try_from(width).map_err(|_| Error::TooLarge)?;
+        let height = u32::try_from(height).map_err(|_| Error::TooLarge)?;
+        let head = fast_ocr::head(width, height).ok_or(Error::TooLarge)?;
+        Ok(Self { head, size: (width, height), image: shot.result() })
     }
 
     /// For one isolated reader only. Its owner must enforce a deadline and end the reader on cancellation.
@@ -142,7 +145,7 @@ impl Request {
         if ready != [5, 0, 0, 0, 1, 0, 0, 0, 0] {
             return Err(Error::Invalid);
         }
-        let (width, height) = (self.image.width() as u32, self.image.height() as u32);
+        let (width, height) = self.size;
         self.write_picture(&mut input).map_err(|_| Error::Io)?;
         drop(input);
 

@@ -17,7 +17,7 @@ use fasthub_win::{
     Window,
 };
 use windows::{
-    core::{w, Result},
+    core::{w, Result, HSTRING},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::{
@@ -38,10 +38,11 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, KillTimer,
-                LoadCursorW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetTimer, ShowWindow,
-                CS_DBLCLKS, IDC_ARROW, IDC_CROSS, SW_SHOW, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-                WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                LoadCursorW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetTimer, SetWindowTextW,
+                ShowWindow, CS_DBLCLKS, IDC_ARROW, IDC_CROSS, SW_SHOW, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -77,6 +78,7 @@ struct Overlay {
     is_asking: bool,
     /// Start time and clipboard sequence before the request. No text is posted in window messages.
     reading: Option<(u64, u32)>,
+    status: Option<&'static str>,
     /// Told once, when the user is done.
     tell: fn(End),
 }
@@ -89,8 +91,7 @@ pub fn is_open() -> bool {
     OVERLAY.with(|overlay| overlay.try_borrow().map_or(true, |overlay| overlay.is_some()))
 }
 
-/// Shows it. `tell` is called when the user is done, after the window is gone.
-pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<()> {
+fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<Overlay> {
     if is_open() {
         return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
     }
@@ -123,7 +124,7 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
             None,
         )?
     };
-    let mut overlay = Overlay {
+    Ok(Overlay {
         window,
         picker,
         renderer,
@@ -134,8 +135,15 @@ pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> R
         pictures: Vec::new(),
         is_asking: false,
         reading: None,
+        status: None,
         tell,
-    };
+    })
+}
+
+/// Shows it. `tell` is called when the user is done, after the window is gone.
+pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<()> {
+    let mut overlay = hidden(picker, theme, d2d, tell)?;
+    let window = overlay.window;
     // Before it is shown, so that the screen does not turn black meanwhile.
     if let Err(error) = overlay.prepare() {
         // SAFETY: a window of this thread.
@@ -227,11 +235,15 @@ impl Overlay {
 
     /// True only when the current request has actually put its text on the clipboard.
     fn check_text(&mut self) -> bool {
-        let Some((start, state)) = self.reading else { return false };
         // SAFETY: no pointers.
-        if unsafe { GetForegroundWindow() } != self.window {
+        self.check_text_at(unsafe { GetForegroundWindow() } == self.window, now())
+    }
+
+    fn check_text_at(&mut self, foreground: bool, tick: u64) -> bool {
+        let Some((start, state)) = self.reading else { return false };
+        if !foreground {
             self.picker.stop_reading("已取消文字辨識");
-        } else if !in_time(start, now()) {
+        } else if !in_time(start, tick) {
             self.picker.stop_reading(Error::TimedOut.message());
         } else {
             let owner = Window(self.window.0 as isize);
@@ -255,7 +267,18 @@ impl Overlay {
         (unsafe { GetDpiForWindow(self.window) }.max(96) as f32) / 96.0
     }
 
-    fn redraw(&self) {
+    fn redraw(&mut self) {
+        let status = self.picker.text_status();
+        if self.status != status {
+            let title = match status {
+                Some(words) => HSTRING::from(format!("FastHub 截圖　{words}")),
+                None => HSTRING::from("FastHub 截圖"),
+            };
+            // SAFETY: this thread owns the window. The caption lives through the call.
+            if unsafe { SetWindowTextW(self.window, &title) }.is_ok() {
+                self.status = status;
+            }
+        }
         // SAFETY: a window of this thread.
         _ = unsafe { InvalidateRect(Some(self.window), None, false) };
     }
@@ -446,4 +469,43 @@ fn the_text_deadline_applies_from_the_first_tick_at_sixty_seconds() {
     assert!(in_time(start, start + 59_999));
     assert!(!in_time(start, start + 60_000));
     assert!(!in_time(start, start + 60_001));
+}
+
+#[test]
+fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
+    use fasthub_core::capture::Screen;
+    use windows::Win32::{
+        Graphics::Direct2D::{D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED},
+        UI::WindowsAndMessaging::GetWindowTextW,
+    };
+
+    // The overlay is never shown. No real screen or clipboard content is read or written.
+    let screen = Screen { area: Rect::new(0, 0, 30, 20).unwrap(), image: Image::black(30, 20).unwrap() };
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap().with_ocr(send);
+    // SAFETY: no pointers. All use is on this thread.
+    let factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
+    let mut overlay = hidden(picker, fast_ui::theme::DARK, factory, |_| {}).unwrap();
+    let window = overlay.window;
+    overlay.picker.act(Do::Enter);
+    let area = overlay.picker.area();
+    for (focus, age, notice) in [(false, 1, "已取消文字辨識"), (true, 60_000, Error::TimedOut.message())] {
+        overlay.picker.act(Do::CopyText);
+        let job = jobs.try_recv().unwrap();
+        // SAFETY: a live window of this thread, no callback.
+        assert_ne!(unsafe { SetTimer(Some(window), TEXT_TIMER, 50, None) }, 0);
+        overlay.reading = Some((100, 1));
+        assert!(!overlay.check_text_at(focus, 100 + age));
+        assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
+        assert!(overlay.picker.is_editing());
+        assert_eq!(overlay.picker.area(), area);
+        job.run(|_, _| panic!("cancelled request"));
+        // SAFETY: the same window and timer. The buffer lives until the call returns.
+        assert!(unsafe { KillTimer(Some(window), TEXT_TIMER) }.is_err());
+        let mut caption = [0u16; 128];
+        let length = unsafe { GetWindowTextW(window, &mut caption) };
+        assert!(String::from_utf16(&caption[..length as usize]).unwrap().contains(notice));
+    }
+    // SAFETY: this thread created the window.
+    unsafe { DestroyWindow(window) }.unwrap();
 }

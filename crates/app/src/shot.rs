@@ -112,6 +112,18 @@ impl Picker {
         self.edit.as_ref().is_some_and(|edit| edit.reading.is_some())
     }
 
+    /// The same static status for the visible label and the window caption. Never the recognized text.
+    pub(crate) fn text_status(&self) -> Option<&'static str> {
+        let edit = self.edit.as_ref()?;
+        if edit.reading.is_some() {
+            Some("正在辨識文字，按 Esc 取消")
+        } else if self.from.is_none() {
+            edit.notice
+        } else {
+            None
+        }
+    }
+
     pub fn stop_reading(&mut self, notice: &'static str) {
         if let Some(edit) = self.edit.as_mut() {
             edit.reading = None;
@@ -336,12 +348,11 @@ impl Picker {
         let screen = self.screens.iter().map(|screen| screen.area).find(|screen| screen.contains(self.pointer));
         let screen = dips(&screen.unwrap_or(desktop));
         let size = format!("{} × {}", area.width(), area.height());
-        let words = match (&self.edit, self.from) {
-            (Some(edit), _) if edit.reading.is_some() => "正在辨識文字，按 Esc 取消".to_owned(),
-            (Some(Edit { notice: Some(words), .. }), None) => (*words).to_owned(),
-            (Some(_), _) => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
-            (None, Some(_)) => size,
-            (None, None) => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
+        let words = match self.text_status() {
+            Some(words) => words.to_owned(),
+            None if self.is_editing() => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
+            None if self.from.is_some() => size,
+            None => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
         };
         let width = p.measure(&words, Font::Small, None).0.ceil() + 4.0 * GAP;
         let label = beside(&at, width.min(screen.w), Font::Small.line() + 2.0 * GAP, &screen, true);

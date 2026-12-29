@@ -334,6 +334,10 @@ fn portable() {
     // SAFETY: no conditions.
     let before = unsafe { GetClipboardSequenceNumber() };
     press(&[VK_CONTROL, letter(b't')]);
+    // Wait for the other process to handle Ctrl+T, not just for the key events to enter its queue.
+    soon("the unavailable notice", || {
+        window(CAPTURE).is_some_and(|window| text_of(window).contains("文字辨識尚未啟用"))
+    });
     assert!(is_in_front(CAPTURE));
     // SAFETY: no conditions.
     assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
