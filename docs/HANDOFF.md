@@ -9,7 +9,7 @@
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。Codex 主責七個工具，Claude 只負責 fast-common。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 92 筆案例。模擬高縮放、單行選區、失焦、逾時、取消、異常退出與剪貼簿保護。尚未實測讀字。
-- [`b55be4a` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52494399947)。Rust 測試 Linux 151 項、Windows 164 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52494399945)通過。依 [AGENTS.md](../AGENTS.md) 只測 FastHub 三套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
+- [`09ddf2a` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52497167716)。Rust 測試 Linux 151 項、Windows 166 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52497167717)通過。依 [AGENTS.md](../AGENTS.md) 只測 FastHub 三套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
