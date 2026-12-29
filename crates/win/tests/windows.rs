@@ -24,7 +24,8 @@ use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetOpenClipboardWindow, IsClipboardFormatAvailable,
+            OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
@@ -147,16 +148,44 @@ fn clipboard() {
     assert_eq!(put_recognized(owner, &text, 0, || true), CopyResult::Changed);
     assert_eq!(put_recognized(owner, &text, old, || true), CopyResult::Changed);
     assert_eq!(put_recognized(owner, &image, sequence(), || true), CopyResult::Failed(None));
-    // A focus change or timeout seen after taking the clipboard must also leave the newer text alone.
-    assert_eq!(put_recognized(owner, &text, sequence(), || false), CopyResult::Changed);
+    // Cancellation before clearing must run under the lock and leave the later copy untouched.
+    let state = sequence();
+    let mut checked = false;
+    let result = put_recognized(owner, &text, state, || {
+        assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
+        checked = true;
+        false
+    });
+    assert!(checked);
+    assert_eq!(result, CopyResult::Changed);
+    assert_eq!(sequence(), state);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    // Cancel after the clear, just before writing the data. Even the privacy markers must be gone.
+    let mut checks = 0;
+    let result = put_recognized(owner, &text, sequence(), || {
+        assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
+        checks += 1;
+        assert_eq!(unsafe { IsClipboardFormatAvailable(13) } != 0, checks == 1);
+        checks == 1
+    });
+    assert_eq!(checks, 2);
+    assert_eq!(result, CopyResult::Cleared(None));
+    nothing();
+    assert!(read(window, 13).is_none());
+    assert_eq!(marks(), [None, None, None]);
     assert_eq!(put_recognized(owner, &text, sequence(), || true), CopyResult::Copied);
-    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     // The real Watcher must not add even a recognized copy with normal-looking text to FastHub's list.
     nothing();
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
+    // Start the independent password test with different, unmarked data.
+    put(owner, &newer, false).unwrap();
+    nothing();
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
     put(owner, &text, true).unwrap();
     nothing();
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     // Some systems hand out more memory than was asked for.
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
     copy(window, &[(13, &text.to_memory())]);

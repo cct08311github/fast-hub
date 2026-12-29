@@ -192,16 +192,18 @@ enum TextOutcome {
 }
 
 fn text_tick(check: impl FnOnce(&mut Overlay) -> TextOutcome) -> Option<&'static str> {
-    // A nested close discards the action, but must not discard a warning about lost clipboard data.
+    // A nested close can discard a pending action, but cannot undo an actual clipboard change.
     let mut outcome = TextOutcome::NoCopy;
     let active = with(|overlay| outcome = check(overlay)).is_some();
     match outcome {
         TextOutcome::Cleared => Some(Error::ClipboardCleared.message()),
-        TextOutcome::Copied if active => {
-            close(End::Nothing);
+        TextOutcome::Copied => {
+            if active {
+                close(End::Nothing);
+            }
             Some("已複製辨識文字，貼上後請核對內容")
         }
-        _ => None,
+        TextOutcome::NoCopy => None,
     }
 }
 
@@ -553,12 +555,15 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     };
 
     // The overlay is never shown. No real screen or clipboard content is read or written.
-    let screen = Screen { area: Rect::new(0, 0, 30, 20).unwrap(), image: Image::black(30, 20).unwrap() };
+    let picker = || {
+        let screen = Screen { area: Rect::new(0, 0, 30, 20).unwrap(), image: Image::black(30, 20).unwrap() };
+        Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap()
+    };
     let (send, jobs) = std::sync::mpsc::sync_channel(1);
-    let picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap().with_ocr(send);
     // SAFETY: no pointers. All use is on this thread.
-    let factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
-    let mut overlay = hidden(picker, fast_ui::theme::DARK, factory, |_| {}).unwrap();
+    let factory: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
+    let make = |picker| hidden(picker, fast_ui::theme::DARK, factory.clone(), |_| {}).unwrap();
+    let mut overlay = make(picker().with_ocr(send));
     let window = overlay.window;
     overlay.picker.act(Do::Enter);
     let area = overlay.picker.area();
@@ -597,17 +602,22 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     jobs.try_recv().unwrap().run(|_, _| panic!("cancelled request"));
     drop(jobs);
     rejected(Error::Stopped);
-    // Exercise a nested WM_ACTIVATE like the one that can arrive during EmptyClipboard. Only the outermost
-    // borrow may destroy the window, and no pending action may run after that.
-    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
-    let notice = text_tick(|active| {
-        // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
-        unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
-        assert!(CLOSE_PENDING.get());
-        assert!(with(|_| ()).is_none());
-        assert!(CLOSE_PENDING.get());
-        TextOutcome::Cleared
-    });
-    assert_eq!(notice, Some(Error::ClipboardCleared.message()));
-    assert!(!is_open() && !CLOSE_PENDING.get());
+    // A nested WM_ACTIVATE must defer destruction and still report the actual clipboard change.
+    let deactivate = |overlay, outcome| {
+        OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+        let notice = text_tick(|active| {
+            // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
+            unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+            assert!(CLOSE_PENDING.get());
+            assert!(with(|_| ()).is_none());
+            assert!(CLOSE_PENDING.get());
+            outcome
+        });
+        assert!(!is_open() && !CLOSE_PENDING.get());
+        notice
+    };
+    assert_eq!(deactivate(overlay, TextOutcome::Cleared), Some(Error::ClipboardCleared.message()));
+    let copied = deactivate(make(picker()), TextOutcome::Copied);
+    assert_eq!(copied, Some("已複製辨識文字，貼上後請核對內容"));
+    assert_eq!(deactivate(make(picker()), TextOutcome::NoCopy), None);
 }
