@@ -1,12 +1,12 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 08:01 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) 沿用 `codex/13-fasthub-portable`。起點 `main` 的 `f01fb38` 已含 PR 9、10、11。
+**接力棒：** 進行中：Codex（2026-12-29 18:21 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable` 換用 fast-common 候選版。基底 `f01fb38` 含 PR 9、10、11。
 
 **不可發佈。** 主線與分支均未通過全版審查。首版只出[免安裝版](design.md#5b-免安裝版)，發佈須獲使用者同意。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
 ## 目前進度（2026-12-29）
 
-- [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。Codex 主責七個工具，Claude 只負責 fast-common。
+- [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。七個工具歸 Codex，fast-common 歸 Claude。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 92 筆案例。模擬高縮放、單行選區、失焦、逾時、取消、異常退出與剪貼簿保護。尚未實測讀字。
 - [`09ddf2a` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52497167716)。Rust 測試 Linux 151 項、Windows 166 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52497167717)通過。依 [AGENTS.md](../AGENTS.md) 只測 FastHub 三套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
