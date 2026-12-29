@@ -184,6 +184,27 @@ fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TextOutcome {
+    NoCopy,
+    Copied,
+    Cleared,
+}
+
+fn text_tick(check: impl FnOnce(&mut Overlay) -> TextOutcome) -> Option<&'static str> {
+    // A nested close discards the action, but must not discard a warning about lost clipboard data.
+    let mut outcome = TextOutcome::NoCopy;
+    let active = with(|overlay| outcome = check(overlay)).is_some();
+    match outcome {
+        TextOutcome::Cleared => Some(Error::ClipboardCleared.message()),
+        TextOutcome::Copied if active => {
+            close(End::Nothing);
+            Some("已複製辨識文字，貼上後請核對內容")
+        }
+        _ => None,
+    }
+}
+
 fn act(what: Do) {
     let end = with(|overlay| overlay.act(what, clipboard::sequence));
     match end.flatten() {
@@ -265,14 +286,14 @@ impl Overlay {
         }
     }
 
-    /// True only when the current request has actually put its text on the clipboard.
-    fn check_text(&mut self) -> bool {
+    fn check_text(&mut self) -> TextOutcome {
         // SAFETY: no pointers.
         self.check_text_at(unsafe { GetForegroundWindow() } == self.window, now())
     }
 
-    fn check_text_at(&mut self, foreground: bool, tick: u64) -> bool {
-        let Some((start, state)) = self.reading else { return false };
+    fn check_text_at(&mut self, foreground: bool, tick: u64) -> TextOutcome {
+        let Some((start, state)) = self.reading else { return TextOutcome::NoCopy };
+        let mut outcome = TextOutcome::NoCopy;
         let mut stopped = interruption(foreground, start, tick);
         if stopped.is_none() {
             let owner = Window(self.window.0 as isize);
@@ -286,6 +307,7 @@ impl Overlay {
                 // If the clear already happened, its warning takes priority over a late timeout.
                 if matches!(result, CopyResult::Cleared(_)) {
                     stopped = None;
+                    outcome = TextOutcome::Cleared;
                 }
                 // The clipboard is closed. Log only the stage and the system code, never the text.
                 match result {
@@ -297,7 +319,7 @@ impl Overlay {
                 }
                 result
             }) {
-                return true;
+                return TextOutcome::Copied;
             }
         }
         if let Some(error) = stopped {
@@ -307,7 +329,7 @@ impl Overlay {
             self.stop_timer();
             self.redraw();
         }
-        false
+        outcome
     }
 
     fn scale(&self) -> f32 {
@@ -469,9 +491,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == TEXT_TIMER => {
-            if with(Overlay::check_text) == Some(true) {
-                close(End::Nothing);
-                super::say("已複製辨識文字，貼上後請核對內容");
+            if let Some(words) = text_tick(Overlay::check_text) {
+                super::say(words);
             }
             return LRESULT(0);
         }
@@ -549,7 +570,7 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
         let job = jobs.try_recv().unwrap();
         let (start, sequence) = overlay.reading.unwrap();
         assert_eq!(sequence, 1);
-        assert!(!overlay.check_text_at(focus, start + age));
+        assert_eq!(overlay.check_text_at(focus, start + age), TextOutcome::NoCopy);
         assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
         assert!(overlay.picker.is_editing());
         assert_eq!(overlay.picker.area(), area);
@@ -579,14 +600,14 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     // Exercise a nested WM_ACTIVATE like the one that can arrive during EmptyClipboard. Only the outermost
     // borrow may destroy the window, and no pending action may run after that.
     OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
-    let action = with(|active| {
+    let notice = text_tick(|active| {
         // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
         unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
         assert!(CLOSE_PENDING.get());
         assert!(with(|_| ()).is_none());
         assert!(CLOSE_PENDING.get());
-        Do::CopyText
+        TextOutcome::Cleared
     });
-    assert_eq!(action, None);
+    assert_eq!(notice, Some(Error::ClipboardCleared.message()));
     assert!(!is_open() && !CLOSE_PENDING.get());
 }

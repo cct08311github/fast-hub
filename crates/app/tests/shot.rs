@@ -220,6 +220,32 @@ fn the_text_button_can_be_reached_on_a_narrow_screen() {
 }
 
 #[test]
+fn one_line_near_the_top_keeps_the_controls_nearby() {
+    use fast_ui::paint::Shape;
+    for enabled in [false, true] {
+        let (send, _jobs) = std::sync::mpsc::sync_channel(1);
+        let screen = Screen { area: Rect::new(0, 0, 1920, 1080).unwrap(), image: Image::black(1920, 1080).unwrap() };
+        let mut picker = Picker::new(vec![screen], vec![], Point { x: 100, y: 2 }).unwrap();
+        if enabled {
+            picker = picker.with_ocr(send);
+        }
+        drag(&mut picker, (100, 2), (380, 20));
+        let mut painter = Painter::new(DARK, 1.0, &Plain);
+        picker.paint(&mut painter, &Plain, 1.0);
+        let shapes = painter.finish();
+        let find = |words: &str| {
+            shapes.iter().find_map(|shape| match shape {
+                Shape::Text(t) if t.text().contains(words) => Some(t.rect()),
+                _ => None,
+            })
+        };
+        let label = find("拖曳可遮蓋").unwrap();
+        let button = find(if enabled { "複製文字" } else { "複製" }).unwrap();
+        assert!(label.bottom() <= button.y && button.bottom() < 120.0, "{label:?} {button:?}");
+    }
+}
+
+#[test]
 fn a_short_screen_at_triple_scale_keeps_the_notice_and_wrapped_actions_visible() {
     use fast_ui::paint::Shape;
     use fasthub::ocr::Error;

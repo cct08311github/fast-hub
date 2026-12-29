@@ -417,10 +417,10 @@ impl Picker {
             return;
         }
         let mut bar = beside(at, whole, pad + visible * step, screen, false);
-        // A wrapped bar may no longer fit on either side of a small selection. Share the whole screen.
-        if bar.y < label.bottom() + GAP {
-            bar.y = (screen.bottom() - bar.h).max(screen.y);
-            label.y = (bar.y - GAP - label.h).max(screen.y);
+        // Keep the controls near a short selection. Only move the hint up if the bar hits the bottom.
+        if label.h > 0.0 && bar.y < label.bottom() + GAP {
+            bar.y = (label.bottom() + GAP).min(screen.bottom() - bar.h).max(screen.y);
+            label.y = label.y.min(bar.y - GAP - label.h).max(screen.y);
         }
         edit.bar = bar;
         p.fill(bar, CORNER, t.surface);
