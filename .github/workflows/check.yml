@@ -36,9 +36,25 @@ jobs:
       - id: workspace_tests
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: cargo test --locked --workspace --release
-      - id: hub_tests
+      - name: Verify the workspace and test FastHub
+        id: hub_tests
         if: github.event_name == 'push' && github.ref == 'refs/heads/codex/13-fasthub-portable'
-        run: cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win
+        shell: python
+        run: |
+          import json
+          import subprocess
+
+          hub = ["fasthub", "fasthub-core", "fasthub-win"]
+          metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
+          members = sorted(p["name"] for p in json.loads(metadata)["packages"])
+          if members != sorted(hub + ["fastsetup", "fastsetup-core"]):
+              raise SystemExit("Workspace changed. Review the FastHub test list before running tests.")
+
+          command = ["cargo", "test", "--locked", "--release"]
+          for package in hub:
+              command.extend(["-p", package])
+          print(" ".join(command), flush=True)
+          subprocess.run(command, check=True)
       - name: Fail if neither Rust test suite ran
         if: steps.workspace_tests.outcome == 'skipped' && steps.hub_tests.outcome == 'skipped'
         run: exit 1
