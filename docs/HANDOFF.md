@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中（Claude，2026-12-30，送審凍結）。分支 `claude/project-thread-p5hhhl` 從 `codex/13-fasthub-portable`（`59788e6`）開出，只做 fast-common 換到定案版。併回 `codex/13-fasthub-portable` 後即為「可接手」，由 Codex 從該分支接。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13)。
+**接力棒：** 進行中：Codex，2026-12-30 01:42（UTC+8），[#13 登記 8194368032](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8194368032)。從 [PR #15](https://github.com/cct08311github/fast-hub/pull/15) 併回後的 `codex/13-fasthub-portable`（`214ba89`）接手首個免安裝正式版。合併主線及發佈前另行確認。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
