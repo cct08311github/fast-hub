@@ -1,15 +1,15 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 20:29 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
+**接力棒：** 可接手（Codex，2026-12-29 20:46 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
 
-**目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。已獲准繼續開發與合併，仍須等[定案](https://github.com/cct08311github/fast-common/pull/1)、全版審查及必要檢查通過。首版只出[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
+**目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。已獲准繼續開發與合併。**PR 與主線檢查會建鑰，調整前禁止開 PR（含草稿）或合併。** 仍須等[定案](https://github.com/cct08311github/fast-common/pull/1)、全版審查及必要檢查通過。首版只出[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
 ## 目前進度（2026-12-29）
 
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留選區與剪貼簿，Enter 或 Ctrl+C 複製圖片。見 `tools/使用說明.txt`。
-- `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、失焦、逾時、取消與異常退出。空白回覆也須核對程序退出狀態。未實測讀字。
-- [`b9c6fca` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52517488512)。FastHub 三套件 Rust 測試 Linux 152 項、Windows 170 項，Python 各 20 項。含免安裝版、剪貼簿保護、`--request` 逾時、拒絕、啟動與轉送。再次啟動只在找不到管道時重試。供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52517488813)通過，未上傳成品。
+- `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、跨螢幕、取消、逾時、異常退出與清空剪貼簿時失焦。空白回覆須核對退出狀態。未實測讀字。
+- [`1ab2566` 通過](https://github.com/cct08311github/fast-hub/actions/runs/52522402644)。FastHub 三套件 Rust 測試 Linux 154 項、Windows 172 項，Python 各 20 項。含免安裝版、剪貼簿保護、`--request` 啟動、轉送、逾時與拒絕。再次啟動只在找不到管道時重試。供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52522402745)通過，未上傳成品。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
@@ -20,7 +20,7 @@
 
 ## 未解決與待確認
 
-- PR（含草稿）與 `main` 檢查會建立測試金鑰，禁止觸發。先另獲授權調整流程，全程不得建鑰。同步主線、移除臨時分支設定，核對 `git diff origin/main -- .github/workflows/check.yml` 並重驗。無差異不代表可開 PR。
+- 須另獲授權調整 PR 與 `main` 檢查，全程不得建鑰。合併前同步主線、移除臨時分支設定及 `AGENTS.md` 特例，核對 `.github/workflows/check.yml` 的觸發條件並重驗。
 - fast-common 需求只記於此，交 Claude。可評估共用授權工具。
 - 遠端桌面全螢幕實測 Ctrl+Alt+Break 再按 Ctrl+Alt+空白鍵開本機搜尋，含無 Break 鍵、視窗模式與按鍵轉送。說明不符須修正複驗，通過後移除待確認註記才可發佈。
 - Windows 待測截圖殘影、中文輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、長按 Enter、登入啟動與更新中斷。Wine 不能代替實機。
