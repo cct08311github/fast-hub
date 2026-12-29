@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 可接手（Codex，2026-12-29 20:46 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
+**接力棒：** 進行中：Codex（2026-12-29 20:57 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
 
 **目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。已獲准繼續開發與合併。**PR 與主線檢查會建鑰，調整前禁止開 PR（含草稿）或合併。** 仍須等[定案](https://github.com/cct08311github/fast-common/pull/1)、全版審查及必要檢查通過。首版只出[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
