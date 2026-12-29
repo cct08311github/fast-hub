@@ -8,8 +8,8 @@
 
 - Codex 主責七個工具，Claude 只負責 fast-common。見[分工](suite.md)與[接力規則](relay.md)。FastHub 已有共用搜尋、剪貼簿、截圖、設定與系統匣。
 - [截圖文字辨識](design.md#複製截圖文字)尚未啟用。免安裝版不含引擎與模型。框選後按 Ctrl+T 顯示提示，保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
-- `crates/app/src/ocr.rs` 只送出遮蓋後的選區。已加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 44 筆案例。Windows 模擬測試涵蓋失焦、逾時、長按 Esc、計時器回收、異常退出、剪貼簿占用與寫入失敗、保留新複製的內容及複製多行文字。尚未實測讀字。
-- [`0d904dc` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52469088842)。Rust 測試 Linux 146 項、Windows 156 項，Python 各 20 項。Windows 免安裝版解壓與操作、供應鏈、授權檔比對及[公開內容檢查](https://github.com/cct08311github/fast-hub/actions/runs/52469088837)通過。只測三個 FastHub 套件，跳過 FastSetup，未上傳成品。
+- `crates/app/src/ocr.rs` 只送出遮蓋後的選區。已加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 47 筆案例。模擬測試涵蓋高縮放、失焦、逾時、長按 Esc、異常退出與剪貼簿保護。尚未實測讀字。
+- [`4d70e12` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52472489732)。Rust 測試 Linux 150 項、Windows 160 項，Python 各 20 項。Windows 免安裝版解壓與操作、供應鏈、授權檔比對及[公開內容檢查](https://github.com/cct08311github/fast-hub/actions/runs/52472489716)通過。只測三個 FastHub 套件，跳過 FastSetup，未上傳成品。`tools/test_release.py` 使用固定測試資料，不產生金鑰。
 - 雙方尚未互看程式。全版審查須涵蓋 PR 9 後續修正、PR 10、11，以及前次漏審的 `crates/core/src/secret.rs`、`testcases/secret.json`、`docs/design.md` 密碼規則表。
 
 ## 下一步
