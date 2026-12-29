@@ -5,7 +5,7 @@
 fn main() {
     use std::{io::Write, sync::Arc};
 
-    use fast_protocol::{Action, Answer, Code, Program, Receiver, Server};
+    use fast_protocol::{Action, Answer, Code, Program, Receiver, Request, Server};
     use fasthub_core::settings::TOOLS;
     use serde_json::json;
 
@@ -16,7 +16,8 @@ fn main() {
             true
         }
 
-        fn take(&self, action: Action) -> Answer {
+        fn take(&self, request: Request, _caller: u32) -> Answer {
+            let action = request.action;
             let mut out = std::io::stdout();
             // Pictures are long.
             let words: String = format!("{action:?}").chars().take(300).collect();

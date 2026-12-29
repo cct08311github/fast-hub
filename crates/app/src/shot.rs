@@ -434,7 +434,7 @@ impl Picker {
             button.rect.x += bar.x;
             button.rect.y = bar.y + pad + button.rect.y * step;
             button.rect.h = step - pad;
-            button.disabled = *what == Do::Undo && edit.shot.marks().is_empty();
+            button.set_disabled(*what == Do::Undo && edit.shot.marks().is_empty());
             button.paint(p);
             if *what == Do::Use(edit.tool) {
                 let at = button.rect;

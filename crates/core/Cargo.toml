@@ -10,6 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fast-protocol = { git = "https://github.com/cct08311github/fast-common", rev = "3778f46905b18446cae5973dc80ca6ef36ff0280" }
+fast-protocol = { git = "https://github.com/cct08311github/fast-common", rev = "f4ea94599a9e471a42a49176963c5c0e99c1e6f5" }
 serde_json = "1"
 zeroize = "1.9"

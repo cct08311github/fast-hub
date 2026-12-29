@@ -4,7 +4,7 @@
 #![cfg(windows)]
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -232,17 +232,53 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[test]
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
-    portable();
+    let folder = lay_out();
+    portable(&folder);
+    requests(&folder);
     // Only this test process gets a simulated reader, after the distributed program has exited.
     synthetic_text();
 }
 
-fn portable() {
+fn requests(folder: &Folder) {
+    let ask = |id: &str, action: &str, code: u32| {
+        let mut command = Command::new(folder.file("FastHub"));
+        command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut hub = Running(command.spawn().unwrap());
+        let request = serde_json::json!({ "version": 1, "request_id": id, "action": action });
+        hub.0.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+
+        // Even when the window stays open, the whole answer must be available and the pipe closed.
+        let output = hub.0.stdout.take().unwrap();
+        let reading = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            output.take(4096).read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        soon("end of the answer", || reading.is_finished());
+        let bytes = reading.join().unwrap();
+        assert!(bytes.len() < 4096, "the answer did not end within the test limit");
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["version"], 1);
+        assert_eq!(answer["request_id"], id);
+        assert_eq!(answer["code"], code);
+        hub
+    };
+    assert!(ask("unsupported", "lock", 4).ended("an unsupported request").success());
+    assert!(is_gone(HUB));
+    let mut first = ask("start", "show", 0);
+    soon("show on startup", || is_in_front(HUB));
+    press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+    assert!(ask("again", "show", 0).ended("forwarding to the running program").success());
+    soon("the forwarded show", || is_in_front(HUB));
+    assert!(first.0.try_wait().unwrap().is_none());
+}
+
+fn portable(folder: &Folder) {
     let link = entry_in_start_menu();
     assert!(!link.exists(), "{} is there already", link.display());
     // None was there, so the one that is taken away is of this test. Dropped last, after FastHub has ended.
     let _cleared = Cleared(link.clone());
-    let folder = lay_out();
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
     assert!(asked.ended("the capabilities").success());

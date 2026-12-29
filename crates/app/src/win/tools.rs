@@ -303,6 +303,7 @@ fn run(errand: &Errand, file: &Path) -> Outcome {
 fn outcome(answer: Result<Answer, Failed>) -> Outcome {
     match answer {
         Ok(Answer { code: Code::TAKEN, .. }) => Outcome::Taken,
+        Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => Outcome::NoAnswer,
         Ok(answer) => Outcome::Refused(answer.message),
         Err(Failed::NotRunning) => Outcome::NotRunning,
         Err(Failed::Invalid(Code::TOO_LARGE)) => Outcome::TooLarge,
@@ -312,8 +313,14 @@ fn outcome(answer: Result<Answer, Failed>) -> Outcome {
             fast_log::error("Send", &error);
             Outcome::NoAnswer
         }
-        Err(Failed::NoAnswer) => Outcome::NoAnswer,
     }
+}
+
+#[test]
+fn a_forwarded_request_may_have_arrived() {
+    assert_eq!(outcome(Ok(Code::NO_ANSWER.into())), Outcome::NoAnswer);
+    assert_eq!(outcome(Err(Failed::NoAnswer)), Outcome::NoAnswer);
+    assert_eq!(outcome(Ok(Code::ACTION.into())), Outcome::Refused(String::new()));
 }
 
 /// Older versions would take `--request` for the name of a file, so the version is looked at first.
@@ -354,10 +361,16 @@ fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
                     width: at.width.max(1) as u64,
                     height: at.height.max(1) as u64,
                 };
-                let answer = tell(Action::ShowResults(results));
-                is_known = matches!(&answer, Ok(answer) if answer.code != Code::ACTION);
-                // Without an answer it may be there all the same.
-                is_shown |= matches!(&answer, Ok(Answer { code: Code::TAKEN, .. }) | Err(Failed::NoAnswer));
+                match tell(Action::ShowResults(results)) {
+                    Ok(Answer { code: Code::TAKEN, .. }) => is_shown = true,
+                    Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => {
+                        // It may be there. Hide it on close, but do not ask again in the meantime.
+                        is_shown = true;
+                        is_known = false;
+                    }
+                    Ok(answer) => is_known = answer.code != Code::ACTION,
+                    Err(_) => is_known = false,
+                }
             }
             Some(_) => {}
             None => {

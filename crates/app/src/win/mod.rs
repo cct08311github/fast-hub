@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use fast_protocol::{Action, Answer, Code, Program, Receiver as Listener, Server};
+use fast_protocol::{Action, Answer, Code, Program, Receiver as Listener, Request, Server};
 use fast_ui::{
     d2d::{system_theme, wheel_step, EditStyle, Renderer},
     input::{Event, Key},
@@ -150,8 +150,8 @@ impl Listener for Door {
         OFFERED.contains(&action)
     }
 
-    fn take(&self, action: Action) -> Answer {
-        match (action, self.0.lock()) {
+    fn take(&self, request: Request, _caller: u32) -> Answer {
+        match (request.action, self.0.lock()) {
             (Action::Show {}, Ok(mail)) => {
                 mail.tell(Letter::Show);
                 Code::TAKEN.into()
@@ -1115,7 +1115,7 @@ fn refuse(words: &str) {
 /// Asks the FastHub that runs already to show its window. That one may just be starting.
 fn show_the_other() {
     let Ok(file) = std::env::current_exe() else { return };
-    let request = fast_protocol::Request { id: "hub-start".into(), action: Action::Show {} };
+    let request = Request { id: "hub-start".into(), action: Action::Show {} };
     for _ in 0..20 {
         match fast_protocol::ask(Program::FastHub, &file, &request) {
             Err(fast_protocol::Failed::NotRunning) => std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -1129,20 +1129,21 @@ fn show_the_other() {
 pub fn main() -> i32 {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        // Take the standard handles before logging, starting the window or loading another C runtime.
+        Some("--request") => match fast_protocol::from_input(Program::FastHub, |action| OFFERED.contains(&action)) {
+            fast_protocol::Incoming::Done(code) => return code,
+            // With more rights than the caller, nothing is taken over: this run ends here.
+            fast_protocol::Incoming::Mine(_, reply) if are_we_elevated() => {
+                reply.send(&Code::BUSY.into());
+                return 0;
+            }
+            fast_protocol::Incoming::Mine(_, reply) => reply.send(&Code::TAKEN.into()),
+        },
         Some("--capabilities") => {
             use std::io::Write;
             let text = fast_protocol::capabilities(Program::FastHub, env!("CARGO_PKG_VERSION"), &OFFERED);
             return i32::from(std::io::stdout().write_all(text.as_bytes()).is_err());
         }
-        Some("--request") => match fast_protocol::from_input(Program::FastHub, |action| OFFERED.contains(&action)) {
-            fast_protocol::Incoming::Done(code) => return code,
-            // With more rights than the caller, nothing is taken over: this run ends here.
-            fast_protocol::Incoming::Mine(_, reply) if are_we_elevated() => {
-                reply.send(&Code::ACTION.into());
-                return 0;
-            }
-            fast_protocol::Incoming::Mine(_, reply) => reply.send(&Code::TAKEN.into()),
-        },
         Some("--background") | None => {}
         // Nothing else is known, and nothing is opened by its name.
         Some(_) => return 2,
