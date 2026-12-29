@@ -81,8 +81,6 @@ struct Overlay {
     losses: Losses,
     /// One for each screen.
     pictures: Vec<ID2D1Bitmap>,
-    /// While the user chooses where to save, another window is in front.
-    is_asking: bool,
     /// Start time and clipboard sequence before the request. No text is posted in window messages.
     reading: Option<(u64, u32)>,
     status: Option<&'static str>,
@@ -92,12 +90,14 @@ struct Overlay {
 
 thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    // Activation can change inside a synchronous call while the overlay is already mutably borrowed.
+    static SAVING: Cell<bool> = const { Cell::new(false) };
     // A synchronous Windows call can dispatch a close, session change or loss of focus back into this thread.
     static CLOSE_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn is_open() -> bool {
-    OVERLAY.with(|overlay| overlay.try_borrow().map_or(true, |overlay| overlay.is_some()))
+    SAVING.get() || OVERLAY.with(|overlay| overlay.try_borrow().map_or(true, |overlay| overlay.is_some()))
 }
 
 fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<Overlay> {
@@ -142,7 +142,6 @@ fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Res
         target: None,
         losses: Losses::default(),
         pictures: Vec::new(),
-        is_asking: false,
         reading: None,
         status: None,
         tell,
@@ -218,16 +217,19 @@ fn act(what: Do) {
 
 /// The screenshot stays until it is really saved.
 fn save(image: &Image) {
-    let Some(window) = with(|overlay| {
-        overlay.is_asking = true;
-        overlay.window
-    }) else {
+    if SAVING.get() {
         return;
-    };
+    }
+    let Some(window) = with(|overlay| overlay.window) else { return };
     let now = local_time(utc_now());
     let name = format!("截圖 {}-{:02}-{:02} {:02}{:02}", now.year, now.month, now.day, now.hour, now.minute);
+    SAVING.set(true);
     let result = save_picture(window, image, &name);
-    with(|overlay| overlay.is_asking = false);
+    SAVING.set(false);
+    // A lock or display change still closes the overlay while the file dialog is up.
+    if !is_open() {
+        return;
+    }
     match result {
         Some(Ok(())) => {
             close(End::Nothing);
@@ -524,7 +526,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return LRESULT(1);
         }
         // The user went elsewhere, or the screens are not the ones in the picture any more.
-        WM_ACTIVATE if wparam.0 as u16 == 0 && with(|overlay| overlay.is_asking) != Some(true) => {
+        WM_ACTIVATE if wparam.0 as u16 == 0 && !SAVING.get() => {
             close(End::Nothing);
         }
         WM_DISPLAYCHANGE | WM_CLOSE => close(End::Nothing),
@@ -607,7 +609,12 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
         OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
         let notice = text_tick(|active| {
             // SAFETY: synchronous message to this thread's hidden window. No pointers in the message.
-            unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+            let lose_focus = || unsafe { SendMessageW(active.window, WM_ACTIVATE, Some(WPARAM(0)), None) };
+            SAVING.set(true);
+            lose_focus();
+            SAVING.set(false);
+            assert!(!CLOSE_PENDING.get());
+            lose_focus();
             assert!(CLOSE_PENDING.get());
             assert!(with(|_| ()).is_none());
             assert!(CLOSE_PENDING.get());

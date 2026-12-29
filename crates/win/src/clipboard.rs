@@ -13,7 +13,7 @@ use fasthub_core::{
     image::Image,
 };
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{GetLastError, GlobalFree, ERROR_ACCESS_DENIED, ERROR_BUSY, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
     System::{
         DataExchange::{
             AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -220,7 +220,10 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wante
         return CopyResult::Changed;
     }
     // Never sleep here while Escape or a session lock could be waiting in the window's message queue.
-    let Some(mut open) = Open::once(owner.raw()) else { return CopyResult::Busy };
+    let Some(mut open) = Open::once(owner.raw()) else {
+        // SAFETY: no other Windows calls since the failed OpenClipboard on this thread.
+        return open_failure(unsafe { GetLastError() });
+    };
     if sequence() != expected {
         return CopyResult::Changed;
     }
@@ -230,6 +233,14 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wante
         Ok(true) => CopyResult::Copied,
         Ok(false) => CopyResult::Changed,
         Err(error) => error.copy_result(),
+    }
+}
+
+fn open_failure(code: u32) -> CopyResult {
+    match code {
+        ERROR_ACCESS_DENIED | ERROR_BUSY => CopyResult::Busy,
+        0 => CopyResult::Failed(None),
+        other => CopyResult::Failed(Some(other as i32)),
     }
 }
 
@@ -459,6 +470,16 @@ mod tests {
 
     const OLD: Format = Format::Data(CF_DIB);
     const TEXT: Format = Format::Data(CF_UNICODETEXT);
+
+    #[test]
+    fn only_contention_errors_are_retried() {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_WINDOW_HANDLE;
+        assert_eq!(open_failure(ERROR_ACCESS_DENIED), CopyResult::Busy);
+        assert_eq!(open_failure(ERROR_BUSY), CopyResult::Busy);
+        assert_eq!(open_failure(0), CopyResult::Failed(None));
+        let invalid = ERROR_INVALID_WINDOW_HANDLE;
+        assert_eq!(open_failure(invalid), CopyResult::Failed(Some(invalid as i32)));
+    }
 
     struct TestClipboard {
         fail: usize,

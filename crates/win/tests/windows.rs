@@ -154,11 +154,15 @@ fn clipboard() {
     let old = sequence();
     put(owner, &newer, false).unwrap();
     nothing();
-    assert_eq!(put_recognized(owner, &text, 0, || true), CopyResult::Changed);
-    assert_eq!(put_recognized(owner, &text, old, || true), CopyResult::Changed);
-    assert_eq!(put_recognized(owner, &image, sequence(), || true), CopyResult::Failed(None));
-    // Cancellation before clearing must run under the lock and leave the later copy untouched.
     let state = sequence();
+    let unexpected = || -> bool { panic!("invalid request reached the write checks") };
+    assert_eq!(put_recognized(owner, &text, 0, unexpected), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &text, old, unexpected), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &image, state, unexpected), CopyResult::Failed(None));
+    assert_eq!(sequence(), state);
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    // Cancellation before clearing must run under the lock and leave the later copy untouched.
     let mut checked = false;
     let result = put_recognized(owner, &text, state, || {
         assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
@@ -185,7 +189,13 @@ fn clipboard() {
     nothing();
     assert!(read(window, 13).is_none());
     assert_eq!(marks(), [None, None, None]);
-    assert_eq!(put_recognized(owner, &text, sequence(), || true), CopyResult::Copied);
+    put(owner, &newer, false).unwrap();
+    nothing();
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    let replaced = sequence();
+    assert_eq!(put_recognized(owner, &text, replaced, || true), CopyResult::Copied);
+    assert_ne!(sequence(), replaced);
     // The real Watcher must not add even a recognized copy with normal-looking text to FastHub's list.
     nothing();
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
