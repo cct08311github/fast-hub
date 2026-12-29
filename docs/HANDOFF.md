@@ -9,14 +9,14 @@
 - [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。Codex 主責七個工具，Claude 只負責 fast-common。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留框選與剪貼簿。Enter 或 Ctrl+C 仍複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。加入同版 `fast-ocr` 格式函式庫並重產授權檔。`clipboard_text` 驗證 `testcases/ocr.json` 的 81 筆案例。模擬高縮放、單行選區、失焦、逾時、取消、異常退出與剪貼簿保護。尚未實測讀字。
-- [`b373088` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52484575687)。Rust 測試 Linux 151 項、Windows 161 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔比對及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52484575734)通過。依 [AGENTS.md](../AGENTS.md) 只測三個 FastHub 套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
+- [`8bf2929` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52487875292)。Rust 測試 Linux 151 項、Windows 161 項，Python 各 20 項。Windows 剪貼簿、解壓與操作、供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52487875232)通過。依 [AGENTS.md](../AGENTS.md) 只測 FastHub 三套件。跳過 FastSetup，未上傳成品。`test_release.py` 不建金鑰。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
 
 1. 目標 Windows 通過 FastProbe 最嚴格隔離後，才可用 `Picker::with_ocr` 接上獨立的 FastOcr。模型限 NTFS 或 ReFS，不退回一般隔離。實測遮蓋、讀字、取消、逾時、鎖定、程序退出與剪貼簿保護。
 2. fast-common 暫用 `3778f46`。定案後更新 `crates/{app,core,setup}/Cargo.toml`（含 `fast-ocr`）與 `Cargo.lock`。重跑 `python3 tools/licences.py` 及 `--check`，再驗證 Linux、Windows。FastSetup 須另行驗收。
-3. 依下方順序處理 PR 限制。凍結提交後執行全版 ai-review（含安全），修正後重驗與複審。使用者確認圖示清單、最終提交有全版收據、必要檢查通過且獲授權後才可合併。
+3. 先處理下列 PR 限制。雙方互看並修正後凍結提交，執行全版 ai-review（含安全）。有修改須重驗複審。互看完成、使用者確認圖示清單、最終版有全版收據、必要檢查通過且獲授權才可合併。
 
 ## 未解決與待確認
 
@@ -27,4 +27,4 @@
 - FastSetup 恢復後再處理 `actionlint` 的 `SC2155` 與 `make_release.py` 不加 `--test` 的驗證，金鑰須另獲授權。
 - 發佈前核對版本與說明範例。合併後從同次檢查取 zip、指紋、下載頁文字與 `.pdb`，重算指紋並核對下載頁。成品 90 天後刪除，符號檔須長期另存，不公開，位置待定。
 
-[保險箱決議](suite.md#密碼保險箱)仍有效。其餘定案、完整待測清單、舊審查與已試做法見[接手前紀錄](https://github.com/cct08311github/fast-hub/blob/f01fb38bbf9dbd24cfdebcabae025dc9556820b3/docs/HANDOFF.md)。
+[保險箱決議](suite.md#密碼保險箱)仍有效。定案、待測、舊審查與已試做法見[接手前紀錄](https://github.com/cct08311github/fast-hub/blob/f01fb38bbf9dbd24cfdebcabae025dc9556820b3/docs/HANDOFF.md)。
