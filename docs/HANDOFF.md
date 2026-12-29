@@ -1,26 +1,26 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex（2026-12-29 19:38 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
+**接力棒：** 可接手（Codex，2026-12-29 19:51 UTC+8）。[Issue #13](https://github.com/cct08311github/fast-hub/issues/13) `codex/13-fasthub-portable`。基底 `f01fb38` 含 PR 9、10、11。
 
-**目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。**定案前不可合併到 main，也不可發佈。** 主線與分支均待全版審查。首版只出[免安裝版](design.md#5b-免安裝版)，發佈須獲使用者同意。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
+**目前用候選版，等 fast-common 定案**（`f4ea94599a9e471a42a49176963c5c0e99c1e6f5`）。已獲准繼續開發與合併，仍須等[定案](https://github.com/cct08311github/fast-common/pull/1)、全版審查及必要檢查通過。首版只出[免安裝版](design.md#5b-免安裝版)，未獲准發佈。FastSetup 擱置，**不可建立任何金鑰，包含測試金鑰**。
 
 ## 目前進度（2026-12-29）
 
-- [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。七個工具歸 Codex，fast-common 歸 Claude。
+- [分工](suite.md#claude-與-codex-的分工)與[接力規則](relay.md)。
 - [截圖文字辨識](design.md#複製截圖文字)未啟用，不含引擎與模型。Ctrl+T 提示並保留選區與剪貼簿，Enter 或 Ctrl+C 複製圖片。見 `tools/使用說明.txt`。
 - `crates/app/src/ocr.rs` 只送遮蓋後的選區。`clipboard_text` 驗證 `testcases/ocr.json` 92 例。已模擬高縮放、單行、失焦、逾時、取消、異常退出與剪貼簿保護，未實測讀字。
-- [`b224900` 換版檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52501842517)。Rust 測試 Linux 151 項、Windows 167 項，Python 各 20 項。含 Windows 免安裝版、`--request` 啟動與轉送、剪貼簿、供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52501842588)。只測 FastHub 三套件，未上傳成品。
+- [`6fd3754` 檢查通過](https://github.com/cct08311github/fast-hub/actions/runs/52513100736)。Rust 測試 Linux 151 項、Windows 168 項，Python 各 20 項。只測 FastHub 三套件，含免安裝版、剪貼簿、`--request` 逾時、拒絕、啟動與轉送。再次啟動只在找不到管道時重試，未收到回覆不重送。供應鏈、授權檔及[公開檢查](https://github.com/cct08311github/fast-hub/actions/runs/52513100565)通過，未上傳成品。
 - 雙方尚未互看。全版審查逐檔核對凍結版 `git ls-files`，補審排除項目。須含 OCR、`crates/core/src/text.rs`、`tools/sign_on_mac.swift`、`4634fa7..e3696d9`、PR 9 後續修正與 PR 10、11、`crates/core/src/secret.rs`、`testcases/secret.json` 及 `docs/design.md` 密碼表。屬實未修不確認收據。
 
 ## 下一步
 
 1. 定案 SHA 不同就更新 `crates/{app,core,setup}/Cargo.toml`、`Cargo.lock` 及 `.githooks/pre-push` 的提交與檢查器 SHA-256。重跑 `python3 tools/licences.py` 與 `--check`，重驗 Linux、Windows。FastSetup 另驗。
 2. 目標 Windows 通過 FastProbe 最嚴格隔離後，才可用 `Picker::with_ocr` 接上獨立的 FastOcr。模型限 NTFS 或 ReFS，不退回一般隔離。實測遮蓋、讀字、取消、逾時、鎖定、程序退出與剪貼簿保護。
-3. 先處理下列 PR 限制。雙方互看並修正後凍結提交，執行全版 ai-review（含安全）。有修改須重驗複審。互看完成、使用者確認圖示清單、最終版有全版收據、必要檢查通過且獲授權才可合併。
+3. 先處理下列 PR 限制。雙方互看並修正後凍結提交，執行全版 ai-review（含安全）。須有全版收據與使用者確認的圖片清單（目前 2 個圖示、4 張示意圖）。有修改須重驗複審。
 
 ## 未解決與待確認
 
-- PR（含草稿）與 `main` 檢查會建立測試金鑰，禁止觸發。先另獲授權，確保流程調整本身及往後的 PR、主線推送均不建立金鑰。再 `git fetch origin`、同步主線、移除臨時分支設定，核對 `git diff origin/main -- .github/workflows/check.yml` 並重驗。無差異不代表可開 PR。
+- PR（含草稿）與 `main` 檢查會建立測試金鑰，禁止觸發。先另獲授權調整流程，全程不得建鑰。同步主線、移除臨時分支設定，核對 `git diff origin/main -- .github/workflows/check.yml` 並重驗。無差異不代表可開 PR。
 - fast-common 需求只記於此，交 Claude。可評估共用授權工具。
 - 遠端桌面全螢幕實測 Ctrl+Alt+Break 再按 Ctrl+Alt+空白鍵開本機搜尋，含無 Break 鍵、視窗模式與按鍵轉送。說明不符須修正複驗，通過後移除待確認註記才可發佈。
 - Windows 待測截圖殘影、中文輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、長按 Enter、登入啟動與更新中斷。Wine 不能代替實機。
