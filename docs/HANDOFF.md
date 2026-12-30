@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒：** 進行中：Codex，2026-12-30 01:42（UTC+8），[#13 登記 8194368032](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8194368032)。從 [PR #15](https://github.com/cct08311github/fast-hub/pull/15) 併回後的 `codex/13-fasthub-portable`（`214ba89`）接手首個免安裝正式版。合併主線及發佈前另行確認。
+**接力棒：** 進行中，Codex，2026-12-30 11:28（UTC+8），[#13 登記 8208654337](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8208654337)。從 `codex/13-fasthub-portable`（`0abd6a3`）接續首個免安裝正式版的驗收與審查。合併主線及發佈前另行確認。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [AGENTS.md](../AGENTS.md) 的「審查與交付」。
 
