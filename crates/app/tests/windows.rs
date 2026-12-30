@@ -911,6 +911,15 @@ fn synthetic_text() {
         next_tick(window);
     };
     let copied_text = || copied_as(13, |bytes| Some(Content::from_text(bytes)));
+    // Another clipboard listener may still hold it after we let go. Use the four attempts left after one busy tick.
+    let finish = || {
+        for _ in 0..4 {
+            if is_gone(CAPTURE) || !text_of(window).contains("正在辨識文字") {
+                break;
+            }
+            tick();
+        }
+    };
     // Only the first Esc should cancel. Repeats must not remove the selection or close its window.
     text_key(window, false);
     let cancelled = jobs.try_recv().unwrap();
@@ -965,7 +974,8 @@ fn synthetic_text() {
     clipboard::put(Window(window.0 as isize), &newer, Privacy::Secret).unwrap();
     // Closing the clipboard can advance the sequence again. Compare the two closed states and the actual text.
     let state = clipboard::sequence();
-    tick();
+    finish();
+    assert!(!text_of(window).contains("正在辨識文字"), "{}", text_of(window));
     assert_eq!(clipboard::sequence(), state);
     soon("the newer copy is untouched", || copied_text().as_ref() == Some(&newer));
     assert!(is_in_front(CAPTURE));
@@ -976,8 +986,8 @@ fn synthetic_text() {
     while_busy(tick);
     assert!(is_in_front(CAPTURE));
     assert_eq!(clipboard::sequence(), state);
-    tick();
-    assert!(is_gone(CAPTURE));
+    finish();
+    assert!(is_gone(CAPTURE), "{}", text_of(window));
     let expected = Content::Text("甲\r\n乙".to_owned().into());
     soon("the recognized text", || copied_text().as_ref() == Some(&expected));
 
