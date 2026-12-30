@@ -1,12 +1,14 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　進行中，Codex，2026-12-30（UTC+8）。[#13 進度](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8211204197)，分支 `codex/13-fasthub-portable`。本輪從 `3e9fac1` 接續。驗收及審查尚未完成。
+**接力棒**　可接手，2026-12-31。`codex/13-fasthub-portable` 的內容已由 [PR #16](https://github.com/cct08311github/fast-hub/pull/16) 併入 `main`，從最新的 `main` 開新分支接續，不要再從舊分支提交。
+
+**1.0.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「發佈前」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
 **待審**　首版只出 [FastHub 免安裝版](design.md#5b-免安裝版)。FastSetup 擱置，不可建立任何金鑰，含測試金鑰。依 [AGENTS.md](../AGENTS.md) 的無金鑰清單測試。禁止全工作區測試、FastSetup 整合測試、`test-key` 與安裝演練。先查實際工作流程，舊主線 `f01fb38` 會建鑰。
 
 ## 目前進度
 
-- FastHub 1.0.0，以 `crates/app/Cargo.toml` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
+- FastHub 1.0.0.0，以 `.cargo/config.toml` 的 `FAST_VERSION` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
 - [fast-common](https://github.com/cct08311github/fast-common/pull/1) 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`。答案前有 4 位元組長度。FastPdf 1.8.2 起才傳要求。FastVault 普通啟動，鎖定不啟動已關閉的工具。見[啟動案例](../testcases/launch.json)。
 - [上次 Windows、Linux 與供應鏈](https://github.com/cct08311github/fast-hub/actions/runs/52686632347)及[公開內容](https://github.com/cct08311github/fast-hub/actions/runs/52686605613)通過的是 `3e9fac1`。前兩輪審查已收齊。本輪調整監看與貼上、釘選、截圖失敗保留選區、封裝與回復。操作測試通過才上傳候選包，停止上傳符號檔。須重驗。以 [#13](https://github.com/cct08311github/fast-hub/issues/13) 同一提交的紀錄為準。
 
