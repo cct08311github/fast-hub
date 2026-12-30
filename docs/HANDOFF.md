@@ -19,7 +19,7 @@
 
 1. 本機測試與自審，再補獨立 Code Review、安全檢查及正式審查。Python 測試為 `python3 -X utf8 tools/test_portable.py`、`python3 tools/test_release.py` 與 `python3 -X utf8 tools/test_licences.py`。Windows 操作測試只用隔離的空白桌面。
 2. 合併前重驗五項必要檢查。發佈前須全版 ai-review 含安全，以 `git ls-files` 核對，含 OCR、`text.rs`、`sign_on_mac.swift`、`4634fa7..e3696d9` 及 PR 9、10、11、15。過去先合併再補審的例外不適用本次。僅 `secret.rs`、`secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審。核對收據和圖片清單。最多三輪，低風險一次決定。
-3. 合併及發佈前分別核對本次授權和同一版本的驗收與審查。合併後以主線私有建置核對同一次的 EXE、PDB、ZIP、指紋與下載頁。符號檔僅限私存。
+3. 合併及發佈前分別核對本次授權和同一版本的驗收與審查。發佈由主線檢查通過後自動進行，見 [release.md](release.md)，發佈後核對 ZIP、指紋與下載頁。符號檔不保留。
 
 ## 未解決與待確認
 

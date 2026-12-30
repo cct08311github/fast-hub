@@ -92,7 +92,7 @@ jobs:
         env:
           FASTHUB_TRY: ${{ github.workspace }}\target\portable-try\FastHub\FastHub.exe
         run: cargo test --locked --release -p fasthub --test windows -- --ignored --nocapture
-      # Only tested candidates go to public CI. Keep the matching PDB with the private release build.
+      # Only tested candidates are uploaded. The build of main is the one that is released; its PDB is not kept.
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -156,7 +156,16 @@ jobs:
         id: files
         shell: bash
         run: |
-          gh run download "$GITHUB_RUN_ID" --name FastHub-portable --dir release
+          # A re-run can leave the files of an earlier attempt under the same name: take the newest of all pages.
+          found=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "FastHub-portable" and (.expired | not)) | "\(.created_at) \(.id)"')
+          id=$(sort <<< "$found" | tail -n 1 | awk '{ print $2 }')
+          if [ -z "$id" ]; then
+            echo "::error::This run has no files named FastHub-portable."
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > artifact.zip
+          unzip -q artifact.zip -d release
           cd release
           # The program was tested out of this archive, so it is published unchanged; its name tells the version.
           shopt -s nullglob
