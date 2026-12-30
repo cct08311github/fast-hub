@@ -1,7 +1,8 @@
 """Packs the FastHub that needs no installing:
   make_portable.py <FastHub.exe> <where to>
 
-Writes the archive, its fingerprint and the text of its download page. The program must pass check_exe.py, with its
+Writes the archive, its fingerprint and the text of its download page. The page is also the release notes: its first
+line says that nothing is released yet, or names the version of the program. The program must pass check_exe.py, with its
 .pdb beside it. Check the version and the PDB before packing only the program and documents.
 The same input and compression tools give the same bytes. A failed build cleans up its three outputs.
 """
@@ -30,6 +31,12 @@ def version():
     if not isinstance(found, str) or not VERSION.fullmatch(found) or any(int(n) > 65535 for n in found.split(".")):
         sys.exit("not packed: missing or invalid application version")
     return found
+
+
+def headed_for(text, release):
+    """Whether the page may go with this version: not to be released yet, or headed by exactly this version."""
+    title = text.split("\n", 1)[0].removesuffix("\r")
+    return title in ("## 尚未發佈", f"## {release}") or title.startswith(f"## {release}\u3000")
 
 
 def for_notepad(path):
@@ -84,6 +91,8 @@ def main(arguments):
         text = (ROOT / "tools" / "下載頁.md").read_text(encoding="utf-8-sig")
         if b"{zip}" not in guide or "{zip}" not in text or "{sha256}" not in text:
             sys.exit("not packed: missing download placeholder")
+        if not headed_for(text, release):
+            sys.exit(f"not packed: the download page is not headed '## 尚未發佈' or '## {release}'")
         guide = guide.replace(b"{zip}", archive.name.encode("ascii"))
         archive.write_bytes(pack([
             ("FastHub.exe", checked(program, release)),

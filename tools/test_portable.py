@@ -162,6 +162,31 @@ class MakePortable(unittest.TestCase):
                     mock.patch.object(make_portable, "version", return_value="1.2.3"):
                 self.assert_refused(program, "missing download placeholder")
 
+    def headed_page(self, first_line):
+        """A packaged run of version 1.2.3 with this download page."""
+        folder = self.work / "tools"
+        folder.mkdir(exist_ok=True)
+        (folder / "使用說明.txt").write_text("{zip}", encoding="utf-8")
+        (folder / "下載頁.md").write_bytes(f"{first_line}{{zip}} {{sha256}}\n".encode("utf-8"))
+        for name in ("LICENSE", "THIRD-PARTY-LICENSES.txt"):
+            (self.work / name).write_text("terms", encoding="utf-8")
+        return mock.patch.multiple(make_portable, ROOT=self.work, version=mock.Mock(return_value="1.2.3"),
+                                   checked=mock.Mock(return_value=NOT_A_PROGRAM))
+
+    def test_an_unreleased_or_matching_heading_is_packed(self):
+        for heading in ("## 尚未發佈\n\n", "## 尚未發佈\r\n\r\n", "## 1.2.3\n\n", "## 1.2.3\u3000第一版\n\n",
+                        "## 1.2.3\u3000第一版\r\n"):
+            with self.subTest(heading=heading), self.headed_page(heading):
+                self.make(self.program())
+                page = (self.out / "FastHub-1.2.3-win-x64.md").read_text(encoding="utf-8")
+                self.assertEqual(page.split("\n")[0], heading.splitlines()[0])
+
+    def test_another_or_missing_heading_leaves_no_package(self):
+        for heading in ("## 1.2.4\n\n", "## 1.2.30\n\n", "## 1.2.3 第一版\n\n", "## 尚未發佈\u3000第一版\n\n",
+                        "# 1.2.3\n\n", "\n## 1.2.3\n\n", ""):
+            with self.subTest(heading=heading), self.headed_page(heading):
+                self.assert_refused(self.program(), "download page is not headed")
+
     def test_corrupt_symbols_or_invalid_resources_leave_no_package(self):
         exe, symbols = sample_build()
         program = self.program(content=exe)

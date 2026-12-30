@@ -29,6 +29,7 @@ PR 與 `main` 使用相同的無金鑰檢查。開 PR 前要先看 Windows 結�
 
 ## 這個儲存庫要注意的事
 
+- **合併到 `main` 時，若 `tools/下載頁.md` 的第一行寫了還沒發佈的版本號，會自動發佈。** 平常保持 `## 尚未發佈`。改成版本號前要先完成全版審查並取得使用者同意，步驟見 [docs/release.md](docs/release.md)。
 - FastSetup 固定用 Rust，不依賴 fast-ui，即使日後 FastHub 改用 C#。FastHub 不解析發佈檔，由 FastSetup 列出更新。
 - 正式版目前沒有公鑰，會拒絕所有安裝，這是刻意的。測試金鑰只在 `test-key` 建置出現，檢查會擋下含測試金鑰的程式。
 - 規則的案例存成 `testcases/` 的資料檔，兩種語言都能用；改規則時先改案例。
