@@ -1,14 +1,14 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　進行中，Codex，2026-12-30（UTC+8）。[#13 進度](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8209353050)，分支 `codex/13-fasthub-portable`。本輪從 `daee419` 接續。沒有獲准合併或發佈。
+**接力棒**　進行中，Codex，2026-12-30（UTC+8）。[#13 進度](https://github.com/cct08311github/fast-hub/issues/13#issuecomment-8211204197)，分支 `codex/13-fasthub-portable`。本輪從 `3e9fac1` 接續。驗收及審查尚未完成。
 
 **待審**　首版只出 [FastHub 免安裝版](design.md#5b-免安裝版)。FastSetup 擱置，不可建立任何金鑰，含測試金鑰。依 [AGENTS.md](../AGENTS.md) 的無金鑰清單測試。禁止全工作區測試、FastSetup 整合測試、`test-key` 與安裝演練。先查實際工作流程，舊主線 `f01fb38` 會建鑰。
 
 ## 目前進度
 
-- FastHub 暫定 1.0.0，以 `crates/app/Cargo.toml` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
+- FastHub 1.0.0，以 `crates/app/Cargo.toml` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
 - [fast-common](https://github.com/cct08311github/fast-common/pull/1) 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`。答案前有 4 位元組長度。FastPdf 1.8.2 起才傳要求。FastVault 普通啟動，鎖定不啟動已關閉的工具。見[啟動案例](../testcases/launch.json)。
-- [上次 Windows、Linux 與供應鏈](https://github.com/cct08311github/fast-hub/actions/runs/52672954541)及[公開內容](https://github.com/cct08311github/fast-hub/actions/runs/52672949420)通過的是 `daee419`。該版首輪審查已收齊。本輪調整剪貼簿、截圖操作、封裝與驗收，須重驗。以 [#13](https://github.com/cct08311github/fast-hub/issues/13) 同一提交的紀錄為準。
+- [上次 Windows、Linux 與供應鏈](https://github.com/cct08311github/fast-hub/actions/runs/52686632347)及[公開內容](https://github.com/cct08311github/fast-hub/actions/runs/52686605613)通過的是 `3e9fac1`。前兩輪審查已收齊。本輪調整監看與貼上、釘選、截圖失敗保留選區、封裝與回復。操作測試通過才上傳候選包，停止上傳符號檔。須重驗。以 [#13](https://github.com/cct08311github/fast-hub/issues/13) 同一提交的紀錄為準。
 
 ## 暫停修改
 
@@ -19,10 +19,10 @@
 
 1. 本機測試與自審，再補獨立 Code Review、安全檢查及正式審查。Python 測試為 `python3 -X utf8 tools/test_portable.py`、`python3 tools/test_release.py` 與 `python3 -X utf8 tools/test_licences.py`。Windows 操作測試只用隔離的空白桌面。
 2. 合併前重驗五項必要檢查。發佈前須全版 ai-review 含安全，以 `git ls-files` 核對，含 OCR、`text.rs`、`sign_on_mac.swift`、`4634fa7..e3696d9` 及 PR 9、10、11、15。過去先合併再補審的例外不適用本次。僅 `secret.rs`、`secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審。核對收據和圖片清單。最多三輪，低風險一次決定。
-3. 合併及發佈前分別先問。合併後核對主線同次建置的 ZIP、指紋、下載頁及 PDB，長期私存符號檔。
+3. 合併及發佈前分別核對本次授權和同一版本的驗收與審查。合併後以主線私有建置核對同一次的 EXE、PDB、ZIP、指紋與下載頁。符號檔僅限私存。
 
 ## 未解決與待確認
 
 - 遠端桌面全螢幕實測 Ctrl+Alt+Break 後再按 Ctrl+Alt+空白鍵，含無 Break 鍵、視窗模式與按鍵轉送。通過後移除使用說明的待確認註記並複審才可發佈。
 - Windows 實機驗收截圖殘影、長按 Enter、輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、登入啟動及更新中斷。Wine 不能代替實機。相容工具互通與寬螢幕筆記面板待驗。
-- 版號與符號檔長期保存位置待定。共用需求依[分工](suite.md#claude-與-codex-的分工)和[接力規則](relay.md)記在此處。[前次交接](https://github.com/cct08311github/fast-hub/blob/daee4193f209c3a597af1213b0824db329c698bd/docs/HANDOFF.md)
+- 私有 Windows 建置環境和實機時段待定。共用需求依[分工](suite.md#claude-與-codex-的分工)和[接力規則](relay.md)記在此處。[前次交接](https://github.com/cct08311github/fast-hub/blob/3e9fac1b269a771bb7b080cc83a0010f52b34251/docs/HANDOFF.md)

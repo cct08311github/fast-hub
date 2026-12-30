@@ -80,7 +80,11 @@ def main(arguments):
     for output in outputs:
         output.unlink(missing_ok=True)
     try:
-        guide = for_notepad(ROOT / "tools" / "使用說明.txt").replace(b"{zip}", archive.name.encode("ascii"))
+        guide = for_notepad(ROOT / "tools" / "使用說明.txt")
+        text = (ROOT / "tools" / "下載頁.md").read_text(encoding="utf-8-sig")
+        if b"{zip}" not in guide or "{zip}" not in text or "{sha256}" not in text:
+            sys.exit("not packed: missing download placeholder")
+        guide = guide.replace(b"{zip}", archive.name.encode("ascii"))
         archive.write_bytes(pack([
             ("FastHub.exe", checked(program, release)),
             ("使用說明.txt", guide),
@@ -90,7 +94,6 @@ def main(arguments):
         # Of what is on the disk.
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         fingerprint.write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
-        text = (ROOT / "tools" / "下載頁.md").read_text(encoding="utf-8-sig")
         page.write_bytes(text.replace("{zip}", archive.name).replace("{sha256}", digest).encode("utf-8"))
     except BaseException:
         for output in outputs:

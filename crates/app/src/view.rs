@@ -130,6 +130,9 @@ impl View {
             match hub.preview() {
                 Preview::Nothing => {}
                 Preview::Secret => say("看起來像密碼，所以不顯示內容。\n仍可貼上，請先確認要貼到哪裡。", t.text_dim),
+                Preview::CoveredPin => {
+                    say("看起來像密碼，仍保留在釘選中。\n取消釘選後 30 秒清除。請先確認已有備份。", t.text_dim)
+                }
                 Preview::Text(text) => {
                     // Cut here already, so that a long text is not looked through at every drawing.
                     let end = text.char_indices().nth(MOST_PREVIEW).map_or(text.len(), |(at, _)| at);

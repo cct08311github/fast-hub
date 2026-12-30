@@ -23,7 +23,8 @@ PR 與 `main` 使用相同的無金鑰檢查。開 PR 前要先看 Windows 結�
 - Linux 與 Windows 都跑 `cargo fmt --check` 和 `cargo clippy --locked --workspace --all-targets -- -D warnings`。
 - FastHub 用 `cargo test --locked --release -p fasthub -p fasthub-core -p fasthub-win`，Windows 另驗免安裝包與視窗操作。
 - FastSetup 只跑 `cargo test --locked --release -p fastsetup-core -p fastsetup --lib --bins`。Windows 的 `setup` 仍須執行 `cargo build --locked --release -p fastsetup` 和 `python tools/check_exe.py target/release/FastSetup.exe`。不安裝、不上傳安裝程式。
-- `cargo deny --locked check`、`python3 tools/licences.py --check` 及公開內容檢查。
+- `cargo deny --locked check`、`python3 tools/licences.py --check` 及公開內容檢查（本機 `.githooks/pre-push tree`，CI `.githooks/pre-push github`）。
+- 封裝及授權測試用 `python3 tools/test_release.py`、`python3 -X utf8 tools/test_portable.py` 和 `python3 -X utf8 tools/test_licences.py`。
 - Windows 程式碼也可以在 Linux 做靜態檢查：`cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`（需要 `gcc-mingw-w64-x86-64` 與 `rustup target add x86_64-pc-windows-gnu`）。
 
 ## 這個儲存庫要注意的事

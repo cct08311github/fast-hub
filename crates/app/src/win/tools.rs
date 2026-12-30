@@ -37,7 +37,7 @@ pub enum News {
         number: u64,
         reply: Reply,
     },
-    Ended(Errand, Outcome),
+    Ended(Errand, Outcome, Option<u64>),
     Found {
         files: BTreeMap<&'static str, PathBuf>,
         /// Whether installing and updating has anything to show: FastSetup is there, or this FastHub came from it.
@@ -161,7 +161,7 @@ impl Tools {
         _ = asker.send(ask);
     }
 
-    pub fn run(&self, errand: Errand) {
+    pub fn run(&self, errand: Errand, shot: Option<u64>) {
         let (file, mail) = (file_of(&self.files, errand.tool), self.mail.clone());
         thread::spawn(move || {
             let mut outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
@@ -173,7 +173,7 @@ impl Tools {
                     _ => Outcome::NoAnswer,
                 };
             }
-            mail.tell(News::Ended(errand, outcome).into());
+            mail.tell(News::Ended(errand, outcome, shot).into());
         });
     }
 
@@ -345,17 +345,36 @@ fn start(errand: &Errand, file: &Path) -> Outcome {
     }
 }
 
+/// Close the panel through the path that actually received the request, even after rediscovery.
+fn panel_to_hide(shown: &mut Option<PathBuf>, next: Option<&Path>) -> Option<PathBuf> {
+    shown.take_if(|previous| Some(previous.as_path()) != next)
+}
+
+#[test]
+fn rediscovery_cannot_lose_the_previous_panel() {
+    let original = Path::new("original");
+    let mut shown = Some(original.to_owned());
+    assert_eq!(panel_to_hide(&mut shown, Some(original)), None);
+    assert_eq!(panel_to_hide(&mut shown, Some(Path::new("other"))).as_deref(), Some(original));
+    assert_eq!(panel_to_hide(&mut shown, None), None);
+    shown = Some(original.to_owned());
+    assert_eq!(panel_to_hide(&mut shown, None).as_deref(), Some(original));
+}
+
 /// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
 /// again until the window opens anew.
 fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
-    let (mut is_shown, mut is_known) = (false, true);
+    let (mut shown, mut is_known) = (None, true);
     while let Ok(first) = wishes.recv() {
         // Only the latest wish counts. Whoever waits is let go at the end of the round.
         let (wish, _waiting) = newest(first, wishes.try_iter());
-        let Some(file) = file_of(files, Program::FastNotes) else { continue };
-        let tell = |action| ask(Program::FastNotes, &file, &request(action));
+        let file = wish.as_ref().and_then(|_| file_of(files, Program::FastNotes));
+        if let Some(previous) = panel_to_hide(&mut shown, file.as_deref()) {
+            _ = ask(Program::FastNotes, &previous, &request(Action::HideResults {}));
+        }
         match wish {
             Some(at) if is_known => {
+                let Some(file) = file else { continue };
                 let results = ShowResults {
                     text: at.text,
                     x: at.x.into(),
@@ -363,11 +382,11 @@ fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
                     width: at.width.max(1) as u64,
                     height: at.height.max(1) as u64,
                 };
-                match tell(Action::ShowResults(results)) {
-                    Ok(Answer { code: Code::TAKEN, .. }) => is_shown = true,
+                match ask(Program::FastNotes, &file, &request(Action::ShowResults(results))) {
+                    Ok(Answer { code: Code::TAKEN, .. }) => shown = Some(file),
                     Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => {
                         // It may be there. Hide it on close, but do not ask again in the meantime.
-                        is_shown = true;
+                        shown = Some(file);
                         is_known = false;
                     }
                     Ok(answer) => is_known = answer.code != Code::ACTION,
@@ -375,12 +394,7 @@ fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
                 }
             }
             Some(_) => {}
-            None => {
-                if std::mem::take(&mut is_shown) {
-                    _ = tell(Action::HideResults {});
-                }
-                is_known = true;
-            }
+            None => is_known = true,
         }
     }
 }

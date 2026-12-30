@@ -79,7 +79,7 @@ class MakePortable(unittest.TestCase):
 
     def assert_refused(self, program, says):
         """Also what an earlier run left is gone then."""
-        self.out.mkdir()
+        self.out.mkdir(exist_ok=True)
         base = f"FastHub-{make_portable.version()}-win-x64"
         for suffix in (".zip", ".zip.sha256", ".md"):
             (self.out / (base + suffix)).write_bytes(b"old")
@@ -135,19 +135,57 @@ class MakePortable(unittest.TestCase):
         with mock.patch.object(make_portable, "version", return_value="1.2.4"):
             self.assert_refused(program, "file or product version")
 
+    def test_matching_build_runs_all_the_packaging_checks(self):
+        exe, symbols = sample_build()
+        program = self.program(content=exe)
+        program.with_suffix(".pdb").write_bytes(symbols)
+        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+            self.make(program)
+        name = "FastHub-1.2.3-win-x64"
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), [name + s for s in (".md", ".zip", ".zip.sha256")])
+        self.assertNotIn("首版", (self.out / (name + ".md")).read_text(encoding="utf-8"))
+        with zipfile.ZipFile(self.out / (name + ".zip")) as packed:
+            self.assertEqual(packed.namelist(), ["FastHub/FastHub.exe", "FastHub/使用說明.txt",
+                                                 "FastHub/LICENSE.txt", "FastHub/THIRD-PARTY-LICENSES.txt"])
+            self.assertEqual(packed.read("FastHub/FastHub.exe"), exe)
+
+    def test_missing_download_fields_leave_no_package(self):
+        exe, symbols = sample_build()
+        program = self.program(content=exe)
+        program.with_suffix(".pdb").write_bytes(symbols)
+        folder = self.work / "tools"
+        folder.mkdir()
+        for guide, page in [("missing", "{zip} {sha256}"), ("{zip}", "{sha256}"), ("{zip}", "{zip}")]:
+            (folder / "使用說明.txt").write_text(guide, encoding="utf-8")
+            (folder / "下載頁.md").write_text(page, encoding="utf-8")
+            with self.subTest(guide=guide, page=page), mock.patch.object(make_portable, "ROOT", self.work), \
+                    mock.patch.object(make_portable, "version", return_value="1.2.3"):
+                self.assert_refused(program, "missing download placeholder")
+
     def test_corrupt_symbols_or_invalid_resources_leave_no_package(self):
         exe, symbols = sample_build()
         program = self.program(content=exe)
         with mock.patch.object(make_portable, "version", return_value="1.2.3"):
             self.assert_refused(program, "could not be checked")
+            for at, message in [(32, "invalid PDB block size"), (3 * 512, "invalid PDB page"),
+                                (None, "invalid PDB block size")]:
+                with self.subTest(symbols=at):
+                    broken = symbols.copy()
+                    if at is None:
+                        broken.pop()
+                    else:
+                        struct.pack_into("<I", broken, at, 0xffffffff)
+                    program.with_suffix(".pdb").write_bytes(broken)
+                    self.assert_refused(program, message)
             program.with_suffix(".pdb").write_bytes(symbols)
-            for at in [128 + 4, 512 + 16, 512 + 72, 614, 648, 768 + 24]:
-                with self.subTest(offset=at), self.assertRaises(SystemExit):
+            for at, message in [(128 + 4, "not a 64-bit x86 program"), (512 + 16, "ambiguous version resource"),
+                                (512 + 72, "invalid version location"), (614, "invalid version header"),
+                                (648, "invalid fixed file information"), (768 + 24, "invalid debug entry")]:
+                with self.subTest(offset=at):
                     changed = exe.copy()
                     struct.pack_into("<I", changed, at, 0xffffffff)
                     program.write_bytes(changed)
-                    self.make(program)
-                self.assertEqual(list(self.out.iterdir()), [])
+                    self.assert_refused(program, message)
 
     def test_a_failed_build_does_not_remove_other_versions(self):
         self.out.mkdir()
@@ -200,6 +238,10 @@ class MakePortable(unittest.TestCase):
             self.assertIn(f'certutil -hashfile "{self.names[1]}" SHA256', guide)
             self.assertIn("新建", guide)
             self.assertIn("舊版", guide)
+            for text in (r"%LOCALAPPDATA%\FastHub", "釘選", "另存", "只有你能讀取", "保留"):
+                self.assertIn(text, guide)
+            for text in ("Ctrl+N", "Ctrl+S", "權限", "快速鍵被占用", "重試剪貼簿監看", "6 秒內", "30 秒"):
+                self.assertIn(text, guide)
             self.assertIn("vault", guide)
             self.assertNotIn("輸入「密碼」", guide)
             self.assertNotIn("{zip}", guide)

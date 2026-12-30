@@ -28,11 +28,13 @@ const FIELDS: [&str; 14] = [
     "口令",
 ];
 
+const KEY_FIELDS: [&str; 2] = ["secret_key", "private_key"];
+
 pub fn looks_secret(text: &str) -> bool {
     let word = text.trim();
     KEY_FILES.iter().any(|mark| text.contains(mark))
         || text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c))).any(is_known_key)
-        || FIELDS.iter().any(|field| has_value(text, field))
+        || FIELDS.iter().chain(&KEY_FIELDS).any(|field| has_value(text, field))
         || text.split("://").skip(1).any(signs_in)
         || (word.len() <= LONGEST_WORD && word.bytes().all(|b| b.is_ascii_graphic()) && is_password(word))
 }
@@ -44,7 +46,11 @@ fn is_known_key(word: &str) -> bool {
 
 /// Whether `field`, in upper or lower case, is followed by a value: `Password = "…"`, `密碼：…`.
 fn has_value(text: &str, field: &str) -> bool {
-    (0..text.len()).any(|at| {
+    let initial = field.as_bytes()[0];
+    text.as_bytes().iter().enumerate().any(|(at, byte)| {
+        if !byte.eq_ignore_ascii_case(&initial) {
+            return false;
+        }
         let end = at + field.len();
         text.get(at..end).is_some_and(|found| found.eq_ignore_ascii_case(field)) && is_value(first(&text[end..], 200))
     })
@@ -56,19 +62,47 @@ fn first(text: &str, count: usize) -> &str {
 }
 
 fn is_value(rest: &str) -> bool {
-    let blank = |c: char| c == ' ' || c == '\t';
+    let blank = |c: char| matches!(c, ' ' | '\t' | '\u{3000}');
     let rest = rest.trim_start_matches(['"', '\'']).trim_start_matches(blank);
     let Some(rest) = rest.strip_prefix([':', '=', '：', '＝']) else { return false };
-    let value = rest.trim_start_matches(blank).trim_start_matches(['"', '\'']);
-    let word = value.split_whitespace().next().unwrap_or("");
-    // Keep punctuation in a labelled value. Only discard complete masks, placeholders and simple calls.
-    let value = word.trim_end_matches(['"', '\'', ',', ';']);
+    let rest = rest.trim_start_matches(blank).split(['\r', '\n']).next().unwrap_or("");
+    // An empty or masked quoted field must not absorb the next field. A quoted call is literal text.
+    let value = if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
+        let after = &rest[1..];
+        after
+            .match_indices(quote)
+            .find_map(|(at, _)| {
+                let slashes = after[..at].bytes().rev().take_while(|&b| b == b'\\').count();
+                (slashes % 2 == 0).then_some(&after[..at])
+            })
+            .unwrap_or(after)
+    } else {
+        let word = rest.split(char::is_whitespace).next().unwrap_or("");
+        let value = word.trim_end_matches([',', ';']);
+        // Preserve punctuation within real values. A complete run of stars before another field is a mask.
+        let following = value.trim_start_matches('*');
+        if value.starts_with('*') && following.starts_with(['&', ',', ';']) && following.contains('=') {
+            return false;
+        }
+        if is_call(value) {
+            return false;
+        }
+        value
+    };
     let placeholder =
         (value.starts_with("${") && value.ends_with('}')) || (value.starts_with('<') && value.ends_with('>'));
-    let call = value.split_once('(').is_some_and(|(name, args)| {
-        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') && args == ")"
-    });
-    value.chars().count() >= 6 && !value.bytes().all(|b| b == b'*') && !placeholder && !call
+    value.chars().count() >= 6 && !value.bytes().all(|b| b == b'*') && !placeholder
+}
+
+fn is_call(value: &str) -> bool {
+    let Some((name, args)) = value.strip_suffix(')').and_then(|s| s.split_once('(')) else { return false };
+    let identifier = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_');
+    name.split('.').all(identifier)
+        && (args.is_empty()
+            || (name == "input"
+                && args.len() >= 2
+                && args.starts_with(['"', '\''])
+                && args.as_bytes().first() == args.as_bytes().last()))
 }
 
 /// Whether an address goes on with a name and a password: `name:password@server`.

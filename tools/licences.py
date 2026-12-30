@@ -138,7 +138,7 @@ def render(sections):
         "",
         "本檔由 tools/licences.py 產生，請勿手動修改。",
         "列出內含於 FastHub.exe 的第三方元件。可選擇授權的元件，只附採用的那一份。",
-        "FastHub 本身採用 MIT 授權，見 LICENSE。",
+        "FastHub 本身採用 MIT 授權，見隨附的 FastHub 授權檔。",
     ] + listing + ["", "## 授權全文"]
     for text, n in numbers.items():
         out += ["", "=" * 78, f"[{n}] {'、'.join(users[n - 1])}", "=" * 78, "", text]

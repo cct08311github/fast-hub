@@ -3,6 +3,7 @@ import hashlib, pathlib, struct, sys
 
 def pdb_id(data: bytes) -> bytes:
     """Read GUID and Age from stream 1 of an MSF 7 PDB, in CodeView order."""
+    # Require the original linker output. A subsequently rewritten PDB with a new info-stream age is not accepted.
     if not data.startswith(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"):
         raise ValueError("invalid PDB format")
     block, _, blocks, length, _, page = struct.unpack_from("<6I", data, 32)

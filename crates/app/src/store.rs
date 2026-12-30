@@ -51,13 +51,13 @@ pub fn read_settings(
             }
         }
         // Gone although there were some: what they said is not known.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let was_set_aside = has_damaged_copy(folder).unwrap_or_else(|error| {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match has_saved_data(folder) {
+            Ok(previous) => (previous, true),
+            Err(error) => {
                 problems.push(error);
-                true
-            });
-            (was_set_aside, true)
-        }
+                (true, false)
+            }
+        },
         // It may be whole, and only in use by another program.
         Err(error) => {
             problems.push(error);
@@ -75,13 +75,36 @@ fn read_at_most(path: &Path, most: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= most).then_some(bytes))
 }
 
-fn has_damaged_copy(folder: &Path) -> io::Result<bool> {
+/// Local mutexes cover one session. This handle protects a shared profile across sessions until the process exits.
+#[cfg(windows)]
+pub fn lock_profile(folder: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fs::create_dir_all(folder)?;
+    OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(folder.join("profile.lock"))
+}
+
+/// No personal data, just enough to distinguish a missing settings file from a clean first use.
+pub fn mark_settings(folder: &Path) -> io::Result<()> {
+    let marker = folder.join("settings.used");
+    match File::create_new(&marker) {
+        Ok(file) => file.sync_all(),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && marker.is_file() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn has_saved_data(folder: &Path) -> io::Result<bool> {
     let entries = match fs::read_dir(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         entries => entries?,
     };
     for entry in entries {
-        if entry?.file_name().to_string_lossy().starts_with("settings.damaged-") {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if matches!(name.as_str(), "pins.dat" | "pins.new" | "settings.new" | "settings.used" | "settings.json")
+            || name.starts_with("settings.damaged-")
+            || name.starts_with("pins.damaged-")
+        {
             return Ok(true);
         }
     }

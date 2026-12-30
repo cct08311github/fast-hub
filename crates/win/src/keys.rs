@@ -84,7 +84,7 @@ pub fn wait_for_enter() -> bool {
 
 /// Brings a window back to the front and presses Ctrl+V in it. False when the user has to do that: the window does not
 /// come to the front or is not the one it was, it has more rights, or Windows does not take all the keys.
-pub fn paste_into(target: Target) -> bool {
+pub fn paste_into(target: Target, expected: u32) -> bool {
     let window = target.window;
     // SAFETY: a window that is gone only gives an error.
     unsafe { SetForegroundWindow(window.raw()) };
@@ -104,7 +104,11 @@ pub fn paste_into(target: Target) -> bool {
     let inputs: Vec<INPUT> = held.map(|key| (key, true)).chain(presses).map(|(key, is_up)| input(key, is_up)).collect();
     // Asked right before sending. These are calls of their own, so a very short gap remains in which the window in
     // front can still change; nothing can close it.
-    if is_above_us(window) || window_in_front() != window || Target::of(window) != target {
+    if is_above_us(window)
+        || window_in_front() != window
+        || Target::of(window) != target
+        || !can_paste(expected, crate::clipboard::sequence())
+    {
         return false;
     }
     let sent = send(&inputs);
@@ -113,6 +117,18 @@ pub fn paste_into(target: Target) -> bool {
         send(&[input(VK_V, true), input(VK_CONTROL, true)]);
     }
     sent == inputs.len()
+}
+
+fn can_paste(expected: u32, current: u32) -> bool {
+    expected != 0 && current == expected
+}
+
+#[test]
+fn only_the_selected_copy_can_be_pasted() {
+    assert!(!can_paste(0, 0));
+    assert!(!can_paste(17, 0));
+    assert!(!can_paste(17, 18));
+    assert!(can_paste(17, 17));
 }
 
 /// How many of them Windows took.

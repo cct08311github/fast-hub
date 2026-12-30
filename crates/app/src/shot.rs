@@ -80,6 +80,8 @@ struct Edit {
     /// Where the buttons are.
     bar: Dips,
     reading: Option<Pending>,
+    output: Option<u64>,
+    note_uncertain: bool,
     notice: Option<&'static str>,
 }
 
@@ -121,6 +123,30 @@ impl Picker {
             edit.notice
         } else {
             None
+        }
+    }
+
+    /// Keep the unchanged, marked picture until its destination confirms that it has taken it.
+    pub fn begin_output(&mut self, id: u64, notice: &'static str) -> bool {
+        let Some(edit) = self.edit.as_mut() else { return false };
+        if self.from.is_some() || edit.reading.is_some() || edit.output.is_some() {
+            return false;
+        }
+        edit.output = Some(id);
+        edit.notice = Some(notice);
+        true
+    }
+
+    pub fn output(&self) -> Option<u64> {
+        self.edit.as_ref()?.output
+    }
+
+    /// Do not offer another send of this selection if the first one might already be in the inbox.
+    pub fn output_failed(&mut self, id: u64, notice: &'static str, note_uncertain: bool) {
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.output == Some(id)) {
+            edit.output = None;
+            edit.note_uncertain |= note_uncertain;
+            edit.notice = Some(notice);
         }
     }
 
@@ -178,7 +204,7 @@ impl Picker {
     /// The mouse. `at` is where it is on the desktop, and `event` the same in the units of `paint`.
     pub fn mouse(&mut self, at: Point, event: &Event) -> Option<Do> {
         self.pointer = at;
-        if self.is_reading() {
+        if self.is_reading() || self.output().is_some() {
             return None;
         }
         if let Some(edit) = &mut self.edit {
@@ -250,6 +276,8 @@ impl Picker {
             buttons,
             bar: Dips::default(),
             reading: None,
+            output: None,
+            note_uncertain: false,
             notice: None,
         });
     }
@@ -273,6 +301,10 @@ impl Picker {
             return None;
         }
         let Some(edit) = &mut self.edit else { return (what == Do::Back).then_some(End::Nothing) };
+        if edit.output.is_some() {
+            // Leaving does not cancel a delivery which may have reached the other program.
+            return (what == Do::Back).then_some(End::Nothing);
+        }
         if edit.reading.is_some() {
             if what == Do::Back {
                 self.stop_reading(Error::Cancelled.message());
@@ -299,6 +331,7 @@ impl Picker {
                     Err(error) => edit.notice = Some(error.message()),
                 }
             }
+            Do::Note if edit.note_uncertain => edit.notice = Some("可能已送達，請先存檔再到筆記確認"),
             Do::Note => return Some(End::Note(edit.shot.result())),
             Do::Save => return Some(End::Save(edit.shot.result())),
             Do::Back => self.edit = None,
@@ -360,7 +393,7 @@ impl Picker {
             None => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
         };
         let width = p.measure(&words, Font::Small, None).0.ceil() + 4.0 * GAP;
-        let wrap = status.is_some() && width > screen.w;
+        let wrap = width > screen.w;
         let height = if wrap {
             p.measure(&words, Font::Small, Some((screen.w - 2.0 * GAP).max(1.0))).1.ceil()
         } else {
@@ -385,7 +418,7 @@ impl Picker {
         // While something is drawn, the bar must not be in the way.
         let is_drawing = self.dragged().is_some();
         let Some(edit) = self.edit.as_mut() else { return };
-        if is_drawing || edit.reading.is_some() {
+        if is_drawing || edit.reading.is_some() || edit.output.is_some() {
             edit.bar = Dips::default();
             return;
         }
@@ -439,7 +472,9 @@ impl Picker {
             button.rect.x += bar.x;
             button.rect.y = bar.y + pad + button.rect.y * step;
             button.rect.h = step - pad;
-            button.set_disabled(*what == Do::Undo && edit.shot.marks().is_empty());
+            button.set_disabled(
+                (*what == Do::Undo && edit.shot.marks().is_empty()) || (*what == Do::Note && edit.note_uncertain),
+            );
             button.paint(p);
             if *what == Do::Use(edit.tool) {
                 let at = button.rect;

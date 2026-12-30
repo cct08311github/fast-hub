@@ -84,11 +84,11 @@ struct Overlay {
     /// Start time and clipboard sequence before the request. No text is posted in window messages.
     reading: Option<(u64, u32)>,
     status: Option<&'static str>,
-    /// Told once, when the user is done.
-    tell: fn(End),
 }
 
 thread_local! {
+    // The reply to an old screenshot must never close a newer one.
+    static NEXT_OUTPUT: Cell<u64> = const { Cell::new(0) };
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     // Activation can change inside a synchronous call while the overlay is already mutably borrowed.
     static SAVING: Cell<bool> = const { Cell::new(false) };
@@ -100,7 +100,7 @@ pub fn is_open() -> bool {
     SAVING.get() || OVERLAY.with(|overlay| overlay.try_borrow().map_or(true, |overlay| overlay.is_some()))
 }
 
-fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<Overlay> {
+fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory) -> Result<Overlay> {
     if is_open() {
         return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
     }
@@ -144,13 +144,12 @@ fn hidden(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Res
         pictures: Vec::new(),
         reading: None,
         status: None,
-        tell,
     })
 }
 
-/// Shows it. `tell` is called when the user is done, after the window is gone.
-pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory, tell: fn(End)) -> Result<()> {
-    let mut overlay = hidden(picker, theme, d2d, tell)?;
+/// Show the picker and keep the picture until the selected action succeeds.
+pub fn open(picker: Picker, theme: Theme, d2d: ID2D1Factory) -> Result<()> {
+    let mut overlay = hidden(picker, theme, d2d)?;
     let window = overlay.window;
     // Before it is shown, so that the screen does not turn black meanwhile.
     if let Err(error) = overlay.prepare() {
@@ -176,7 +175,7 @@ fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
         let result = f(current.as_mut()?);
         drop(current);
         if CLOSE_PENDING.take() {
-            close(End::Nothing);
+            close();
             return None;
         }
         Some(result)
@@ -198,7 +197,7 @@ fn text_tick(check: impl FnOnce(&mut Overlay) -> TextOutcome) -> Option<&'static
         TextOutcome::Cleared => Some(Error::ClipboardCleared.message()),
         TextOutcome::Copied => {
             if active {
-                close(End::Nothing);
+                close();
             }
             Some("已複製辨識文字，貼上後請核對內容")
         }
@@ -210,9 +209,50 @@ fn act(what: Do) {
     let end = with(|overlay| overlay.act(what, clipboard::sequence));
     match end.flatten() {
         Some(End::Save(image)) => save(&image),
-        Some(end) => close(end),
+        Some(End::Nothing) => close(),
+        Some(end) => {
+            let label = match &end {
+                End::Note(_) => "正在送進筆記，離開不會撤回",
+                _ => "正在複製截圖",
+            };
+            let id = NEXT_OUTPUT.get().wrapping_add(1);
+            NEXT_OUTPUT.set(id);
+            if with(|overlay| {
+                let ready = overlay.picker.begin_output(id, label);
+                overlay.redraw();
+                ready
+            }) == Some(true)
+            {
+                super::captured(end, id);
+            }
+        }
         None => {}
     }
+}
+
+pub(super) fn current(id: u64) -> bool {
+    with(|overlay| {
+        // SAFETY: no pointers.
+        overlay.picker.output() == Some(id) && unsafe { GetForegroundWindow() } == overlay.window
+    }) == Some(true)
+}
+
+/// Ignore a late reply, even if the user has already opened another screenshot.
+pub(super) fn finish(id: u64, error: Option<&'static str>, uncertain: bool) -> bool {
+    let active = with(|overlay| {
+        if overlay.picker.output() != Some(id) {
+            return false;
+        }
+        if let Some(notice) = error {
+            overlay.picker.output_failed(id, notice, uncertain);
+            overlay.redraw();
+        }
+        true
+    }) == Some(true);
+    if active && error.is_none() {
+        close();
+    }
+    active
 }
 
 /// The screenshot stays until it is really saved.
@@ -235,7 +275,7 @@ fn save_with(ask: impl FnOnce(HWND) -> Option<Result<()>>) -> Option<&'static st
     // A lock or display change may already have closed the overlay. Report the result without using its handle.
     match result? {
         Ok(()) => {
-            close(End::Nothing);
+            close();
             Some("截圖已存檔")
         }
         Err(error) => {
@@ -245,7 +285,7 @@ fn save_with(ask: impl FnOnce(HWND) -> Option<Result<()>>) -> Option<&'static st
     }
 }
 
-pub fn close(end: End) {
+pub fn close() {
     let current = OVERLAY.with(|slot| match slot.try_borrow_mut() {
         Ok(mut current) => current.take(),
         Err(_) => {
@@ -256,10 +296,8 @@ pub fn close(end: End) {
     let Some(overlay) = current else { return };
     // SAFETY: a window of this thread.
     _ = unsafe { DestroyWindow(overlay.window) };
-    let tell = overlay.tell;
     // The CPU image buffers are wiped here. Direct2D resources are released, with no guarantee about GPU memory.
     drop(overlay);
-    tell(end);
 }
 
 impl Overlay {
@@ -446,8 +484,8 @@ fn seen(part: &Rect, from: &Rect) -> D2D_RECT_F {
 }
 
 fn key(code: u16, repeated: bool) {
-    // One Enter selects, another copies. A held key must never perform the second action.
-    if repeated && (code == VK_ESCAPE.0 || code == VK_RETURN.0 || code == 0x54) {
+    // A held key must not confirm, submit again or remove more than one mark.
+    if repeated && ![VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0].contains(&code) {
         return;
     }
     // SAFETY: no pointers.
@@ -501,7 +539,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 // Without a picture nobody could see what is being taken.
                 Some(Err(error)) => {
                     fast_log::error("PaintCapture", error.code().0);
-                    close(End::Nothing);
+                    close();
                     super::say("無法顯示截圖畫面，請再試一次");
                 }
             }
@@ -540,9 +578,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         }
         // The user went elsewhere, or the screens are not the ones in the picture any more.
         WM_ACTIVATE if wparam.0 as u16 == 0 && !SAVING.get() => {
-            close(End::Nothing);
+            close();
         }
-        WM_DISPLAYCHANGE | WM_CLOSE => close(End::Nothing),
+        WM_DISPLAYCHANGE | WM_CLOSE => close(),
         // The size is that of the desktop, whatever the scaling.
         WM_DPICHANGED => return LRESULT(0),
         _ => {}
@@ -576,7 +614,7 @@ fn test_overlay() -> (Overlay, std::sync::mpsc::Receiver<crate::ocr::Job>) {
     let (send, jobs) = std::sync::mpsc::sync_channel(1);
     // SAFETY: no pointers. All use is on this thread.
     let factory: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
-    let mut overlay = hidden(picker.with_ocr(send), fast_ui::theme::DARK, factory, |_| {}).unwrap();
+    let mut overlay = hidden(picker.with_ocr(send), fast_ui::theme::DARK, factory).unwrap();
     overlay.picker.act(Do::Enter);
     (overlay, jobs)
 }
@@ -594,6 +632,21 @@ fn ready(overlay: &mut Overlay, jobs: &std::sync::mpsc::Receiver<crate::ocr::Job
 }
 
 #[test]
+fn only_the_active_output_can_dismiss_a_capture() {
+    let (mut overlay, _) = test_overlay();
+    assert!(overlay.picker.begin_output(22, "送出中"));
+    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+    assert!(!finish(21, None, false));
+    assert!(finish(22, Some("失敗"), false));
+    assert!(is_open());
+    assert_eq!(with(|overlay| overlay.picker.text_status()), Some(Some("失敗")));
+    assert_eq!(with(|overlay| overlay.picker.begin_output(23, "複製中")), Some(true));
+    assert!(!finish(22, None, false));
+    assert!(finish(23, None, false));
+    assert!(!is_open());
+}
+
+#[test]
 fn a_close_during_the_save_dialog_does_not_hide_the_result() {
     use windows::Win32::Foundation::E_FAIL;
 
@@ -605,7 +658,7 @@ fn a_close_during_the_save_dialog_does_not_hide_the_result() {
         let (overlay, _jobs) = test_overlay();
         OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
         let notice = save_with(|_| {
-            close(End::Nothing);
+            close();
             assert!(SAVING.get());
             assert!(with(|_| ()).is_none());
             result
@@ -659,7 +712,7 @@ fn a_timeout_or_lost_focus_cancels_the_job_and_stops_the_timer() {
     drop(jobs);
     rejected(Error::Stopped);
     OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
-    close(End::Nothing);
+    close();
 }
 
 #[test]
@@ -713,7 +766,7 @@ fn the_timer_preserves_the_reason_for_failure_during_copy() {
     assert_eq!(outcome, TextOutcome::Copied);
     assert!(overlay.reading.is_none() && !overlay.picker.is_reading());
     OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
-    close(End::Nothing);
+    close();
 }
 
 #[test]

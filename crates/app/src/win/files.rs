@@ -10,7 +10,7 @@ use fasthub_win::{pins::set_aside, system::write_whole};
 use windows::{
     core::{w, Interface, Result, GUID, HSTRING},
     Win32::{
-        Foundation::{E_FAIL, HGLOBAL, HWND},
+        Foundation::{ERROR_CANCELLED, E_FAIL, HGLOBAL, HWND},
         Graphics::Imaging::{
             CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, IWICImagingFactory,
             WICBitmapEncoderNoCache,
@@ -48,6 +48,11 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
 /// Reads the settings. A damaged file is kept under another name.
 pub fn read_settings(folder: &Path) -> Loaded {
     let loaded = store::read_settings(folder, set_aside, write_whole);
+    if folder.join("settings.json").is_file() {
+        if let Err(error) = store::mark_settings(folder) {
+            fast_log::error("MarkSettings", &error);
+        }
+    }
     for error in &loaded.problems {
         fast_log::error("ReadSettings", error);
     }
@@ -55,34 +60,38 @@ pub fn read_settings(folder: &Path) -> Loaded {
 }
 
 pub fn save_settings(folder: &Path, settings: &Settings) -> io::Result<()> {
+    store::mark_settings(folder)?;
     write_whole(&folder.join("settings.json"), settings.to_text().as_bytes())
 }
 
 /// Lets the user show a program file. None when they changed their mind.
-pub fn choose_program(owner: HWND, name: &str) -> Option<String> {
+pub fn choose_program(owner: HWND, name: &str) -> Result<Option<String>> {
     let filter = [COMDLG_FILTERSPEC { pszName: w!("程式"), pszSpec: w!("*.exe") }];
     let title = HSTRING::from(format!("{name} 在哪裡？"));
     // SAFETY: the texts live through the calls.
     unsafe {
-        let dialog: IFileOpenDialog = create(&FileOpenDialog).ok()?;
-        dialog.SetFileTypes(&filter).ok()?;
-        dialog.SetTitle(&title).ok()?;
-        ask(&dialog.cast().ok()?, owner)
+        let dialog: IFileOpenDialog = create(&FileOpenDialog)?;
+        dialog.SetFileTypes(&filter)?;
+        dialog.SetTitle(&title)?;
+        ask(&dialog.cast()?, owner)
     }
 }
 
 /// Lets the user choose where a picture goes, and writes it there as PNG. None when they changed their mind.
 pub fn save_picture(owner: HWND, image: &Image, name: &str) -> Option<Result<()>> {
+    choose_picture(owner, name).transpose().map(|file| file.and_then(|file| write_png(image, &file)))
+}
+
+fn choose_picture(owner: HWND, name: &str) -> Result<Option<String>> {
     let filter = [COMDLG_FILTERSPEC { pszName: w!("PNG 圖片"), pszSpec: w!("*.png") }];
     // SAFETY: the texts live through the calls.
-    let file = unsafe {
-        let dialog: IFileSaveDialog = create(&FileSaveDialog).ok()?;
-        dialog.SetFileTypes(&filter).ok()?;
-        dialog.SetDefaultExtension(w!("png")).ok()?;
-        dialog.SetFileName(&HSTRING::from(name)).ok()?;
-        ask(&dialog.cast().ok()?, owner)?
-    };
-    Some(write_png(image, &file))
+    unsafe {
+        let dialog: IFileSaveDialog = create(&FileSaveDialog)?;
+        dialog.SetFileTypes(&filter)?;
+        dialog.SetDefaultExtension(w!("png"))?;
+        dialog.SetFileName(&HSTRING::from(name))?;
+        ask(&dialog.cast()?, owner)
+    }
 }
 
 fn create<T: Interface>(class: &GUID) -> Result<T> {
@@ -90,17 +99,32 @@ fn create<T: Interface>(class: &GUID) -> Result<T> {
     unsafe { CoCreateInstance(class, None, CLSCTX_INPROC_SERVER) }
 }
 
-fn ask(dialog: &IFileDialog, owner: HWND) -> Option<String> {
+fn selected(result: Result<()>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[test]
+fn only_cancel_is_silent() {
+    assert!(selected(Ok(())).unwrap());
+    assert!(!selected(Err(ERROR_CANCELLED.to_hresult().into())).unwrap());
+    assert_eq!(selected(Err(E_FAIL.into())).unwrap_err().code(), E_FAIL);
+}
+
+fn ask(dialog: &IFileDialog, owner: HWND) -> Result<Option<String>> {
     // SAFETY: the text ends with zero and is freed once it was copied.
     unsafe {
-        dialog
-            .SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT)
-            .ok()?;
-        dialog.Show(Some(owner)).ok()?;
-        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let text = path.to_string().ok();
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT)?;
+        if !selected(dialog.Show(Some(owner)))? {
+            return Ok(None);
+        }
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
         CoTaskMemFree(Some(path.0.cast()));
-        text
+        text.map(Some).map_err(|_| E_FAIL.into())
     }
 }
 

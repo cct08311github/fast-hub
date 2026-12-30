@@ -17,6 +17,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True  # no __pycache__ in the source folder
@@ -27,7 +28,8 @@ CHECKED_HERE = {"FastSetup", "FastHub"}
 # The same rules as in crates/setup-core/src/release.rs, so that nothing is signed that would be refused.
 PRODUCTS = {"FastSetup", "FastHub", "FastPdf", "FastEdit", "FastFiles", "FastRemote", "FastNotes", "FastVault"}
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}")
-PART = re.compile(r"(?!(CON|PRN|AUX|NUL|COM.|LPT.)(\.|$))[A-Za-z0-9_-]([A-Za-z0-9._-]*[A-Za-z0-9_-])?", re.IGNORECASE)
+PART = re.compile(r"(?!(CON|PRN|AUX|NUL|COM.|LPT.)(\.|$))[A-Za-z0-9_-]([A-Za-z0-9._-]*[A-Za-z0-9_-])?",
+                  re.IGNORECASE | re.ASCII)
 
 
 def check(product, version, archive, files):
@@ -36,6 +38,7 @@ def check(product, version, archive, files):
     rules = {
         "the product": product in PRODUCTS,
         "the version": VERSION.fullmatch(version),
+        "the main program": f"{product}.exe" in names,
         "the number of files": 1 <= len(names) <= 5_000 and (product != "FastSetup" or names == ["FastSetup.exe"]),
         "names that differ only in upper and lower case": len({n.lower() for n in names}) == len(names),
         "the size": archive["size"] <= 1 << 30 and sum(file["size"] for file in files) <= 4 << 30,
@@ -71,7 +74,7 @@ def describe(data):
     return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, files
 
 
-def unfit(product, folder, packed):
+def unfit(product, version, folder, packed):
     """Why the packed files must not be released. Looks at the bytes in the archive, which are what is signed."""
     reasons = []
     with zipfile.ZipFile(io.BytesIO(packed)) as archive:
@@ -81,9 +84,12 @@ def unfit(product, folder, packed):
                 reasons.append(f"{name}: takes releases signed with a test key")
             if product not in CHECKED_HERE or not name.lower().endswith((".exe", ".dll")):
                 continue
-            has_symbols = (folder / name).with_suffix(".pdb").is_file()
+            symbols = (folder / name).with_suffix(".pdb")
             try:
-                found = check_exe.problems(data, pathlib.PurePosixPath(name).name, has_symbols)
+                pair = {}
+                if name == f"{product}.exe":
+                    pair = {"expected_version": version, "pdb": symbols.read_bytes()}
+                found = check_exe.problems(data, pathlib.PurePosixPath(name).name, symbols.is_file(), **pair)
             except (Exception, SystemExit) as error:
                 found = [f"could not be checked ({error!r})"]
             reasons += [f"{name}: {problem}" for problem in found]
@@ -102,39 +108,65 @@ def plain(der):
     return numbers
 
 
+def write_new(path, data):
+    # If creation fails, the file belongs to someone else and must not be removed.
+    output = path.open("xb")
+    try:
+        with output:
+            output.write(data)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def main():
     arguments = sys.argv[1:]
     is_test = arguments[:1] == ["--test"]
     if is_test:
         del arguments[0]
-    split = arguments.index("--")
-    product, version, folder, to = arguments[:split]
-    folder, to = pathlib.Path(folder), pathlib.Path(to)
+    if len(arguments) < 6 or arguments[4] != "--" or not arguments[5]:
+        sys.exit(__doc__)
+    product, version, folder, to = arguments[:4]
+    command = arguments[5:]
+    # Neither field may be used as part of an output path before it is validated.
+    if product not in PRODUCTS:
+        sys.exit("not signed because of the product")
+    if not VERSION.fullmatch(version):
+        sys.exit("not signed because of the version")
+    folder, to = pathlib.Path(folder).resolve(), pathlib.Path(to).resolve()
+    if not folder.is_dir():
+        sys.exit("not signed because the source is not a folder")
+    # A different spelling of a directory may still denote the same place on this volume.
+    if to.is_relative_to(folder) or any(p.exists() and p.samefile(folder) for p in (to, *to.parents)):
+        sys.exit("the output folder must be outside the source")
     to.mkdir(parents=True, exist_ok=True)
     archive = to / f"{product}-{version}.zip"
     signed = to / f"{product}-{version}.fastsig"
-    # One from an earlier run would not fit the new archive.
-    signed.unlink(missing_ok=True)
-    try:
-        pack(folder, archive)
+    # Validate in a separate directory. A bad input must not displace an earlier build.
+    with tempfile.TemporaryDirectory(dir=to) as storage:
+        staged = pathlib.Path(storage) / archive.name
+        pack(folder, staged)
         # Read once, so that what is described, checked and signed is the same bytes.
-        data = archive.read_bytes()
+        data = staged.read_bytes()
         about, files = describe(data)
         check(product, version, about, files)
         if is_test:
             print("TEST RELEASE: the programs were not checked", file=sys.stderr)
-        elif reasons := unfit(product, folder, data):
+        elif reasons := unfit(product, version, folder, data):
             sys.exit("not signed because of " + "; ".join(reasons))
         release = {"product": product, "version": version, "archive": about, "files": files}
         text = json.dumps(release, separators=(",", ":")).encode()
-        command = arguments[split + 1:]
+        # Neither a complete release nor one half of an interrupted release belongs to this run.
+        if any(path.exists() or path.is_symlink() for path in (archive, signed)):
+            sys.exit("not signed: use a new output folder for an existing version")
         signature = subprocess.run(command, input=FIRST_LINE + text, stdout=subprocess.PIPE, check=True).stdout
-        signed.write_bytes(FIRST_LINE + plain(signature).hex().encode() + b"\n" + text)
-    except BaseException:
-        # An archive without its signature is no release, and must not be taken for one.
-        archive.unlink(missing_ok=True)
-        signed.unlink(missing_ok=True)
-        raise
+        proof = FIRST_LINE + plain(signature).hex().encode() + b"\n" + text
+        write_new(archive, data)
+        try:
+            write_new(signed, proof)
+        except BaseException:
+            archive.unlink(missing_ok=True)
+            raise
     print(f"{archive.name}  {about['sha256']}")
 
 

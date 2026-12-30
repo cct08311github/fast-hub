@@ -179,9 +179,18 @@ fn isolated_session() {
         hosted || std::env::var("FASTHUB_DISPOSABLE").as_deref() == Ok("1"),
         "requires a disposable Windows desktop"
     );
-    for name in
-        ["FastHub", "FastSetup", "FastFiles", "FastEdit", "FastPdf", "FastRemote", "FastNotes", "FastVault", "notepad"]
-    {
+    for name in [
+        "FastHub",
+        "FastSetup",
+        "FastOcr",
+        "FastFiles",
+        "FastEdit",
+        "FastPdf",
+        "FastRemote",
+        "FastNotes",
+        "FastVault",
+        "notepad",
+    ] {
         assert_eq!(fasthub_win::system::is_running(&format!("{name}.exe")), Some(false), "close {name} first");
     }
     assert!(window(HUB).is_none() && window(w!("Notepad")).is_none());
@@ -229,6 +238,7 @@ fn lay_out() -> Folder {
         ("FastNotes", &pretend),
         ("FastVault", &pretend),
         ("FastSetup", &pretend),
+        ("FastOcr", &pretend),
     ] {
         fs::create_dir_all(folder.0.join(tool)).unwrap();
         fs::copy(program, folder.file(tool)).unwrap();
@@ -256,6 +266,8 @@ impl Drop for Cleared {
     fn drop(&mut self) {
         _ = fs::remove_file(&self.link);
         _ = fs::remove_file(&self.settings);
+        _ = fs::remove_file(self.settings.with_extension("used"));
+        _ = fs::remove_file(self.settings.with_file_name("profile.lock"));
     }
 }
 
@@ -279,6 +291,53 @@ fn copied_as<T>(format: u32, read: impl FnOnce(&[u8]) -> Option<T>) -> Option<T>
     }
 }
 
+/// Use a known non-black patch as the source of the mask in both output tests.
+struct WhitePatch(HWND);
+
+impl WhitePatch {
+    fn show() -> Self {
+        use fasthub_core::capture::{cut, Rect};
+        use windows::Win32::{
+            Graphics::{Dwm::DwmFlush, Gdi::UpdateWindow},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+            },
+        };
+        // SAFETY: a built-in STATIC control with SS_WHITERECT. No pointers beyond the calls.
+        let patch = unsafe {
+            let window = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                w!("STATIC"),
+                None,
+                WS_POPUP | WS_VISIBLE | WINDOW_STYLE(6),
+                80,
+                80,
+                260,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            _ = UpdateWindow(window);
+            _ = DwmFlush();
+            Self(window)
+        };
+        let screens = fasthub_win::screen::screens().unwrap();
+        let region = cut(&screens, &Rect::new(110, 110, 181, 141).unwrap()).unwrap();
+        assert!(region.pixels().chunks_exact(3).all(|pixel| pixel != [0; 3]));
+        patch
+    }
+}
+
+impl Drop for WhitePatch {
+    fn drop(&mut self) {
+        // SAFETY: only the control created on this test thread.
+        _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
 const HUB: PCWSTR = w!("FastHub");
 const CAPTURE: PCWSTR = w!("FastHubCapture");
 const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
@@ -290,16 +349,15 @@ fn like_a_user() {
     let link = known_folder(&FOLDERID_Programs).join("FastHub.lnk");
     let home = known_folder(&FOLDERID_LocalAppData).join("FastHub");
     let settings = home.join("settings.json");
-    for path in [&link, &settings, &home.join("settings.new"), &home.join("pins.dat")] {
+    for path in [&link, &settings, &home.join("settings.new"), &home.join("pins.dat"), &home.join("profile.lock")] {
         assert_eq!(path.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
     if home.try_exists().unwrap() {
         assert!(home.symlink_metadata().unwrap().is_dir());
-        assert!(!fs::read_dir(&home).unwrap().any(|item| item
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("settings.")));
+        assert!(!fs::read_dir(&home).unwrap().any(|item| {
+            let name = item.unwrap().file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("settings.") || name.starts_with("pins.")
+        }));
     }
     let folder = lay_out();
     let cleanup = Cleared { link: link.clone(), settings: settings.clone() };
@@ -457,7 +515,8 @@ fn portable(folder: &Folder, link: &Path) {
     soon("the window closes", || is_gone(HUB));
     soon("the panel closes", || !has_room || folder.asked("FastNotes").contains("HideResults"));
 
-    // A screenshot sent to FastNotes.
+    // A screenshot sent to FastNotes. Force a refusal first and explicitly retry without redrawing the mask.
+    let patch = WhitePatch::show();
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
     press(&[VK_F2]);
@@ -469,8 +528,16 @@ fn portable(folder: &Folder, link: &Path) {
     drag((100, 100), (300, 200));
     drag((120, 120), (180, 140));
     press(&[VK_CONTROL, letter(b'n')]);
+    soon("the refusal keeps the capture", || {
+        window(CAPTURE).is_some_and(|window| text_of(window).contains("未接受圖片"))
+    });
+    assert!(is_in_front(CAPTURE));
+    assert!(folder.asked("FastNotes").contains("Capture covered=true first=true"));
+    press(&[VK_CONTROL, letter(b'n')]);
     soon("it is gone", || is_gone(CAPTURE));
-    soon("the picture arrives", || folder.asked("FastNotes").contains("Capture(Capture"));
+    let notes = folder.asked("FastNotes");
+    assert!(notes.contains("Capture covered=true first=false"));
+    assert_eq!(notes.matches("Capture covered=").count(), 2);
 
     // And one that is copied: what is covered is gone from what other programs get.
     press(&OPEN);
@@ -490,6 +557,15 @@ fn portable(folder: &Folder, link: &Path) {
     assert!(is_in_front(CAPTURE));
     // SAFETY: no conditions.
     assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
+    while_busy(|| {
+        press(&[VK_CONTROL, letter(b'c')]);
+        soon("a busy clipboard keeps the capture", || {
+            window(CAPTURE).is_some_and(|window| text_of(window).contains("無法寫入剪貼簿"))
+        });
+        assert!(is_in_front(CAPTURE));
+        // SAFETY: no conditions.
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
+    });
     press(&[VK_CONTROL, letter(b'c')]);
     soon("it is gone", || is_gone(CAPTURE));
     let mut copied = None;
@@ -499,6 +575,9 @@ fn portable(folder: &Folder, link: &Path) {
     });
     let copied = copied.unwrap();
     assert_eq!((copied.width(), copied.height()), (201, 101));
+    let unmarked = (10 * copied.width() + 10) * 3;
+    assert_ne!(copied.pixels()[unmarked..unmarked + 3], [0; 3]);
+    drop(patch);
     for y in 20..=40 {
         let row = &copied.pixels()[(y * copied.width() + 20) * 3..][..61 * 3];
         assert!(row.iter().all(|byte| *byte == 0), "row {y} is not covered");
@@ -547,10 +626,17 @@ fn portable(folder: &Folder, link: &Path) {
     b"lock".iter().for_each(|key| press(&[letter(*key)]));
     press(&[VK_RETURN]);
     soon("the notes are locked", || folder.asked("FastNotes").contains("Lock"));
+    // SAFETY: no conditions.
+    let after_lock = unsafe { GetClipboardSequenceNumber() };
+    let original = text_of(edit);
     press(&[VK_F1]);
     press(&[VK_DOWN]);
     press(&[VK_RETURN]);
+    sleep(Duration::from_millis(350));
     assert!(is_in_front(HUB), "there is nothing to paste");
+    assert_eq!(text_of(edit), original);
+    // SAFETY: no conditions.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, after_lock);
     press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
 
@@ -613,6 +699,8 @@ fn portable(folder: &Folder, link: &Path) {
     assert!(hub.0.try_wait().unwrap().is_none(), "the first one still runs");
     assert!(notepad.0.try_wait().unwrap().is_none());
     assert!(tools.iter_mut().all(|(_, child)| child.0.try_wait().unwrap().is_none()));
+    let reader = folder.0.join("FastOcr");
+    assert!(!reader.join("asked.txt").try_exists().unwrap() && !reader.join("opened.txt").try_exists().unwrap());
     assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
 }
 
@@ -761,8 +849,8 @@ fn synthetic_text() {
         let (send, jobs) = std::sync::mpsc::sync_channel(1);
         // SAFETY: no pointers. Everything is on this thread.
         let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
-        open_capture(blank().with_ocr(send), fast_ui::theme::DARK, d2d.clone(), |_| {}).unwrap();
-        assert!(open_capture(blank(), fast_ui::theme::DARK, d2d, |_| {}).is_err());
+        open_capture(blank().with_ocr(send), fast_ui::theme::DARK, d2d.clone()).unwrap();
+        assert!(open_capture(blank(), fast_ui::theme::DARK, d2d).is_err());
         let window = window(CAPTURE).unwrap();
         let mut pid = 0;
         // SAFETY: pid is writable. Only send keys to the window made here.

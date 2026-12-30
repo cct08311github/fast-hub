@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fasthub_core::{
@@ -39,12 +39,28 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+fn disposable_desktop() {
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted");
+    assert!(
+        hosted || std::env::var("FASTHUB_DISPOSABLE").as_deref() == Ok("1"),
+        "requires a disposable Windows desktop"
+    );
+}
+
+fn open_clipboard(window: HWND) {
+    let start = Instant::now();
+    // SAFETY: this thread created the window. The caller closes the clipboard.
+    while unsafe { OpenClipboard(window) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "clipboard busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Copies the way any program would.
 fn copy(window: HWND, formats: &[(u32, &[u8])]) {
     unsafe {
-        while OpenClipboard(window) == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        open_clipboard(window);
         assert_ne!(EmptyClipboard(), 0);
         for (format, bytes) in formats {
             let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
@@ -62,9 +78,7 @@ fn copy(window: HWND, formats: &[(u32, &[u8])]) {
 /// What another program would find.
 fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
     unsafe {
-        while OpenClipboard(window) == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        open_clipboard(window);
         let handle = GetClipboardData(format);
         let bytes = (!handle.is_null()).then(|| {
             let bytes = std::slice::from_raw_parts(GlobalLock(handle).cast::<u8>(), GlobalSize(handle)).to_vec();
@@ -78,6 +92,7 @@ fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
 
 #[test]
 fn clipboard() {
+    disposable_desktop();
     let window = unsafe {
         let class = wide("STATIC");
         CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null())
@@ -120,6 +135,12 @@ fn clipboard() {
         marked("CanUploadToCloudClipboard", &value.to_le_bytes());
         assert!(matches!(next(), Event::Copied { local_only, .. } if local_only == (value != 1)));
     }
+    marked("CanUploadToCloudClipboard", &[1, 0, 0, 0, 7, 8, 9, 10]);
+    assert!(matches!(next(), Event::Copied { local_only: false, .. }));
+    let mut excessive = [0; 65];
+    excessive[0] = 1;
+    marked("CanUploadToCloudClipboard", &excessive);
+    assert!(matches!(next(), Event::Copied { local_only: true, .. }));
 
     also_not.lock().unwrap().push(own_name);
     // Also after a thread ended while it held the list.
@@ -232,6 +253,7 @@ fn clipboard() {
 
 #[test]
 fn screens() {
+    disposable_desktop();
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let screens = screen::screens().unwrap();
     let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();

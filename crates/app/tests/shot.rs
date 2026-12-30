@@ -384,6 +384,53 @@ fn the_selected_tool_mark_fits_between_rows() {
 }
 
 #[test]
+fn failed_deliveries_keep_the_marks_and_an_uncertain_note_cannot_be_sent_twice() {
+    let mut picker = picker();
+    drag(&mut picker, (100, 100), (200, 200));
+    drag(&mut picker, (120, 120), (140, 130));
+    let image = copied(&mut picker);
+    assert_eq!(pixel(&image, 30, 25), BLACK);
+    assert!(picker.begin_output(1, "複製中"));
+    assert!(!picker.begin_output(2, "送出中"));
+    for what in [Do::Note, Do::Save, Do::Undo, Do::Enter, Do::Copy] {
+        assert_eq!(picker.act(what), None);
+    }
+    drag(&mut picker, (160, 160), (170, 170));
+    picker.output_failed(1, "忙碌", false);
+    assert_eq!(picker.act(Do::Note), Some(End::Note(image.clone())));
+    assert!(picker.begin_output(2, "送出中"));
+    picker.output_failed(1, "舊回覆", false);
+    assert_eq!(picker.output(), Some(2));
+    assert_eq!(picker.act(Do::Back), Some(End::Nothing));
+    picker.output_failed(2, "請先確認", true);
+    assert_eq!(picker.act(Do::Note), None);
+    assert_eq!(copied(&mut picker), image);
+    assert!(picker.begin_output(3, "複製中"));
+    picker.output_failed(3, "忙碌", false);
+    assert_eq!(picker.act(Do::Note), None);
+    assert_eq!(picker.act(Do::Save), Some(End::Save(image)));
+    picker.act(Do::Back);
+    picker.act(Do::Enter);
+    assert!(matches!(picker.act(Do::Note), Some(End::Note(_))));
+}
+
+#[test]
+fn ordinary_choosing_and_editing_hints_wrap_on_a_narrow_screen() {
+    use fast_ui::paint::Shape;
+    let area = Rect::new(0, 0, 288, 800).unwrap();
+    let screen = Screen { area, image: Image::black(288, 800).unwrap() };
+    let mut picker = Picker::new(vec![screen], vec![], Point { x: 1, y: 1 }).unwrap();
+    for words in ["拖曳選範圍", "拖曳可遮蓋"] {
+        let mut painter = Painter::new(DARK, 1.5, &Plain);
+        picker.paint(&mut painter, &Plain, 1.5);
+        assert!(painter.finish().iter().any(
+            |s| matches!(s, Shape::Text(t) if t.text().contains(words) && t.wraps() && t.rect().right() <= 192.0)
+        ));
+        picker.act(Do::Enter);
+    }
+}
+
+#[test]
 fn a_long_copy_notice_wraps_on_a_narrow_screen() {
     use fast_ui::paint::{Font, Shape};
     let screen = Screen { area: Rect::new(0, 0, 288, 480).unwrap(), image: Image::black(288, 480).unwrap() };

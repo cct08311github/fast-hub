@@ -164,11 +164,12 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
         return None;
     }
     *last = state;
-    if open.has(open.named(OWN)) {
+    let [own, exclude, previous] = [OWN, EXCLUDE, EXCLUDE_BEFORE].map(|name| open.named(name));
+    if own == 0 || exclude == 0 || previous == 0 || open.has(own) {
         return None;
     }
     let offer = Offer {
-        is_excluded: open.has(open.named(EXCLUDE)) || open.has(open.named(EXCLUDE_BEFORE)),
+        is_excluded: open.has(exclude) || open.has(previous),
         history_mark: open.mark(HISTORY),
         program: owner_program(),
     };
@@ -202,12 +203,27 @@ pub fn sequence() -> u32 {
 
 /// Puts something on the clipboard, for pasting an entry. `owner` is a window of the calling thread. What is secret
 /// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
-pub fn put(owner: Window, content: &Content, privacy: Privacy) -> io::Result<u32> {
-    let mut open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
-    match replace(&mut open, content, privacy, |_| true) {
-        Ok(_) => Ok(sequence()),
-        Err(WriteError::Before(error) | WriteError::After(error)) => Err(error),
+pub fn put(owner: Window, content: &Content, privacy: Privacy) -> Result<u32, WriteError> {
+    put_if_current(owner, content, privacy, || true)
+}
+
+/// Check the selection after acquiring the clipboard and again immediately before writing the pixels.
+pub fn put_if_current(
+    owner: Window,
+    content: &Content,
+    privacy: Privacy,
+    mut wanted: impl FnMut() -> bool,
+) -> Result<u32, WriteError> {
+    let mut open = Open::new(owner.raw()).ok_or_else(|| WriteError::Before(io::Error::last_os_error()))?;
+    if !replace(&mut open, content, privacy, |_| wanted())? {
+        return Err(WriteError::Before(io::ErrorKind::Interrupted.into()));
     }
+    // Closing can add synthesized formats and advance the sequence. Only return the closed state
+    // while the owner is still this window. Zero prevents an unverified automatic paste.
+    drop(open);
+    let written = sequence();
+    // SAFETY: no conditions.
+    Ok(if unsafe { GetClipboardOwner() } == owner.raw() { written } else { 0 })
 }
 
 /// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
@@ -268,7 +284,7 @@ trait Destination {
 
 /// Failures before and after Windows accepts EmptyClipboard have different consequences.
 #[derive(Debug)]
-enum WriteError {
+pub enum WriteError {
     Before(io::Error),
     After(io::Error),
 }
@@ -363,12 +379,7 @@ impl Open {
         if format == 0 {
             return Some(Vec::new());
         }
-        self.has(format).then(|| {
-            self.bytes(format, 64, |block| block.get(..4).unwrap_or_default().to_vec())
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-        })
+        self.has(format).then(|| self.bytes(format, 64, mark_bytes).ok().flatten().unwrap_or_default())
     }
 
     fn has(&self, format: u32) -> bool {
@@ -485,6 +496,10 @@ impl Destination for Open {
     }
 }
 
+fn mark_bytes(block: &[u8]) -> Vec<u8> {
+    block.get(..4).unwrap_or_default().to_vec()
+}
+
 impl Drop for Open {
     fn drop(&mut self) {
         // SAFETY: opened by this thread.
@@ -504,6 +519,14 @@ mod tests {
 
     const OLD: Format = Format::Data(CF_DIB);
     const TEXT: Format = Format::Data(CF_UNICODETEXT);
+
+    #[test]
+    fn a_short_mark_does_not_grant_permission() {
+        for length in 0..4 {
+            assert!(mark_bytes(&[1, 0, 0, 0][..length]).is_empty());
+        }
+        assert_eq!(mark_bytes(&[1, 0, 0, 0, 7, 8]), [1, 0, 0, 0]);
+    }
 
     #[test]
     fn a_failed_transfer_keeps_the_block_for_erasure() {

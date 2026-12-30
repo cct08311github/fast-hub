@@ -156,6 +156,10 @@ fn pins() {
     let pins = pin(text("您好，附件請查收。")).unwrap();
     let bytes = pins.to_bytes();
     assert_eq!(Pins::from_bytes(&bytes), Some(pins));
+    let example = pin(text(r#"{"password":"******","user":"bob"}"#)).unwrap();
+    let reopened = Pins::from_bytes(&example.to_bytes()).unwrap();
+    assert_eq!(reopened, example);
+    assert!(!reopened.is_covered(0));
     // Cut off anywhere but between two entries, the file is refused as a whole.
     for end in 0..bytes.len() {
         assert_eq!(Pins::from_bytes(&bytes[..end]).is_some(), end == 4, "{end}");

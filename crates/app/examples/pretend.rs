@@ -9,7 +9,19 @@ fn main() {
     use fasthub_core::settings::TOOLS;
     use serde_json::json;
 
-    struct Pretend(Program);
+    struct Pretend(Program, std::sync::atomic::AtomicBool);
+
+    // Each three-byte BGR pixel maps to exactly four base64 characters. Do not log any picture data.
+    fn covered(image: &fast_protocol::Image) -> bool {
+        if (image.width, image.height) != (201, 101) || image.pixels.len() != 201 * 101 * 4 {
+            return false;
+        }
+        let black = |x, y| {
+            let offset: usize = (y * 201usize + x) * 4;
+            &image.pixels.as_bytes()[offset..offset + 4] == b"AAAA"
+        };
+        (20..=40).all(|y| (20..=80).all(|x| black(x, y))) && !black(10, 10)
+    }
 
     impl Receiver for Pretend {
         fn offers(&self, _: &str) -> bool {
@@ -19,7 +31,12 @@ fn main() {
         fn take(&self, request: Request, _caller: u32) -> Answer {
             let action = request.action;
             let mut out = std::io::stdout();
-            // Pictures are long.
+            if let Action::Capture(capture) = &action {
+                let checked = capture.image.as_ref().is_some_and(covered);
+                let first = !self.1.swap(true, std::sync::atomic::Ordering::SeqCst);
+                _ = writeln!(out, "Capture covered={checked} first={first}").and_then(|()| out.flush());
+                return if first { Code::BUSY } else { Code::TAKEN }.into();
+            }
             let words: String = format!("{action:?}").chars().take(300).collect();
             _ = writeln!(out, "{words}").and_then(|()| out.flush());
             let Action::Search(search) = action else { return Code::TAKEN.into() };
@@ -39,7 +56,7 @@ fn main() {
     }
 
     let own = std::env::current_exe().expect("a program has a file");
-    if own.file_stem().is_some_and(|name| name == "FastVault") {
+    if own.file_stem().is_some_and(|name| name == "FastVault" || name == "FastOcr") {
         let note = if std::env::args_os().nth(1).is_none() { "opened.txt" } else { "asked.txt" };
         std::fs::write(own.with_file_name(note), []).expect("the folder can be written");
         return;
@@ -55,7 +72,7 @@ fn main() {
     }
     let is_own = |tool: &Program| own.file_stem().is_some_and(|name| name == tool.name());
     let tool = TOOLS.into_iter().find(is_own).expect("copy this to the name of a tool first");
-    let _server = Server::start(tool, Arc::new(Pretend(tool))).expect("the tool runs already");
+    let _server = Server::start(tool, Arc::new(Pretend(tool, false.into()))).expect("the tool runs already");
     std::fs::write(own.with_file_name("ready"), []).expect("announce the test listener");
     loop {
         std::thread::park();

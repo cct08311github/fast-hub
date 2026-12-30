@@ -6,7 +6,7 @@ use std::{
 
 use fasthub::{
     hub::{Act, Entry, Hub, Mode, Press, Setting},
-    store::{read_settings, replace_file, Loaded},
+    store::{mark_settings, read_settings, replace_file, Loaded},
 };
 use fasthub_core::{settings::Settings, when::Time};
 
@@ -45,6 +45,38 @@ fn the_first_use_records() {
         let loaded = read(&folder);
         assert!(records(&loaded) && loaded.may_be_saved && loaded.problems.is_empty());
     }
+}
+
+#[test]
+fn missing_settings_with_evidence_of_a_previous_use_do_not_record() {
+    let folder = folder("gone");
+    fs::write(folder.join("profile.lock"), []).unwrap();
+    assert!(records(&read(&folder)), "the current process holds the lock even on first use");
+    for name in ["pins.dat", "pins.new", "pins.damaged-2", "SETTINGS.NEW", "settings.damaged-1"] {
+        let path = folder.join(name);
+        fs::write(&path, b"kept").unwrap();
+        let loaded = read(&folder);
+        assert!(loaded.are_lost && loaded.may_be_saved && !records(&loaded), "{name}");
+        assert_eq!(fs::read(&path).unwrap(), b"kept");
+        fs::remove_file(path).unwrap();
+    }
+    mark_settings(&folder).unwrap();
+    mark_settings(&folder).unwrap();
+    let loaded = read(&folder);
+    assert!(loaded.are_lost && !records(&loaded));
+    fs::write(folder.join("settings.json"), Settings::default().to_text()).unwrap();
+    assert!(records(&read(&folder)));
+}
+
+#[test]
+#[cfg(windows)]
+fn just_one_session_can_write_the_same_profile() {
+    use fasthub::store::lock_profile;
+    let folder = folder("lock");
+    let first = lock_profile(&folder).unwrap();
+    assert!(lock_profile(&folder).is_err());
+    drop(first);
+    assert!(lock_profile(&folder).is_ok());
 }
 
 #[test]

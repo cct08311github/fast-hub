@@ -133,6 +133,23 @@ fn a_late_answer_opens_nothing_else() {
 }
 
 #[test]
+fn enter_waits_if_a_later_answer_displaces_the_selected_host() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Search, 0, TODAY);
+    let asks = ask(&mut hub, "report");
+    let of = |source| asks.iter().find(|ask| ask.source == source).unwrap().number;
+    let items = |count| Reply::Items((0..count).map(|i| item(&format!("id{i}"), &format!("report-{i}"))).collect());
+    hub.answered(Source::Hosts, of(Source::Hosts), items(10), 1500);
+    for _ in 0..4 {
+        hub.press(Press::Move(Key::Down), 1501);
+    }
+    hub.answered(Source::Files, of(Source::Files), items(20), 1600);
+    assert!(hub.press(Press::Enter, 1601).is_empty());
+    assert!(hub.press(Press::Enter, 1999).is_empty());
+    assert_eq!(errand(&hub.press(Press::Enter, 2000)).tool, Program::FastFiles);
+}
+
+#[test]
 fn nothing_found_stays_after_closing() {
     let mut hub = open(Mode::Search);
     let asks = ask(&mut hub, "report");
@@ -207,7 +224,7 @@ fn a_secret_ends_by_itself() {
 
 #[test]
 fn no_cloud_follows_paste_copy_pin_unpin_and_duplicate() {
-    let mut hub = hub();
+    let mut hub = hub_without_setup();
     hub.received(text("local example"), None, true, 1, 100);
     hub.copied(text("local example"), None, 2, 110);
     hub.open(Mode::Clipboard, 200, TODAY);
@@ -215,7 +232,13 @@ fn no_cloud_follows_paste_copy_pin_unpin_and_duplicate() {
     let copy = [Act::Copy { content: text("local example"), privacy: Privacy::LocalOnly }];
     assert_eq!(hub.press(Press::Enter, 200), paste);
     assert_eq!(hub.press(Press::CtrlEnter, 201), copy);
+    // A manual note goes to the local program. Its capture request never changes clipboard permissions.
+    let note = errand(&hub.press(Press::Note, 201));
+    assert!(matches!(&note.action, Action::Capture(c) if c.text.as_deref() == Some("local example")));
+    hub.ended(&note, Outcome::Taken, 202);
     assert_eq!(hub.press(Press::Pin, 202), [Act::SavePins]);
+    let pins = Pins::from_bytes(&hub.pins().unwrap().to_bytes()).unwrap();
+    hub.set_pins(Some(pins));
     go_to(&mut hub, |entry| matches!(entry, Entry::Pin(_)));
     assert_eq!(hub.press(Press::CtrlEnter, 203), copy);
     assert_eq!(hub.press(Press::Pin, 204), [Act::SavePins]);
@@ -265,15 +288,27 @@ fn a_damaged_file_of_pins_is_not_written_over() {
 }
 
 #[test]
-fn a_failed_listener_is_shown_as_off_and_can_be_retried() {
-    let mut hub = open(Mode::Settings);
+fn a_failed_listener_can_be_retried_or_switched_off() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
     hub.watcher_failed(true);
     assert!(hub.settings().records && !hub.records());
     assert!(painted_text(&mut hub).iter().any(|word| word.contains("重試")));
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::RetryRecords));
+    assert_eq!(hub.press(Press::Enter, 0), [Act::RetryWatcher]);
+    assert!(hub.settings().records && !hub.records());
+    hub.watcher_failed(false);
+    assert!(hub.records());
+    hub.watcher_failed(true);
     go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
     assert_eq!(hub.press(Press::Enter, 0), [Act::Save]);
-    assert!(hub.settings().records);
+    assert!(!hub.settings().records && !hub.records());
+    assert!(!Settings::from_text(&hub.settings().to_text()).unwrap().records);
+    hub.watcher_failed(true);
+    assert!(!hub.rows.entries().any(|entry| *entry == Entry::Setting(Setting::RetryRecords)));
     hub.watcher_failed(false);
+    assert!(!hub.records());
+    assert_eq!(hub.set_records(true), [Act::Save]);
     assert!(hub.records());
 }
 
@@ -379,7 +414,23 @@ fn a_tool_that_is_missing_is_told() {
     assert!(hub.notice().unwrap().contains("找不到 FastNotes"));
     let image = Image::black(4, 4).unwrap();
     hub.closed();
-    assert!(matches!(&hub.send_shot(&image, 0)[..], [Act::Tell(_)]));
+    assert!(hub.send_shot(&image, 0).unwrap_err().contains("找不到 FastNotes"));
+}
+
+#[test]
+fn oversized_pictures_are_refused_before_encoding_and_a_smaller_selection_still_works() {
+    let mut hub = hub_without_setup();
+    let large = Image::black(4096, 2048).unwrap();
+    assert!(hub.send_shot(&large, 0).unwrap_err().contains("圖片太大"));
+    hub.copied(Content::Image(large), None, 1, 0);
+    hub.open(Mode::Clipboard, 10, TODAY);
+    assert!(hub.press(Press::Note, 20).is_empty());
+    assert!(hub.notice().unwrap().contains("圖片太大"));
+    hub.closed();
+    let small = Image::black(32, 16).unwrap();
+    let sent = hub.send_shot(&small, 30).unwrap();
+    assert!(matches!(&sent.action, Action::Capture(capture) if capture.image == Some(small.to_message())));
+    assert!(matches!(&hub.ended(&sent, Outcome::Taken, 40)[..], [Act::Tell(_)]));
 }
 
 #[test]
@@ -693,12 +744,14 @@ fn a_lock_without_a_number_drops_copies_for_a_while_and_says_so() {
 #[test]
 fn locking_from_the_search_asks_for_the_number_of_the_clipboard() {
     let mut hub = open(Mode::Search);
+    let pending = errand(&hub.press(Press::F3, 0));
     hub.typed("lock", 0);
     go_to(&mut hub, |entry| matches!(entry, Entry::Line(line) if format!("{line:?}").contains("LockAll")));
     // Not opened while the text is still new to the search.
     let at = hub.next_time(0).unwrap();
     hub.tick(at);
     assert_eq!(hub.press(Press::Enter, at), [Act::LockAll]);
+    hub.ended(&pending, Outcome::Taken, at + 1);
 }
 
 #[test]
@@ -768,17 +821,25 @@ fn a_pin_is_only_given_up_when_it_is_back_in_the_list() {
     let pins = Pins::from_bytes(b"FHP1\x08\0\0\0P@ssw0rd").unwrap();
     let mut hub = Hub::new(Settings::default(), Some(pins), TODAY, |time| time);
     hub.open(Mode::Clipboard, 100, TODAY);
-    assert!(matches!(hub.preview(), Preview::Secret));
+    assert!(matches!(hub.preview(), Preview::CoveredPin));
     let words = painted_text(&mut hub);
     assert!(words.iter().all(|word| !word.contains("ssw0rd") && !word.contains("自動清除")));
-    assert!(words.iter().any(|word| word.contains("請取消釘選")));
+    assert!(words.iter().any(|word| word.contains("取消釘選後 30 秒清除")));
     assert!(hub.press(Press::Note, 100).is_empty());
     assert!(matches!(hub.press(Press::Enter, 100)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
-    assert_eq!(hub.press(Press::Pin, 100), [Act::SavePins]);
+    assert!(hub.press(Press::Pin, 100).is_empty());
+    assert!(hub.notice().unwrap().contains("再按"));
+    assert!(hub.press(Press::Pin, 7000).is_empty(), "no late confirmation");
+    hub.press(Press::Move(Key::Down), 7001);
+    assert!(hub.press(Press::Pin, 7002).is_empty());
+    assert_eq!(hub.pins().unwrap().texts().len(), 1);
+    assert_eq!(hub.press(Press::Pin, 7003), [Act::SavePins]);
     assert_eq!(hub.notice(), Some("已取消釘選。看起來像密碼，30 秒後會從清單清除"));
     assert!(matches!(hub.preview(), Preview::Secret));
     assert!(hub.pins().unwrap().texts().is_empty());
-    hub.tick(30_100);
+    hub.tick(37_002);
+    assert!(matches!(hub.preview(), Preview::Secret));
+    hub.tick(37_003);
     assert!(matches!(hub.preview(), Preview::Nothing));
 }
 
@@ -1161,6 +1222,19 @@ fn updates_that_come_elsewhere_are_kept_out_of_the_way() {
 }
 
 const KEYS_HEADING: Entry = Entry::Heading("快速鍵，在任何程式都有效");
+
+#[test]
+fn portable_settings_reject_invalid_locations_and_keep_the_previous_choice() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
+    let file = r"C:\Tools\FastNotes.exe";
+    assert_eq!(hub.located(Program::FastNotes, file.into()), [Act::Save]);
+    for wrong in [r"\\server\FastNotes.exe", "FastNotes.exe", r"C:\Tools\FastNotes.txt"] {
+        assert!(hub.located(Program::FastNotes, wrong.into()).is_empty());
+        assert!(hub.notice().is_some());
+        assert_eq!(hub.settings().tools["FastNotes"], file);
+    }
+}
 
 #[test]
 fn without_fast_setup_nothing_is_said_about_installing() {
