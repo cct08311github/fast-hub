@@ -9,7 +9,7 @@ use std::{
 };
 
 use fasthub_core::{
-    clipboard::{Content, CopyResult, Offer, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
+    clipboard::{Content, CopyResult, Offer, Privacy, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
     image::Image,
 };
 use windows_sys::Win32::{
@@ -53,6 +53,7 @@ pub enum Event {
     Copied {
         content: Content,
         program: Option<String>,
+        local_only: bool,
         state: u32,
     },
     Skipped(Skipped),
@@ -168,14 +169,13 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
     }
     let offer = Offer {
         is_excluded: open.has(open.named(EXCLUDE)) || open.has(open.named(EXCLUDE_BEFORE)),
-        history_mark: open
-            .has(open.named(HISTORY))
-            .then(|| open.bytes(open.named(HISTORY), 64, <[u8]>::to_vec).ok().flatten().unwrap_or_default()),
+        history_mark: open.mark(HISTORY),
         program: owner_program(),
     };
     if let Err(skipped) = offer.check(also_not) {
         return Some(Event::Skipped(skipped));
     }
+    let local_only = open.mark(CLOUD).is_some_and(|mark| mark != 1u32.to_le_bytes());
     let content = if open.has(CF_HDROP) {
         // Names need two bytes for each unit, and less text than bytes comes out.
         open.bytes(CF_HDROP, 2 * MOST_TEXT_BYTES, Content::from_drop)
@@ -188,7 +188,7 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
         return None;
     };
     match content {
-        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program, state }),
+        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program, state, local_only }),
         Err(skipped) => Some(Event::Skipped(skipped)),
     }
 }
@@ -202,9 +202,9 @@ pub fn sequence() -> u32 {
 
 /// Puts something on the clipboard, for pasting an entry. `owner` is a window of the calling thread. What is secret
 /// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
-pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32> {
+pub fn put(owner: Window, content: &Content, privacy: Privacy) -> io::Result<u32> {
     let mut open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
-    match replace(&mut open, content, is_secret, |_| true) {
+    match replace(&mut open, content, privacy, |_| true) {
         Ok(_) => Ok(sequence()),
         Err(WriteError::Before(error) | WriteError::After(error)) => Err(error),
     }
@@ -229,8 +229,9 @@ pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wante
         return CopyResult::Changed;
     }
     // Our own clear changes the sequence. Check focus and cancellation at both points.
-    match replace(&mut open, content, true, |stage| (stage == Stage::BeforeData || sequence() == expected) && wanted())
-    {
+    match replace(&mut open, content, Privacy::Secret, |stage| {
+        (stage == Stage::BeforeData || sequence() == expected) && wanted()
+    }) {
         Ok(true) => CopyResult::Copied,
         Ok(false) => CopyResult::Changed,
         Err(error) => error.copy_result(),
@@ -284,16 +285,19 @@ impl WriteError {
 fn replace(
     open: &mut impl Destination,
     content: &Content,
-    is_secret: bool,
+    privacy: Privacy,
     mut wanted: impl FnMut(Stage) -> bool,
 ) -> Result<bool, WriteError> {
     // Prepare every format before touching the previous content. Only the final block holds user data.
     let mut parts = Vec::with_capacity(5);
     parts.push(open.prepare(Format::Mark(OWN), &[0; 4]).map_err(WriteError::Before)?);
-    if is_secret {
-        for name in [EXCLUDE, HISTORY, CLOUD] {
-            parts.push(open.prepare(Format::Mark(name), &[0; 4]).map_err(WriteError::Before)?);
-        }
+    let marks: &[&str] = match privacy {
+        Privacy::Standard => &[],
+        Privacy::LocalOnly => &[CLOUD],
+        Privacy::Secret => &[EXCLUDE, HISTORY, CLOUD],
+    };
+    for &name in marks {
+        parts.push(open.prepare(Format::Mark(name), &[0; 4]).map_err(WriteError::Before)?);
     }
     let format = match content {
         Content::Text(_) => CF_UNICODETEXT,
@@ -350,6 +354,21 @@ impl Open {
     fn named(&self, name: &str) -> u32 {
         // SAFETY: the text ends with zero and lives through the call.
         unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
+    }
+
+    /// Windows stores a DWORD in a global block that can be larger than four bytes.
+    /// A present but unreadable mark never gives permission.
+    fn mark(&self, name: &str) -> Option<Vec<u8>> {
+        let format = self.named(name);
+        if format == 0 {
+            return Some(Vec::new());
+        }
+        self.has(format).then(|| {
+            self.bytes(format, 64, |block| block.get(..4).unwrap_or_default().to_vec())
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        })
     }
 
     fn has(&self, format: u32) -> bool {
@@ -574,7 +593,7 @@ mod tests {
         for step in 7..=11 {
             let mut target = TestClipboard::new(step);
             target.fail[1] = step + 1;
-            let result = replace(&mut target, &text, true, |_| true);
+            let result = replace(&mut target, &text, Privacy::Secret, |_| true);
             assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(Some(step as i32)));
             assert_eq!(target.step, step + 1);
             assert_eq!(target.contents, marks[..step - 7]);
@@ -582,7 +601,7 @@ mod tests {
         }
         // Cancellation before the data write makes step 11 the attempted cleanup.
         let mut target = TestClipboard::new(11);
-        let result = replace(&mut target, &text, true, |stage| stage == Stage::BeforeClear);
+        let result = replace(&mut target, &text, Privacy::Secret, |stage| stage == Stage::BeforeClear);
         assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
         assert_eq!(target.step, 11);
         assert_eq!(target.contents, marks);
@@ -593,19 +612,19 @@ mod tests {
     fn no_clear_before_preparation_and_no_text_before_all_marks() {
         let text = Content::Text("test".to_owned().into());
         let mut target = TestClipboard::new(0);
-        assert!(!replace(&mut target, &text, true, |_| false).unwrap());
+        assert!(!replace(&mut target, &text, Privacy::Secret, |_| false).unwrap());
         assert_eq!(target.step, 5);
         assert_eq!(target.contents, [OLD]);
         // A reentrant close after the clear must prevent the actual text from reaching the clipboard.
         let mut target = TestClipboard::new(0);
-        let result = replace(&mut target, &text, true, |stage| stage == Stage::BeforeClear);
+        let result = replace(&mut target, &text, Privacy::Secret, |stage| stage == Stage::BeforeClear);
         assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
         assert!(!target.written.contains(&TEXT));
         assert!(target.contents.is_empty());
         // Five preparations, one clear and five writes. Fail each one in turn.
         for fail in 1..=11 {
             let mut target = TestClipboard::new(fail);
-            let error = replace(&mut target, &text, true, |_| true).unwrap_err();
+            let error = replace(&mut target, &text, Privacy::Secret, |_| true).unwrap_err();
             if fail <= 6 {
                 assert_eq!(error.copy_result(), CopyResult::Failed(Some(fail as i32)));
                 assert_eq!(target.contents, [OLD]);
@@ -616,12 +635,20 @@ mod tests {
             assert!(!target.written.contains(&TEXT));
         }
         let mut target = TestClipboard::new(0);
-        assert!(replace(&mut target, &text, true, |_| true).unwrap());
+        assert!(replace(&mut target, &text, Privacy::Secret, |_| true).unwrap());
         let marks = [OWN, EXCLUDE, HISTORY, CLOUD].map(Format::Mark);
         assert_eq!(target.contents[..4], marks);
         assert_eq!(target.contents[4..], [TEXT]);
         let mut ordinary = TestClipboard::new(0);
-        assert!(replace(&mut ordinary, &text, false, |_| true).unwrap());
+        assert!(replace(&mut ordinary, &text, Privacy::Standard, |_| true).unwrap());
         assert_eq!(ordinary.contents, [Format::Mark(OWN), TEXT]);
+        let mut local = TestClipboard::new(0);
+        assert!(replace(&mut local, &text, Privacy::LocalOnly, |_| true).unwrap());
+        assert_eq!(local.contents, [Format::Mark(OWN), Format::Mark(CLOUD), TEXT]);
+        for fail in 1..=7 {
+            let mut target = TestClipboard::new(fail);
+            assert!(replace(&mut target, &text, Privacy::LocalOnly, |_| true).is_err());
+            assert!(!target.written.contains(&TEXT));
+        }
     }
 }

@@ -28,6 +28,14 @@ pub fn shown(text: &str) -> String {
     format!("{front}…{}", back.chars().rev().collect::<String>())
 }
 
+/// Draw the preview with the same marks as the list. Preserve tabs, indentation and line breaks.
+pub fn preview(text: &str) -> Zeroizing<String> {
+    let chars = || text.char_indices().map(|(at, c)| marked(c, text[..at].chars().next_back()));
+    let mut copy = Zeroizing::new(String::with_capacity(chars().map(char::len_utf8).sum()));
+    copy.extend(chars());
+    copy
+}
+
 /// A line offered for pasting must not contain commands, extra line breaks or hidden changes of direction.
 /// Unlike a label, it may not be shortened or have any character silently replaced.
 pub fn is_plain_line(chars: impl Iterator<Item = char>) -> bool {

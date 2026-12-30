@@ -26,7 +26,7 @@ use fast_ui::{
     theme::{Theme, DARK, LIGHT},
 };
 use fasthub_core::{
-    clipboard::Content,
+    clipboard::{Content, Privacy},
     pins::Pins,
     settings::{is_tool_path, Hotkey, TOOLS},
 };
@@ -70,7 +70,7 @@ use windows::{
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
                 VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_LWIN, VK_MENU, VK_NEXT,
-                VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SNAPSHOT, VK_UP,
+                VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_UP,
             },
             WindowsAndMessaging::*,
         },
@@ -112,7 +112,7 @@ const OFFERED: [&str; 1] = ["show"];
 
 pub enum Letter {
     News(News),
-    Clipboard(clipboard::Event),
+    Clipboard(u64, clipboard::Event),
     Show,
     /// What the start menu holds now, see `Hub::start_menu_is`.
     StartMenu {
@@ -198,6 +198,7 @@ struct App {
     may_save_settings: bool,
     pin_file: Option<PinFile>,
     watcher: Option<Watcher>,
+    watch_round: u64,
     never: Arc<Mutex<Vec<String>>>,
     taken: Vec<Slot>,
     later: Vec<Later>,
@@ -259,7 +260,7 @@ fn do_later(what: Later) {
             });
         }
         Later::Menu => {
-            let Some((window, is_recording)) = with(|app| (app.window, app.hub.settings().records)) else { return };
+            let Some((window, is_recording)) = with(|app| (app.window, app.hub.records())) else { return };
             let Some(pick) = tray::menu(window, is_recording) else { return };
             match pick {
                 // SAFETY: a window of this thread.
@@ -342,7 +343,7 @@ fn capture() {
 
 fn captured(end: End) {
     match end {
-        End::Copy(image) => update(|app| match app.copy(&Content::Image(image.clone()), false) {
+        End::Copy(image) => update(|app| match app.copy(&Content::Image(image.clone()), Privacy::Standard) {
             Some(state) => {
                 // Everything else that FastHub copies is in the list already.
                 let acts = app.hub.copied(Content::Image(image), Some("FastHub.exe".into()), state, now());
@@ -420,8 +421,8 @@ impl App {
                 self.tools.ask(ask);
             }
             Act::Run(errand) => self.tools.run(errand),
-            Act::Paste { content, is_secret } => {
-                if self.copy(&content, is_secret).is_none() {
+            Act::Paste { content, privacy } => {
+                if self.copy(&content, privacy).is_none() {
                     return self.hub.say("剪貼簿被別的程式占用，請再試一次");
                 }
                 let is_let_go = keys::wait_for_enter();
@@ -432,8 +433,8 @@ impl App {
                 self.later.push(Later::Paste);
                 return self.hub.closed();
             }
-            Act::Copy { content, is_secret } => {
-                return match self.copy(&content, is_secret) {
+            Act::Copy { content, privacy } => {
+                return match self.copy(&content, privacy) {
                     Some(_) => vec![Act::Close],
                     None => self.hub.say("剪貼簿被別的程式占用，請再試一次"),
                 };
@@ -487,6 +488,9 @@ impl App {
                     Ok(()) => self.hub.set_autostart(is_on),
                     Err(error) => {
                         fast_log::error("Autostart", &error);
+                        if error.kind() == std::io::ErrorKind::InvalidInput {
+                            return self.hub.say("登入啟動的路徑太長，請把 FastHub 移到路徑較短的資料夾");
+                        }
                         return self.hub.say("Windows 不允許變更這項設定");
                     }
                 }
@@ -514,8 +518,8 @@ impl App {
     }
 
     /// The number of the clipboard with the content on it, or nothing when it did not get there.
-    fn copy(&self, content: &Content, is_secret: bool) -> Option<u32> {
-        let done = put(Window(self.window.0 as isize), content, is_secret);
+    fn copy(&self, content: &Content, privacy: Privacy) -> Option<u32> {
+        let done = put(Window(self.window.0 as isize), content, privacy);
         if let Err(error) = &done {
             fast_log::error("Copy", error.raw_os_error().unwrap_or_default());
         }
@@ -540,14 +544,19 @@ impl App {
             self.watcher = None;
         } else if self.watcher.is_none() {
             let mail = self.mail.clone();
-            match Watcher::start(self.never.clone(), move |event| mail.tell(Letter::Clipboard(event))) {
+            self.watch_round += 1;
+            let round = self.watch_round;
+            match Watcher::start(self.never.clone(), move |event| mail.tell(Letter::Clipboard(round, event))) {
                 Ok(watcher) => self.watcher = Some(watcher),
                 Err(error) => {
                     fast_log::error("Watch", &error);
-                    failed.push("Windows 不允許監看剪貼簿，所以沒有記錄");
+                    if is_new {
+                        failed.push("剪貼簿監看未啟動，請到設定重試");
+                    }
                 }
             }
         }
+        self.hub.watcher_failed(settings.records && self.watcher.is_none());
         if failed.is_empty() {
             Vec::new()
         } else {
@@ -610,10 +619,12 @@ impl App {
                 }
                 Letter::News(News::Updates(..)) => {}
                 Letter::News(News::SetupStarted(is_started)) => acts.extend(self.hub.setup_opened(is_started, now())),
-                Letter::Clipboard(clipboard::Event::Copied { content, program, state }) => {
-                    acts.extend(self.hub.copied(content, program, state, now()));
+                // A delayed read can finish after the user stopped and then restarted recording.
+                Letter::Clipboard(round, _) if self.watcher.is_none() || round != self.watch_round => {}
+                Letter::Clipboard(_, clipboard::Event::Copied { content, program, state, local_only }) => {
+                    acts.extend(self.hub.received(content, program, local_only, state, now()));
                 }
-                Letter::Clipboard(clipboard::Event::Skipped(why)) => self.hub.skipped(why),
+                Letter::Clipboard(_, clipboard::Event::Skipped(why)) => self.hub.skipped(why),
                 Letter::Show if overlay::is_open() || self.is_asking => {}
                 // Another program may ask for it at any time, so what the user is doing there stays.
                 Letter::Show if self.hub.is_open() => {
@@ -767,7 +778,7 @@ fn take_key(message: &MSG) -> bool {
     let is_recording = with(|app| app.hub.recording().is_some()) == Some(true);
     if is_recording && code != VK_ESCAPE {
         let is_modifier = matches!(code.0, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
-        if !is_modifier && !is_held(VK_LWIN) {
+        if !is_modifier && !is_held(VK_LWIN) && !is_held(VK_RWIN) {
             let hotkey = Hotkey { ctrl, alt, shift, key: u8::try_from(code.0).unwrap_or(0) };
             update(|app| app.hub.record(hotkey, now()));
         }
@@ -987,6 +998,7 @@ pub fn run(is_hidden: bool) -> Result<()> {
         may_save_settings: loaded.may_be_saved,
         pin_file,
         watcher: None,
+        watch_round: 0,
         never: Arc::default(),
         taken: Vec::new(),
         later: Vec::new(),
@@ -1012,12 +1024,21 @@ pub fn run(is_hidden: bool) -> Result<()> {
         app.follow_settings(false)
     });
     update(App::watch_session);
+    let mut warnings = Vec::new();
     if loaded.are_lost {
-        say("設定讀不出來，所以先不記錄剪貼簿，請到設定檢查。原來的檔案還在");
-    } else if with(|app| !app.taken.contains(&Slot::Search)) == Some(true) {
-        say("開啟搜尋的快速鍵被另一個程式占用，請到設定換一組");
-    } else if !has_pins {
-        say("釘選檔讀不出來，請到設定處理。原來的檔案沒有變動");
+        warnings.push("設定讀不出來，已暫停記錄。原檔已保留");
+    }
+    if with(|app| app.hub.settings().records && !app.hub.records()) == Some(true) {
+        warnings.push("剪貼簿監看未啟動，請到設定重試");
+    }
+    if with(|app| !app.taken.contains(&Slot::Search)) == Some(true) {
+        warnings.push("搜尋快速鍵被占用，請到設定換一組");
+    }
+    if !has_pins {
+        warnings.push("釘選檔讀不出來，原檔已保留，請到設定處理");
+    }
+    if !warnings.is_empty() {
+        say(&warnings.join("。"));
     }
     if !is_hidden {
         show(Mode::Search);
@@ -1126,7 +1147,11 @@ fn ask_to_show(
             }
             Ok(Answer { code: Code::BUSY, .. }) => return Some("FastHub 目前無法顯示視窗，請稍後再試。"),
             Ok(_) | Err(Failed::Invalid(_)) => return Some("FastHub 無法處理顯示視窗的要求。"),
-            Err(Failed::NotAllowed(_)) => return Some("無法確認連線權限或 FastHub 的程式位置。"),
+            Err(Failed::NotAllowed(_)) => {
+                return Some(
+                    "無法確認連線權限或 FastHub 的程式位置。如果另一個資料夾的 FastHub 正在執行，請先從系統匣結束它。",
+                );
+            }
             Err(Failed::NotRunning | Failed::NotSent(_)) => break,
         }
     }

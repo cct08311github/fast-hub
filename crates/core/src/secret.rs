@@ -60,9 +60,15 @@ fn is_value(rest: &str) -> bool {
     let rest = rest.trim_start_matches(['"', '\'']).trim_start_matches(blank);
     let Some(rest) = rest.strip_prefix([':', '=', '：', '＝']) else { return false };
     let value = rest.trim_start_matches(blank).trim_start_matches(['"', '\'']);
-    let value = value.split(|c: char| c.is_whitespace() || "\"';,&".contains(c)).next().unwrap_or("");
-    // Program text such as `password = read(…)`, `${…}` or an already covered `******` holds no secret.
-    value.chars().count() >= 6 && !value.contains(['(', '{', '<', '*'])
+    let word = value.split_whitespace().next().unwrap_or("");
+    // Keep punctuation in a labelled value. Only discard complete masks, placeholders and simple calls.
+    let value = word.trim_end_matches(['"', '\'', ',', ';']);
+    let placeholder =
+        (value.starts_with("${") && value.ends_with('}')) || (value.starts_with('<') && value.ends_with('>'));
+    let call = value.split_once('(').is_some_and(|(name, args)| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') && args == ")"
+    });
+    value.chars().count() >= 6 && !value.bytes().all(|b| b == b'*') && !placeholder && !call
 }
 
 /// Whether an address goes on with a name and a password: `name:password@server`.

@@ -29,6 +29,7 @@ pub fn read_settings(
     write: impl Fn(&Path, &[u8]) -> io::Result<()>,
 ) -> Loaded {
     let file = folder.join("settings.json");
+    let off = || Settings { records: false, start_menu: false, ..Settings::default() };
     let mut problems = Vec::new();
     let (are_lost, may_be_saved) = match read_at_most(&file, MOST_BYTES) {
         Ok(bytes) => {
@@ -40,8 +41,7 @@ pub fn read_settings(
             match set_aside(&file) {
                 Ok(()) => {
                     // Whether the user had switched off the entry in the start menu is not known either, so none is made.
-                    let off = Settings { records: false, start_menu: false, ..Settings::default() };
-                    problems.extend(write(&file, off.to_text().as_bytes()).err());
+                    problems.extend(write(&file, off().to_text().as_bytes()).err());
                     (true, true)
                 }
                 Err(error) => {
@@ -64,7 +64,8 @@ pub fn read_settings(
             (true, false)
         }
     };
-    Loaded { settings: Settings::default(), are_lost, may_be_saved, problems }
+    let settings = if are_lost { off() } else { Settings::default() };
+    Loaded { settings, are_lost, may_be_saved, problems }
 }
 
 /// None when the file is larger.

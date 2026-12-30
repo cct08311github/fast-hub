@@ -148,7 +148,7 @@ impl Tools {
                 .filter(|(_, file)| !is_on_network(file) && file.is_file())
                 .collect();
             // An installed one that has lost its FastSetup still shows the rows, so that this is noticed.
-            let has_setup = setup().is_some() || is_installed();
+            let has_setup = is_installed();
             files.finish(round, found, |found| mail.tell(News::Found { files: found.clone(), has_setup }.into()));
         });
     }
@@ -209,10 +209,13 @@ impl Drop for Tools {
     }
 }
 
-/// FastSetup, from the one place it may be started from: its folder beside that of FastHub, on this computer. No
-/// setting and no search path leads to it.
+/// Only the installed Hub can open FastSetup, even from an explicit command. A portable download
+/// must not expose an installer just because another folder happens to be next to it.
 fn setup() -> Option<Command> {
     let own = std::env::current_exe().ok()?;
+    if !shortcut::is_installed(&own) {
+        return None;
+    }
     let programs = own.parent()?.parent()?;
     let folder = programs.join("FastSetup");
     let file = ["FastSetup.exe", "FastSetup.old.exe"]
@@ -238,7 +241,6 @@ fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mai
         // who may put a folder beside its own.
         let updates = match setup() {
             None => Updates::NoSetup,
-            Some(_) if !is_installed() => Updates::Unasked,
             Some(mut command) => {
                 command.arg("updates").creation_flags(CREATE_NO_WINDOW);
                 // A question that a newer one waits behind is of no use any more.

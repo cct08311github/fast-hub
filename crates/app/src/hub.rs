@@ -11,7 +11,7 @@ use fast_ui::{
     widgets::{Items, List, ListAction, Row},
 };
 use fasthub_core::{
-    clipboard::{Content, History, Item, Skipped},
+    clipboard::{Content, History, Item, Privacy, Skipped},
     image::Image,
     pins::{NotPinned, Pins},
     search::{Ask, Command, Line, Reply, Search, Source},
@@ -81,12 +81,12 @@ pub enum Act {
     /// Close the window, put this on the clipboard and press Ctrl+V in the program that was in front.
     Paste {
         content: Content,
-        is_secret: bool,
+        privacy: Privacy,
     },
     /// Only put this on the clipboard, and close.
     Copy {
         content: Content,
-        is_secret: bool,
+        privacy: Privacy,
     },
     Capture,
     /// To be answered with `lock_all`, which needs the number of the clipboard.
@@ -378,6 +378,7 @@ pub struct Hub {
     page: u64,
     /// The settings could not be read. Nothing is recorded until the user says so, because they may have wished that.
     is_reset: bool,
+    watcher_failed: bool,
     /// The key that is being chosen.
     recording: Option<Slot>,
     /// Whether the input box takes the name of a program that is not to be recorded.
@@ -419,6 +420,7 @@ impl Hub {
             is_lock_unplaced: false,
             page: 0,
             is_reset: false,
+            watcher_failed: false,
             recording: None,
             is_adding: false,
             was_too_large: false,
@@ -571,7 +573,7 @@ impl Hub {
                     hints.push(("Shift Enter", "貼上路徑", Press::ShiftEnter));
                 }
                 hints.push(("Ctrl Enter", "只複製", Press::CtrlEnter));
-                if item.is_some_and(|item| !item.is_secret) {
+                if item.is_some_and(|item| !item.is_secret()) {
                     if matches!(item.map(|item| &item.content), Some(Content::Text(_))) {
                         hints.push(("Ctrl P", "釘選", Press::Pin));
                     }
@@ -583,7 +585,9 @@ impl Hub {
                 hints.push(enter("貼上"));
                 hints.push(("Ctrl Enter", "只複製", Press::CtrlEnter));
                 hints.push(("Ctrl P", "取消釘選", Press::Pin));
-                hints.push(("Ctrl N", "送進筆記", Press::Note));
+                if !matches!(self.preview(), Preview::Secret) {
+                    hints.push(("Ctrl N", "送進筆記", Press::Note));
+                }
             }
             (Mode::Settings, Some(Entry::Setting(setting))) => {
                 hints.push(enter("變更"));
@@ -609,6 +613,7 @@ impl Hub {
     pub fn remark(&self) -> &'static str {
         match self.mode {
             Mode::Search => "密碼不會出現在這裡",
+            Mode::Clipboard if self.watcher_failed => "無法記錄，請到設定重試",
             Mode::Clipboard if !self.settings.records => "已暫停記錄",
             Mode::Clipboard if self.was_too_large => "剛才那筆太大，沒有記錄",
             Mode::Clipboard => "只在記憶體，8 小時後清除",
@@ -619,7 +624,7 @@ impl Hub {
     pub fn preview(&self) -> Preview<'_> {
         match self.chosen() {
             Some(Entry::Copy(id)) => match self.history.get(*id) {
-                Some(item) if item.is_secret => Preview::Secret,
+                Some(item) if item.is_secret() => Preview::Secret,
                 Some(item) => match &item.content {
                     Content::Text(text) => Preview::Text(text),
                     Content::Files(files) => Preview::Files(files),
@@ -627,9 +632,14 @@ impl Hub {
                 },
                 None => Preview::Nothing,
             },
+            Some(Entry::Pin(at)) if self.pin_is_covered(*at) => Preview::Secret,
             Some(Entry::Pin(at)) => self.pin(*at).map_or(Preview::Nothing, |text| Preview::Text(text)),
             _ => Preview::Nothing,
         }
+    }
+
+    fn pin_is_covered(&self, at: usize) -> bool {
+        self.pins.as_ref().is_some_and(|pins| pins.is_covered(at))
     }
 
     fn pin(&self, at: usize) -> Option<&Zeroizing<String>> {
@@ -1044,7 +1054,7 @@ impl Hub {
         }
         if self.is_open && self.mode == Mode::Clipboard {
             // The seconds that are left of a secret, and otherwise the minutes that have passed.
-            let has_secret = self.history.items().any(|item| item.is_secret);
+            let has_secret = self.history.items().any(|item| item.is_secret());
             times.push(Some(now + if has_secret { 1000 } else { 30_000 }));
         }
         times.into_iter().flatten().min()
@@ -1054,15 +1064,27 @@ impl Hub {
 
     /// `state` is the number of the clipboard that this was on.
     pub fn copied(&mut self, content: Content, program: Option<String>, state: u32, now: Millis) -> Vec<Act> {
+        self.received(content, program, false, state, now)
+    }
+
+    /// An external copy may have requested local use only, independently of the history flag.
+    pub fn received(
+        &mut self,
+        content: Content,
+        program: Option<String>,
+        local_only: bool,
+        state: u32,
+        now: Millis,
+    ) -> Vec<Act> {
         self.now = now;
-        let is_secret = matches!(&content, Content::Text(text) if looks_secret(text));
-        let is_locked_away =
-            self.locked_all.is_after(state, now) || (is_secret && self.locked_session.is_after(state, now));
-        if !self.settings.records || is_locked_away {
+        let is_locked_away = self.locked_all.is_after(state, now)
+            || (self.locked_session.is_after(state, now)
+                && matches!(&content, Content::Text(text) if looks_secret(text)));
+        if !self.records() || is_locked_away {
             return Vec::new();
         }
         self.unasked(now, |hub| {
-            hub.was_too_large = hub.history.add(content, program, now) == Err(Skipped::TooLarge);
+            hub.was_too_large = hub.history.add_from(content, program, local_only, now) == Err(Skipped::TooLarge);
             hub.refresh_clipboard();
         });
         self.forget_dropped()
@@ -1105,13 +1127,15 @@ impl Hub {
     }
 
     fn hand_out(&mut self, press: Press) -> Vec<Act> {
-        let (content, is_secret) = match self.chosen() {
+        let (content, privacy) = match self.chosen() {
             Some(Entry::Copy(id)) => match self.history.get(*id) {
-                Some(item) => (item.content.clone(), item.is_secret),
+                Some(item) => (item.content.clone(), item.privacy),
                 None => return Vec::new(),
             },
             Some(Entry::Pin(at)) => match self.pin(*at) {
-                Some(text) => (Content::Text(text.clone()), false),
+                Some(text) if self.pin_is_covered(*at) => (Content::Text(text.clone()), Privacy::Secret),
+                // FHP1 stores text only. A pinned copy cannot safely opt back into cloud sync.
+                Some(text) => (Content::Text(text.clone()), Privacy::LocalOnly),
                 None => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -1121,9 +1145,9 @@ impl Hub {
             content => content,
         };
         if press == Press::CtrlEnter {
-            vec![Act::Copy { content, is_secret }]
+            vec![Act::Copy { content, privacy }]
         } else {
-            vec![Act::Paste { content, is_secret }]
+            vec![Act::Paste { content, privacy }]
         }
     }
 
@@ -1154,13 +1178,13 @@ impl Hub {
             Some(Entry::Pin(at)) => {
                 let Some(text) = pins.texts().get(at) else { return Vec::new() };
                 // It may be the only copy there is, so it goes back to where it came from, or stays a pin.
-                let Ok(id) = self.history.add(Content::Text(text.clone()), None, self.now) else {
+                let Ok(id) = self.history.add_from(Content::Text(text.clone()), None, true, self.now) else {
                     return self.say("放不回清單，沒有取消釘選");
                 };
                 back = Some(id);
                 pins.remove(at);
                 Ok(match self.history.get(id) {
-                    Some(item) if item.is_secret => "已取消釘選。看起來像密碼，30 秒後會從清單清除",
+                    Some(item) if item.is_secret() => "已取消釘選。看起來像密碼，30 秒後會從清單清除",
                     _ => "已取消釘選，8 小時內還留在上面的清單",
                 })
             }
@@ -1227,7 +1251,7 @@ impl Hub {
                 self.refresh();
                 vec![Act::Hotkeys]
             }
-            Setting::Records => self.set_records(!self.settings.records),
+            Setting::Records => self.set_records(!self.records()),
             Setting::Autostart => vec![Act::Autostart(!self.is_autostart)],
             Setting::StartMenu => {
                 // Not while it is being looked at or changed. When that could not be told, a press asks for the entry.
@@ -1306,6 +1330,18 @@ impl Hub {
             acts.insert(0, Act::Save);
         }
         acts
+    }
+
+    /// The user's preference survives a temporary listener failure, but the switch shows actual availability.
+    pub fn watcher_failed(&mut self, failed: bool) {
+        if self.watcher_failed != failed {
+            self.watcher_failed = failed;
+            self.refresh();
+        }
+    }
+
+    pub fn records(&self) -> bool {
+        self.settings.records && !self.watcher_failed
     }
 
     pub fn set_records(&mut self, is_on: bool) -> Vec<Act> {
@@ -1486,7 +1522,7 @@ impl Hub {
                 Content::Files(_) => Icon::File,
                 Content::Image(_) => Icon::Image,
             });
-            if item.is_secret {
+            if item.is_secret() {
                 let left = item.expires_at().saturating_sub(self.now).div_ceil(1000);
                 return row.icon(Icon::Lock).trailing(format!("看起來像密碼，{left} 秒後清除"));
             }
@@ -1497,8 +1533,12 @@ impl Hub {
         let copies: Vec<_> = self.history.find(&text).map(|item| (item.id, row_of(item))).collect();
         let pins = self.pins.iter().flat_map(|pins| pins.texts().iter().enumerate());
         let pins: Vec<_> = pins
-            .filter(|(_, pin)| text.is_empty() || lower(pin).contains(text.as_str()))
+            .filter(|(at, pin)| text.is_empty() || (!self.pin_is_covered(*at) && lower(pin).contains(text.as_str())))
             .map(|(at, pin)| {
+                if self.pin_is_covered(at) {
+                    let row = Row::new("••••••••").icon(Icon::Lock).trailing("看起來像密碼，請取消釘選").sensitive();
+                    return (at, pin, row);
+                }
                 let name = shown(pin);
                 let matched = found(&name, &text);
                 let row = Row::new(name).matched(matched).icon(Icon::Pin).trailing("加密存檔").sensitive();
@@ -1574,8 +1614,9 @@ impl Hub {
             add(&mut rows, Setting::Key(slot), row);
         }
         rows.heading("剪貼簿");
-        let row = Row::new("記錄複製的內容").trailing(on_or_off(self.settings.records));
+        let row = Row::new("記錄複製的內容").trailing(on_or_off(self.records()));
         let row = match self.is_reset {
+            _ if self.watcher_failed => row.icon(Icon::Warning).detail("沒有啟動監看，按下重試"),
             true => row.icon(Icon::Warning).detail("原來的設定讀不出來，所以先關閉"),
             false => row.detail("只在記憶體，最多 200 筆"),
         };

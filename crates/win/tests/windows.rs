@@ -10,7 +10,7 @@ use std::{
 
 use fasthub_core::{
     capture::{cut, Rect},
-    clipboard::{Content, CopyResult, History, Skipped},
+    clipboard::{Content, CopyResult, History, Privacy, Skipped},
     image::Image,
     pins::Pins,
 };
@@ -96,7 +96,7 @@ fn clipboard() {
     let own_name = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
     for (format, content) in [(13, &text), (15, &files), (8, &image)] {
         copy(window, &[(format, &content.to_memory())]);
-        let Event::Copied { content: heard, program, state } = next() else { panic!() };
+        let Event::Copied { content: heard, program, state, local_only: false } = next() else { panic!() };
         assert_ne!(state, 0);
         assert_eq!(&heard, content);
         assert_eq!(program.as_ref(), Some(&own_name));
@@ -112,8 +112,14 @@ fn clipboard() {
     assert_eq!(next(), Event::Skipped(Skipped::Marked));
     marked("CanIncludeInClipboardHistory", &0u32.to_le_bytes());
     assert_eq!(next(), Event::Skipped(Skipped::Marked));
-    marked("CanUploadToCloudClipboard", &0u32.to_le_bytes());
-    assert!(matches!(next(), Event::Copied { .. }));
+    for mark in [&[1, 0, 0, 0][..], &[1, 0, 0, 0, 7, 8, 9, 10]] {
+        marked("CanIncludeInClipboardHistory", mark);
+        assert!(matches!(next(), Event::Copied { local_only: false, .. }));
+    }
+    for value in [0u32, 1, 2] {
+        marked("CanUploadToCloudClipboard", &value.to_le_bytes());
+        assert!(matches!(next(), Event::Copied { local_only, .. } if local_only == (value != 1)));
+    }
 
     also_not.lock().unwrap().push(own_name);
     // Also after a thread ended while it held the list.
@@ -132,7 +138,7 @@ fn clipboard() {
 
     // What FastHub puts there itself is not recorded, and a password is marked for others.
     let before = sequence();
-    let with_it = put(fasthub_win::Window(window as isize), &text, false).unwrap();
+    let with_it = put(fasthub_win::Window(window as isize), &text, Privacy::Standard).unwrap();
     assert!(with_it > before && sequence() >= with_it);
     nothing();
     let private = [
@@ -143,16 +149,22 @@ fn clipboard() {
     let marks = || private.map(|format| read(window, format));
     assert_eq!(marks(), [None, None, None]);
     let owner = fasthub_win::Window(window as isize);
+    put(owner, &text, Privacy::LocalOnly).unwrap();
+    nothing();
+    let [excluded, history, cloud] = marks();
+    assert!(excluded.is_none() && history.is_none());
+    assert_eq!(&cloud.unwrap()[..4], &[0; 4]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     // Ordinary copies share the same allocation and transfer path as recognized text.
-    put(owner, &files, false).unwrap();
+    put(owner, &files, Privacy::Standard).unwrap();
     nothing();
     assert_eq!(Content::from_drop(&read(window, 15).unwrap()).unwrap(), files);
-    put(owner, &image, false).unwrap();
+    put(owner, &image, Privacy::Standard).unwrap();
     nothing();
     assert_eq!(Content::Image(Image::from_dib(&read(window, 8).unwrap()).unwrap()), image);
     let newer = Content::Text("後來複製的內容".to_owned().into());
     let old = sequence();
-    put(owner, &newer, false).unwrap();
+    put(owner, &newer, Privacy::Standard).unwrap();
     nothing();
     let state = sequence();
     let unexpected = || -> bool { panic!("invalid request reached the write checks") };
@@ -190,7 +202,7 @@ fn clipboard() {
     nothing();
     assert!(read(window, 13).is_none());
     assert_eq!(marks(), [None, None, None]);
-    put(owner, &newer, false).unwrap();
+    put(owner, &newer, Privacy::Standard).unwrap();
     nothing();
     assert_eq!(marks(), [None, None, None]);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
@@ -202,11 +214,11 @@ fn clipboard() {
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
     // Start the independent password test with different, unmarked data.
-    put(owner, &newer, false).unwrap();
+    put(owner, &newer, Privacy::Standard).unwrap();
     nothing();
     assert_eq!(marks(), [None, None, None]);
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
-    put(owner, &text, true).unwrap();
+    put(owner, &text, Privacy::Secret).unwrap();
     nothing();
     assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     // Some systems hand out more memory than was asked for.

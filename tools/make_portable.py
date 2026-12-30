@@ -2,8 +2,8 @@
   make_portable.py <FastHub.exe> <where to>
 
 Writes the archive, its fingerprint and the text of its download page. The program must pass check_exe.py, with its
-.pdb beside it; the .pdb is not packed. The same input gives the same bytes. When anything fails, none of the three
-files is left.
+.pdb beside it. Check the version and the PDB before packing only the program and documents.
+The same input and compression tools give the same bytes. A failed build cleans up its three outputs.
 """
 import hashlib
 import io
@@ -22,9 +22,13 @@ FOLDER = "FastHub/"
 
 def version():
     manifest = ROOT / "crates" / "app" / "Cargo.toml"
-    found = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["version"]
-    if not isinstance(found, str) or not VERSION.fullmatch(found):
-        sys.exit(f"not packed: the version {found!r}")
+    try:
+        package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package")
+    except (OSError, ValueError):
+        sys.exit("not packed: unreadable application manifest")
+    found = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(found, str) or not VERSION.fullmatch(found) or any(int(n) > 65535 for n in found.split(".")):
+        sys.exit("not packed: missing or invalid application version")
     return found
 
 
@@ -34,7 +38,7 @@ def for_notepad(path):
     return ("\ufeff" + text.replace("\n", "\r\n")).encode("utf-8")
 
 
-def checked(program):
+def checked(program, expected_version):
     """The bytes of the program, if it may be handed out."""
     if program.name != "FastHub.exe":
         sys.exit("not packed: the program must be named FastHub.exe")
@@ -42,7 +46,8 @@ def checked(program):
         sys.exit("not packed: FastHub.pdb is not beside the program")
     data = program.read_bytes()
     try:
-        found = check_exe.problems(data, program.name, True)
+        found = check_exe.problems(data, program.name, True, expected_version=expected_version,
+                                   pdb=program.with_suffix(".pdb").read_bytes())
     except (Exception, SystemExit) as error:
         found = [f"could not be checked ({error!r})"]
     if found:
@@ -54,7 +59,7 @@ def pack(files):
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
         for name, content in files:
-            # A fixed date and system, so that the same files give the same archive wherever it is made.
+            # Keep file dates and host-specific attributes out of comparisons.
             info = zipfile.ZipInfo(FOLDER + name, (2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 0
@@ -66,7 +71,8 @@ def main(arguments):
     if len(arguments) != 2:
         sys.exit(__doc__)
     program, to = map(pathlib.Path, arguments)
-    name = f"FastHub-{version()}-win-x64"
+    release = version()
+    name = f"FastHub-{release}-win-x64"
     to.mkdir(parents=True, exist_ok=True)
     archive, fingerprint, page = (to / (name + end) for end in (".zip", ".zip.sha256", ".md"))
     outputs = (archive, fingerprint, page)
@@ -76,7 +82,7 @@ def main(arguments):
     try:
         guide = for_notepad(ROOT / "tools" / "使用說明.txt").replace(b"{zip}", archive.name.encode("ascii"))
         archive.write_bytes(pack([
-            ("FastHub.exe", checked(program)),
+            ("FastHub.exe", checked(program, release)),
             ("使用說明.txt", guide),
             ("LICENSE.txt", for_notepad(ROOT / "LICENSE")),
             ("THIRD-PARTY-LICENSES.txt", for_notepad(ROOT / "THIRD-PARTY-LICENSES.txt")),

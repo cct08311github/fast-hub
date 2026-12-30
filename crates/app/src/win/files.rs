@@ -21,8 +21,8 @@ use windows::{
         },
         UI::Shell::{
             Common::COMDLG_FILTERSPEC, FOLDERID_LocalAppData, FileOpenDialog, FileSaveDialog, IFileDialog,
-            IFileOpenDialog, IFileSaveDialog, SHGetKnownFolderPath, FOS_FORCEFILESYSTEM, KF_FLAG_DEFAULT,
-            SIGDN_FILESYSPATH,
+            IFileOpenDialog, IFileSaveDialog, SHGetKnownFolderPath, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM,
+            FOS_NOCHANGEDIR, KF_FLAG_DEFAULT, SIGDN_FILESYSPATH,
         },
     },
 };
@@ -93,7 +93,9 @@ fn create<T: Interface>(class: &GUID) -> Result<T> {
 fn ask(dialog: &IFileDialog, owner: HWND) -> Option<String> {
     // SAFETY: the text ends with zero and is freed once it was copied.
     unsafe {
-        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM).ok()?;
+        dialog
+            .SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT)
+            .ok()?;
         dialog.Show(Some(owner)).ok()?;
         let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let text = path.to_string().ok();

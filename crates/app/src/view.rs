@@ -8,7 +8,7 @@ use fast_ui::{
     widgets::Items,
 };
 
-use fasthub_core::text::shown;
+use fasthub_core::text::{preview, shown};
 
 use crate::hub::{Hub, Mode, Press, Preview};
 
@@ -45,7 +45,7 @@ pub struct View {
 
 impl View {
     pub fn new(room: (f32, f32)) -> Self {
-        Self { room, hints: Vec::new(), held: None, hover: None }
+        Self { room: (room.0.max(0.0), room.1.max(0.0)), hints: Vec::new(), held: None, hover: None }
     }
 
     pub fn size(&self, hub: &Hub) -> (f32, f32) {
@@ -133,7 +133,7 @@ impl View {
                 Preview::Text(text) => {
                     // Cut here already, so that a long text is not looked through at every drawing.
                     let end = text.char_indices().nth(MOST_PREVIEW).map_or(text.len(), |(at, _)| at);
-                    say(&text[..end], t.text);
+                    say(&preview(&text[..end]), t.text);
                 }
                 Preview::Files(files) => {
                     let line = Font::Body.line();
@@ -161,13 +161,14 @@ impl View {
         self.hints.clear();
         let mut end = bar.right() - 2.0 * EDGE;
         let mut x = bar.x + 2.0 * EDGE;
-        if let Some(words) = hub.notice() {
+        let choosing = hub.recording().is_some();
+        if let Some(words) = hub.notice().filter(|_| !choosing) {
             let room = Rect::new(x, bar.y, end - x, bar.h);
             // Words of another tool may be in it.
             p.text(Text::new(room, words, Font::Body, t.text).sensitive());
             return;
         }
-        let remark = hub.remark();
+        let remark = if choosing { "" } else { hub.remark() };
         let width = p.measure(remark, Font::Small, None).0.ceil();
         p.text(Text::new(Rect::new(end - width, bar.y, width, bar.h), remark, Font::Small, t.text_dim));
         end -= width + 3.0 * GAP;
@@ -190,6 +191,11 @@ impl View {
             p.text(Text::new(words_at, words, Font::Small, t.text_dim));
             self.hints.push((whole, press));
             x = whole.right() + 1.5 * GAP;
+        }
+        if choosing && end > x {
+            if let Some(words) = hub.notice() {
+                p.text(Text::new(Rect::new(x, bar.y, end - x, bar.h), words, Font::Body, t.text).sensitive());
+            }
         }
     }
 }

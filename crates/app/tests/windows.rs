@@ -1,5 +1,5 @@
 //! Runs the real program like a user does, with pretended tools beside it. It takes over the keyboard, the mouse and
-//! the clipboard and uses the real folder of FastHub, so it is only run when asked for:
+//! the clipboard. Run only in an empty, disposable desktop (hosted CI, or set FASTHUB_DISPOSABLE=1 there):
 //! `cargo build -p fasthub --example pretend` and then `cargo test -p fasthub --test windows -- --ignored`
 #![cfg(windows)]
 use std::{
@@ -12,9 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fasthub_core::{clipboard::Content, image::Image};
+use fasthub_core::{
+    clipboard::{Content, Privacy},
+    image::Image,
+};
 use windows::{
-    core::{w, PCWSTR},
+    core::{w, GUID, PCWSTR},
     Win32::{
         Foundation::{HGLOBAL, HWND, LPARAM, RECT, WPARAM},
         System::{
@@ -28,10 +31,11 @@ use windows::{
                 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE,
                 VK_F1, VK_F2, VK_F3, VK_MENU, VK_NEXT, VK_RETURN, VK_SPACE, VK_UP,
             },
-            Shell::{FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+            Shell::{FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsWindowVisible,
-                SendMessageW, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, WM_GETTEXT, WM_SETTEXT,
+                FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+                GetWindowThreadProcessId, IsWindowVisible, SendMessageW, SetCursorPos, SetForegroundWindow,
+                SM_CXSCREEN, WM_GETTEXT, WM_KEYDOWN, WM_SETTEXT,
             },
         },
     },
@@ -67,6 +71,13 @@ impl Drop for Running {
 }
 
 struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Only our newly created, per-process test directory.
+        _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 impl Folder {
     fn file(&self, tool: &str) -> PathBuf {
@@ -160,6 +171,28 @@ fn text_of(edit: HWND) -> String {
     String::from_utf16(&text[..length.0 as usize]).unwrap()
 }
 
+/// Only a disposable session may receive simulated keystrokes. Stop before writing anything if it is not empty.
+fn isolated_session() {
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted");
+    assert!(
+        hosted || std::env::var("FASTHUB_DISPOSABLE").as_deref() == Ok("1"),
+        "requires a disposable Windows desktop"
+    );
+    for name in
+        ["FastHub", "FastSetup", "FastFiles", "FastEdit", "FastPdf", "FastRemote", "FastNotes", "FastVault", "notepad"]
+    {
+        assert_eq!(fasthub_win::system::is_running(&format!("{name}.exe")), Some(false), "close {name} first");
+    }
+    assert!(window(HUB).is_none() && window(w!("Notepad")).is_none());
+}
+
+fn belongs_to(window: HWND, process: &Running) -> bool {
+    let mut pid = 0;
+    // SAFETY: the output lives through the call.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == process.0.id() }
+}
+
 fn lay_out() -> Folder {
     let built = Path::new(env!("CARGO_BIN_EXE_FastHub"));
     // To try the very program that is handed out, out of its archive.
@@ -167,12 +200,30 @@ fn lay_out() -> Folder {
     if let Some(given) = &given {
         assert!(given.is_file(), "FASTHUB_TRY names no file: {}", given.display());
     }
-    let hub = given.as_deref().unwrap_or(built);
-    let folder = Folder(built.with_file_name("try-hub"));
-    _ = fs::remove_dir_all(&folder.0);
+    let root = built.with_file_name(format!("try-hub-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let folder = Folder(root);
+    let hub_dir = folder.0.join("FastHub");
+    fs::create_dir(&hub_dir).unwrap();
+    if let Some(program) = given {
+        // Exercise the entire unpacked distribution, failing on extra files even outside hosted CI.
+        assert_eq!(program.file_name().unwrap(), "FastHub.exe");
+        let mut names = Vec::new();
+        for entry in fs::read_dir(program.parent().unwrap()).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            names.push(entry.file_name().into_string().unwrap());
+        }
+        names.sort();
+        assert_eq!(names, ["FastHub.exe", "LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "使用說明.txt"]);
+        for name in names {
+            fs::copy(program.with_file_name(&name), hub_dir.join(&name)).unwrap();
+        }
+    } else {
+        fs::copy(built, folder.file("FastHub")).unwrap();
+    }
     let pretend = built.with_file_name("examples").join("pretend.exe");
     for (tool, program) in [
-        ("FastHub", hub),
         ("FastFiles", &pretend),
         ("FastRemote", &pretend),
         ("FastNotes", &pretend),
@@ -185,24 +236,26 @@ fn lay_out() -> Folder {
     folder
 }
 
-/// Where the entry of FastHub in the start menu goes.
-fn entry_in_start_menu() -> PathBuf {
+fn known_folder(id: &GUID) -> PathBuf {
     // SAFETY: the text ends with zero and is freed once it was copied.
-    let programs = unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).unwrap();
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).unwrap();
         let text = path.to_string();
         CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(text.unwrap())
-    };
-    programs.join("FastHub.lnk")
+    }
 }
 
-/// Takes the entry away when the test is left, also when it failed half way.
-struct Cleared(PathBuf);
+/// These files were absent before the test. Do not touch any other user data.
+struct Cleared {
+    link: PathBuf,
+    settings: PathBuf,
+}
 
 impl Drop for Cleared {
     fn drop(&mut self) {
-        _ = fs::remove_file(&self.0);
+        _ = fs::remove_file(&self.link);
+        _ = fs::remove_file(&self.settings);
     }
 }
 
@@ -233,16 +286,31 @@ const OPEN: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_MENU, VK_SPACE];
 #[test]
 #[ignore = "takes over the keyboard, the mouse and the clipboard"]
 fn like_a_user() {
-    let link = entry_in_start_menu();
-    assert_eq!(link.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    isolated_session();
+    let link = known_folder(&FOLDERID_Programs).join("FastHub.lnk");
+    let home = known_folder(&FOLDERID_LocalAppData).join("FastHub");
+    let settings = home.join("settings.json");
+    for path in [&link, &settings, &home.join("settings.new"), &home.join("pins.dat")] {
+        assert_eq!(path.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+    if home.try_exists().unwrap() {
+        assert!(home.symlink_metadata().unwrap().is_dir());
+        assert!(!fs::read_dir(&home).unwrap().any(|item| item
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("settings.")));
+    }
     let folder = lay_out();
-    // Both phases can start FastHub. Their child processes must exit before cleanup, even on a failed assertion.
-    let cleanup = Cleared(link.clone());
-    portable(&folder, &link);
-    assert!(!link.try_exists().unwrap());
+    let cleanup = Cleared { link: link.clone(), settings: settings.clone() };
+    // Check requests with the first-use default, before the switch is toggled.
     requests(&folder);
     assert!(!link.try_exists().unwrap(), "a request must not add an entry to the start menu");
+    assert!(!settings.try_exists().unwrap());
+    portable(&folder, &link);
+    assert!(!link.try_exists().unwrap());
     drop(cleanup);
+    assert!(!settings.try_exists().unwrap());
     // Only this test process gets a simulated reader, after the distributed program has exited.
     synthetic_text();
 }
@@ -291,12 +359,14 @@ fn requests(folder: &Folder) {
     assert!(is_gone(HUB));
     let mut first = ask("start", "show", 0);
     soon("show on startup", || is_in_front(HUB));
+    assert!(belongs_to(window(HUB).unwrap(), &first));
     press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
     assert!(ask("refused", "lock", 4).ended("a request refused while running").success());
     assert!(is_gone(HUB));
     assert!(ask("again", "show", 0).ended("forwarding to the running program").success());
     soon("the forwarded show", || is_in_front(HUB));
+    assert!(belongs_to(window(HUB).unwrap(), &first));
     assert!(first.0.try_wait().unwrap().is_none());
 }
 
@@ -316,10 +386,19 @@ fn portable(folder: &Folder, link: &Path) {
     assert_eq!(capabilities["program_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(capabilities["actions"], serde_json::json!(["show"]));
 
-    let _tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| folder.start(tool));
+    let mut tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| (tool, folder.start(tool)));
+    soon("the test tools own their listeners", || {
+        tools.iter_mut().all(|(name, child)| {
+            assert!(child.0.try_wait().unwrap().is_none(), "mock {name} ended");
+            folder.0.join(*name).join("ready").is_file()
+        })
+    });
     let mut notepad = Running(Command::new("notepad.exe").spawn().unwrap());
     soon("Notepad", || {
         window(w!("Notepad")).is_some_and(|window| {
+            if !belongs_to(window, &notepad) {
+                return false;
+            }
             // SAFETY: static texts.
             unsafe { FindWindowExW(Some(window), None, w!("Edit"), None) }.is_ok()
         })
@@ -327,25 +406,29 @@ fn portable(folder: &Folder, link: &Path) {
     let editor = window(w!("Notepad")).unwrap();
     // SAFETY: static texts.
     let edit = unsafe { FindWindowExW(Some(editor), None, w!("Edit"), None) }.unwrap();
+    assert!(belongs_to(editor, &notepad) && belongs_to(edit, &notepad));
 
     let start = Instant::now();
     let mut hub = folder.start("FastHub");
     soon("the window after the start", || is_in_front(HUB));
-    println!("first start: {} ms", start.elapsed().as_millis());
+    assert!(belongs_to(window(HUB).unwrap(), &hub));
+    println!("portable start after request checks: {} ms", start.elapsed().as_millis());
     press(&[VK_ESCAPE]);
     soon("Escape closes it", || is_gone(HUB));
 
     // Copying in one program and pasting out of the list.
+    assert!(belongs_to(edit, &notepad));
     // SAFETY: static text; windows that are there.
     unsafe {
         SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(w!("first line").0 as isize)));
         _ = SetForegroundWindow(editor);
     }
-    soon("Notepad in front", || is_in_front(w!("Notepad")));
+    soon("Notepad in front", || is_in_front(w!("Notepad")) && window(w!("Notepad")) == Some(editor));
     sleep(Duration::from_millis(300));
     press(&[VK_CONTROL, letter(b'a')]);
     press(&[VK_CONTROL, letter(b'c')]);
     sleep(Duration::from_millis(700));
+    assert!(belongs_to(edit, &notepad) && notepad.0.try_wait().unwrap().is_none());
     // SAFETY: as above.
     unsafe { SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(w!("").0 as isize))) };
     let start = Instant::now();
@@ -421,6 +504,29 @@ fn portable(folder: &Folder, link: &Path) {
         assert!(row.iter().all(|byte| *byte == 0), "row {y} is not covered");
     }
 
+    // A held Enter must not copy an unfinished selection. Send the repeat synchronously, then press again.
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    press(&[VK_F2]);
+    soon("the selection", || is_in_front(CAPTURE));
+    drag((100, 100), (200, 150));
+    let capture = window(CAPTURE).unwrap();
+    assert!(belongs_to(capture, &hub));
+    // SAFETY: a key message without pointers to our test process's window, with the previous-state bit set.
+    let before = unsafe {
+        let seq = GetClipboardSequenceNumber();
+        SendMessageW(capture, WM_KEYDOWN, Some(WPARAM(usize::from(VK_RETURN.0))), Some(LPARAM((1 << 30) | 1)));
+        seq
+    };
+    assert!(is_in_front(CAPTURE));
+    // SAFETY: no conditions.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
+    press(&[VK_RETURN]);
+    soon("a new Enter copies the selection", || {
+        is_gone(CAPTURE)
+            && copied_as(8, Image::from_dib).is_some_and(|image| (image.width(), image.height()) == (101, 51))
+    });
+
     // And one that is left again.
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
@@ -461,25 +567,15 @@ fn portable(folder: &Folder, link: &Path) {
     assert!(opened.is_file() && !asked.try_exists().unwrap());
     soon("the window closes", || is_gone(HUB));
 
-    // Not the installed FastHub, so it runs no FastSetup by itself when the settings open, only from its row.
+    // Even when a mock installer is nearby, a portable copy must not offer or run it.
     let note = |name: &str| folder.0.join("FastSetup").join(name);
-    press(&OPEN);
-    soon("the window", || is_in_front(HUB));
-    b"update".iter().for_each(|key| press(&[letter(*key)]));
-    press(&[VK_RETURN]);
-    // Anything it would have run has started by then.
-    sleep(Duration::from_millis(500));
     assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
-    press(&[VK_RETURN]);
-    soon("FastSetup is opened", || note("opened.txt").exists());
-    assert!(!note("asked.txt").exists());
-    soon("the window closes", || is_gone(HUB));
 
-    // A program that was not installed makes no entry in the start menu by itself, but does when it is switched on.
+    // Only an explicit switch adds this copy to the start menu.
     assert!(!link.exists());
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
-    b"update".iter().for_each(|key| press(&[letter(*key)]));
+    b"settings".iter().for_each(|key| press(&[letter(*key)]));
     press(&[VK_RETURN]);
     sleep(Duration::from_millis(500));
     // To the last row, and from there up past the six tools.
@@ -494,17 +590,13 @@ fn portable(folder: &Folder, link: &Path) {
     press(&[VK_ESCAPE]);
     soon("the window closes", || is_gone(HUB));
 
-    // Without FastSetup there is nothing to install and update with: the word for it finds only files and hosts.
-    let setup = folder.0.join("FastSetup");
-    soon("FastSetup is taken away", || {
-        _ = fs::remove_dir_all(&setup);
-        !setup.exists()
-    });
+    assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
+    // Even with a sibling FastSetup the word finds only files and hosts.
     let before = ["FastFiles", "FastRemote"].map(|tool| (tool, folder.asked(tool).len()));
     let since = || before.map(|(tool, length)| folder.asked(tool)[length..].to_owned());
     press(&OPEN);
     soon("the window", || is_in_front(HUB));
-    // Until FastHub has heard that it is gone.
+    // Give folder discovery time to finish.
     sleep(Duration::from_millis(500));
     b"setup".iter().for_each(|key| press(&[letter(*key)]));
     soon("both are asked", || since().iter().all(|asked| asked.contains(r#"text: "setup""#)));
@@ -520,6 +612,8 @@ fn portable(folder: &Folder, link: &Path) {
     assert!(second.ended("the second one ends").success());
     assert!(hub.0.try_wait().unwrap().is_none(), "the first one still runs");
     assert!(notepad.0.try_wait().unwrap().is_none());
+    assert!(tools.iter_mut().all(|(_, child)| child.0.try_wait().unwrap().is_none()));
+    assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
 }
 
 #[path = "support/ocr.rs"]
@@ -629,7 +723,7 @@ fn deactivate_on_clear(capture: HWND, copy: impl FnOnce()) {
         Previous { window: window.unwrap() }
     };
     let old = Content::Text("before".to_owned().into());
-    clipboard::put(Window(previous.window.0 as isize), &old, true).unwrap();
+    clipboard::put(Window(previous.window.0 as isize), &old, Privacy::Secret).unwrap();
     TARGET.set(Some(capture));
     copy();
     assert!(TARGET.get().is_none(), "the previous owner was not notified");
@@ -767,7 +861,7 @@ fn synthetic_text() {
     answer(&text, Some(0));
     while_busy(tick);
     let newer = Content::Text("newer".to_owned().into());
-    clipboard::put(Window(window.0 as isize), &newer, true).unwrap();
+    clipboard::put(Window(window.0 as isize), &newer, Privacy::Secret).unwrap();
     // Closing the clipboard can advance the sequence again. Compare the two closed states and the actual text.
     let state = clipboard::sequence();
     tick();

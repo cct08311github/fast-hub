@@ -257,7 +257,7 @@ pub fn close(end: End) {
     // SAFETY: a window of this thread.
     _ = unsafe { DestroyWindow(overlay.window) };
     let tell = overlay.tell;
-    // The pictures of the screens are overwritten here, before anything else happens.
+    // The CPU image buffers are wiped here. Direct2D resources are released, with no guarantee about GPU memory.
     drop(overlay);
     tell(end);
 }
@@ -446,8 +446,8 @@ fn seen(part: &Rect, from: &Rect) -> D2D_RECT_F {
 }
 
 fn key(code: u16, repeated: bool) {
-    // A held key may neither restart recognition nor discard a selection after cancelling it.
-    if repeated && (code == VK_ESCAPE.0 || code == 0x54) {
+    // One Enter selects, another copies. A held key must never perform the second action.
+    if repeated && (code == VK_ESCAPE.0 || code == VK_RETURN.0 || code == 0x54) {
         return;
     }
     // SAFETY: no pointers.

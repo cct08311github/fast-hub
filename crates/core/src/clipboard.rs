@@ -21,8 +21,8 @@ pub const MOST_FILES: usize = 10_000;
 
 /// Programs whose copies are never remembered, besides those the user adds. Passwords and what comes from another
 /// computer. The program is that of the window that owns the clipboard: it may be unknown, and it can be feigned.
-const NEVER_FROM: [&str; 6] =
-    ["fastvault.exe", "fastremote.exe", "mstsc.exe", "msrdc.exe", "keepass.exe", "keepassxc.exe"];
+const NEVER_FROM: [&str; 7] =
+    ["fastvault.exe", "fastremote.exe", "mstsc.exe", "msrdc.exe", "rdpclip.exe", "keepass.exe", "keepassxc.exe"];
 
 /// What is known about a copy before its content is read.
 #[derive(Clone, Debug, Default)]
@@ -172,39 +172,48 @@ fn units(memory: &[u8]) -> impl Iterator<Item = u16> + Clone + '_ {
     memory.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair))
 }
 
+/// Restrictions for the next time this item is put on the Windows clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privacy {
+    Standard,
+    /// May be kept here, but must not sync to another computer.
+    LocalOnly,
+    /// Also keep out of clipboard history. Covered, kept for 30 seconds, never pinned.
+    Secret,
+}
+
 pub struct Item {
     pub id: u64,
     pub content: Content,
     pub program: Option<String>,
-    /// Looks like a password: shown covered, kept for 30 seconds, never pinned.
-    pub is_secret: bool,
+    pub privacy: Privacy,
     copied_at: Millis,
 }
 
 impl std::fmt::Debug for Item {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Self { id, content, is_secret, .. } = self;
-        f.debug_struct("Item")
-            .field("id", id)
-            .field("kind", content)
-            .field("is_secret", is_secret)
-            .finish_non_exhaustive()
+        let Self { id, content, privacy, .. } = self;
+        f.debug_struct("Item").field("id", id).field("kind", content).field("privacy", privacy).finish_non_exhaustive()
     }
 }
 
 impl Item {
+    pub fn is_secret(&self) -> bool {
+        self.privacy == Privacy::Secret
+    }
+
     pub fn copied_at(&self) -> Millis {
         self.copied_at
     }
 
     pub fn expires_at(&self) -> Millis {
-        self.copied_at + if self.is_secret { KEEP_SECRET } else { KEEP }
+        self.copied_at + if self.is_secret() { KEEP_SECRET } else { KEEP }
     }
 
     /// What the list shows. A covered entry does not even tell its length.
     pub fn preview(&self) -> String {
         match &self.content {
-            _ if self.is_secret => "••••••••".into(),
+            _ if self.is_secret() => "••••••••".into(),
             Content::Text(text) => shown(text),
             Content::Files(files) => {
                 let first = shown(files[0].rsplit(['\\', '/']).next().unwrap_or_default());
@@ -237,12 +246,31 @@ impl std::fmt::Debug for History {
 impl History {
     /// Remembers a copy and returns its id. The same content again moves to the top and starts anew.
     pub fn add(&mut self, content: Content, program: Option<String>, now: Millis) -> Result<u64, Skipped> {
+        self.add_from(content, program, false, now)
+    }
+
+    pub fn add_from(
+        &mut self,
+        content: Content,
+        program: Option<String>,
+        mut local_only: bool,
+        now: Millis,
+    ) -> Result<u64, Skipped> {
         content.check()?;
         self.has_dropped |= self.expire(now);
-        self.items.retain(|item| item.content != content);
+        self.items.retain(|item| {
+            let same = item.content == content;
+            // A duplicate moves to the front without losing a previous restriction.
+            local_only |= same && item.privacy == Privacy::LocalOnly;
+            !same
+        });
         self.last_id += 1;
-        let is_secret = matches!(&content, Content::Text(text) if looks_secret(text));
-        self.items.push_front(Item { id: self.last_id, content, program, is_secret, copied_at: now });
+        let privacy = match &content {
+            Content::Text(text) if looks_secret(text) => Privacy::Secret,
+            _ if local_only => Privacy::LocalOnly,
+            _ => Privacy::Standard,
+        };
+        self.items.push_front(Item { id: self.last_id, content, program, privacy, copied_at: now });
         while self.items.len() > MOST_ITEMS || self.bytes() > MOST_BYTES {
             self.items.pop_back();
             self.has_dropped = true;
@@ -282,7 +310,7 @@ impl History {
         let text = lower(text);
         self.items.iter().filter(move |item| {
             text.is_empty()
-                || !item.is_secret
+                || !item.is_secret()
                     && match &item.content {
                         Content::Text(content) => lower(content).contains(text.as_str()),
                         Content::Files(files) => files.iter().any(|file| lower(file).contains(text.as_str())),
@@ -302,7 +330,7 @@ impl History {
 
     /// For locking Windows.
     pub fn clear_secrets(&mut self) {
-        self.items.retain(|item| !item.is_secret);
+        self.items.retain(|item| !item.is_secret());
     }
 
     fn bytes(&self) -> usize {

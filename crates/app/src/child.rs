@@ -1,5 +1,5 @@
-//! Running a program that only tells something. It is not trusted: it is heard for a limited time and length, and it
-//! is never left behind.
+//! Bound the time and output of a query. On failure we stop and reap the direct child as far as the OS permits.
+//! Descendants that inherited its output pipe can keep the reader thread alive until they close it.
 #![forbid(unsafe_code)]
 use std::{
     io::Read,

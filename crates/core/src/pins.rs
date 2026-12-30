@@ -2,7 +2,10 @@
 //! made here for the Windows account and writes the file.
 use zeroize::Zeroizing;
 
-use crate::clipboard::{Content, Item};
+use crate::{
+    clipboard::{Content, Item},
+    secret::looks_secret,
+};
 
 const MOST_PINS: usize = 100;
 const MOST_BYTES: usize = 64 << 10;
@@ -19,6 +22,8 @@ pub enum NotPinned {
 #[derive(Default, PartialEq, Eq)]
 pub struct Pins {
     texts: Vec<Zeroizing<String>>,
+    // An older version may have allowed pins the current rules would cover. Never delete them automatically.
+    covered: Vec<bool>,
 }
 
 impl std::fmt::Debug for Pins {
@@ -30,7 +35,7 @@ impl std::fmt::Debug for Pins {
 impl Pins {
     pub fn add(&mut self, item: &Item) -> Result<(), NotPinned> {
         let Content::Text(text) = &item.content else { return Err(NotPinned::NotText) };
-        if item.is_secret {
+        if item.is_secret() {
             Err(NotPinned::Secret)
         } else if text.len() > MOST_BYTES {
             Err(NotPinned::TooLarge)
@@ -40,6 +45,7 @@ impl Pins {
             Err(NotPinned::Full)
         } else {
             self.texts.push(text.clone());
+            self.covered.push(false);
             Ok(())
         }
     }
@@ -47,7 +53,12 @@ impl Pins {
     pub fn remove(&mut self, index: usize) {
         if index < self.texts.len() {
             self.texts.remove(index);
+            self.covered.remove(index);
         }
+    }
+
+    pub fn is_covered(&self, index: usize) -> bool {
+        self.covered.get(index).copied().unwrap_or(true)
     }
 
     pub fn texts(&self) -> &[Zeroizing<String>] {
@@ -79,6 +90,7 @@ impl Pins {
             texts.push(Zeroizing::new(std::str::from_utf8(text).ok()?.to_owned()));
             rest = after;
         }
-        Some(Self { texts })
+        let covered = texts.iter().map(|text| looks_secret(text)).collect();
+        Some(Self { texts, covered })
     }
 }

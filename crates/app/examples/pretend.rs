@@ -56,6 +56,7 @@ fn main() {
     let is_own = |tool: &Program| own.file_stem().is_some_and(|name| name == tool.name());
     let tool = TOOLS.into_iter().find(is_own).expect("copy this to the name of a tool first");
     let _server = Server::start(tool, Arc::new(Pretend(tool))).expect("the tool runs already");
+    std::fs::write(own.with_file_name("ready"), []).expect("announce the test listener");
     loop {
         std::thread::park();
     }

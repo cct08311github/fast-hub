@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import pathlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,41 @@ import make_portable
 
 NOT_A_PROGRAM = b"MZ" + bytes(200)
 BOM = b"\xef\xbb\xbf"
+
+
+def sample_build():
+    """Small metadata-only PE and PDB fixtures. No code, files from a build or signing tools are needed."""
+    exe = bytearray(2048)
+    exe[:2] = b"MZ"
+    struct.pack_into("<I", exe, 60, 128)
+    struct.pack_into("<4sHH", exe, 128, b"PE\0\0", 0x8664, 1)
+    struct.pack_into("<H", exe, 128 + 20, 240)
+    opt = 128 + 24
+    struct.pack_into("<H", exe, opt, 0x20b)
+    struct.pack_into("<H", exe, opt + 70, 0x4160)
+    struct.pack_into("<I", exe, opt + 108, 16)
+    # One section. Only in this fixture do the raw and virtual offsets coincide.
+    struct.pack_into("<8sIIII", exe, opt + 240, b".rdata", 1536, 512, 1536, 512)
+    for index, start, length in [(2, 512, 256), (6, 768, 56), (10, 1024, 128)]:
+        struct.pack_into("<II", exe, opt + 112 + 8 * index, start, length)
+    for offset, key, next_ in [(0, 16, 24 | 1 << 31), (24, 1, 48 | 1 << 31), (48, 1033, 72)]:
+        struct.pack_into("<HII", exe, 512 + offset + 14, 1, key, next_)
+    struct.pack_into("<II", exe, 512 + 72, 608, 92)
+    struct.pack_into("<3H32s", exe, 608, 92, 52, 0, "VS_VERSION_INFO\0".encode("utf-16le"))
+    struct.pack_into("<6I", exe, 648, 0xfeef04bd, 0x10000, 0x10002, 3 << 16, 0x10002, 3 << 16)
+    struct.pack_into("<4I", exe, 768 + 12, 2, 36, 832, 832)
+    struct.pack_into("<4I", exe, 796 + 12, 20, 4, 880, 880)
+    guid = bytes(range(16))
+    struct.pack_into("<4s16sI12s", exe, 832, b"RSDS", guid, 7, b"FastHub.pdb\0")
+    struct.pack_into("<I", exe, 880, 1)
+    struct.pack_into("<H", exe, 1024 + 0x4e, 0x800)
+    pdb = bytearray(512 * 7)
+    pdb[:32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
+    struct.pack_into("<6I", pdb, 32, 512, 1, 7, 20, 0, 3)
+    struct.pack_into("<I", pdb, 3 * 512, 4)
+    struct.pack_into("<5I", pdb, 4 * 512, 2, 28, 28, 5, 6)
+    struct.pack_into("<3I16s", pdb, 6 * 512, 20000404, 0, 7, guid)
+    return exe, pdb
 
 
 class MakePortable(unittest.TestCase):
@@ -44,12 +80,90 @@ class MakePortable(unittest.TestCase):
     def assert_refused(self, program, says):
         """Also what an earlier run left is gone then."""
         self.out.mkdir()
-        for name in self.names:
-            (self.out / name).write_bytes(b"old")
+        base = f"FastHub-{make_portable.version()}-win-x64"
+        for suffix in (".zip", ".zip.sha256", ".md"):
+            (self.out / (base + suffix)).write_bytes(b"old")
         with self.assertRaises(SystemExit) as refused:
             self.make(program)
         self.assertIn(says, str(refused.exception.code))
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_only_the_application_version_is_used(self):
+        app = self.work / "crates" / "app"
+        app.mkdir(parents=True)
+        (self.work / "Cargo.toml").write_text('[workspace.package]\nversion = "9.9.9"', encoding="utf-8")
+        manifest = app / "Cargo.toml"
+        with mock.patch.object(make_portable, "ROOT", self.work):
+            manifest.write_text('[package]\nversion = "1.2.3"', encoding="utf-8")
+            self.assertEqual(make_portable.version(), "1.2.3")
+            for entry in ["", "version.workspace = true", "version = 1", 'version = "1.2"',
+                          'version = "1.2.３"', 'version = "65536.1.1"', 'version = "1.2.3-dev"']:
+                with self.subTest(entry=entry), self.assertRaisesRegex(SystemExit, "application version"):
+                    manifest.write_text("[package]\n" + entry, encoding="utf-8")
+                    make_portable.version()
+
+    def test_the_two_versions_and_debug_information_are_required(self):
+        exe, symbols = sample_build()
+
+        def check(binary, pdb):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return make_portable.check_exe.problems(bytes(binary), "FastHub.exe", True,
+                                                        expected_version="1.2.3", pdb=bytes(pdb))
+
+        self.assertEqual(check(exe, symbols), [])
+        for at, reason in [(656, "file or product version"), (668, "file or product version"),
+                           (880, "CET"), (836, "PDB"), (852, "PDB"), (856, "not just its own symbols"),
+                           (1024 + 0x4e, "DependentLoadFlags")]:
+            with self.subTest(offset=at):
+                changed = exe.copy()
+                changed[at] ^= 1
+                self.assertIn(reason, " ".join(check(changed, symbols)))
+        for offset in [8, 12]:
+            changed = symbols.copy()
+            changed[6 * 512 + offset] ^= 1
+            self.assertIn("PDB does not match this build", check(exe, changed))
+        for at in [32, 44, 48 + 4, 3 * 512, 4 * 512 + 16]:
+            changed = symbols.copy()
+            struct.pack_into("<I", changed, at, 0xffffffff)
+            with self.subTest(offset=at), self.assertRaises((ValueError, struct.error)):
+                check(exe, changed)
+
+    def test_a_stale_build_cannot_be_packed_as_a_new_version(self):
+        exe, symbols = sample_build()
+        program = self.program(content=exe)
+        program.with_suffix(".pdb").write_bytes(symbols)
+        with mock.patch.object(make_portable, "version", return_value="1.2.4"):
+            self.assert_refused(program, "file or product version")
+
+    def test_corrupt_symbols_or_invalid_resources_leave_no_package(self):
+        exe, symbols = sample_build()
+        program = self.program(content=exe)
+        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+            self.assert_refused(program, "could not be checked")
+            program.with_suffix(".pdb").write_bytes(symbols)
+            for at in [128 + 4, 512 + 16, 512 + 72, 614, 648, 768 + 24]:
+                with self.subTest(offset=at), self.assertRaises(SystemExit):
+                    changed = exe.copy()
+                    struct.pack_into("<I", changed, at, 0xffffffff)
+                    program.write_bytes(changed)
+                    self.make(program)
+                self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_a_failed_build_does_not_remove_other_versions(self):
+        self.out.mkdir()
+        older = self.out / "FastHub-0.0.1-win-x64.zip"
+        older.write_bytes(b"the previous release")
+        with self.assertRaises(SystemExit):
+            self.make(self.program())
+        self.assertEqual(older.read_bytes(), b"the previous release")
+
+    def test_a_different_pdb_is_not_packed(self):
+        exe, symbols = sample_build()
+        program = self.program(content=exe)
+        symbols[-512 + 8] ^= 1
+        program.with_suffix(".pdb").write_bytes(symbols)
+        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+            self.assert_refused(program, "PDB does not match")
 
     def test_what_is_not_a_program_is_not_packed(self):
         self.assert_refused(self.program(), "could not be checked")
@@ -74,7 +188,7 @@ class MakePortable(unittest.TestCase):
         self.assertEqual(fingerprint, f"{digest}  {self.names[1]}\n".encode("ascii"))
         self.assertEqual(said, f"{self.names[1]}  {digest}\n")
         self.assertIn(digest, page.decode("utf-8"))
-        self.assertIn(self.names[1], page.decode("utf-8"))
+        self.assertIn(f'certutil -hashfile "{self.names[1]}" SHA256', page.decode("utf-8"))
         self.assertNotIn(b"{", page)
         self.assertNotIn(b"\r", page)
 
@@ -83,7 +197,11 @@ class MakePortable(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["FastHub/FastHub.exe", *texts])
             self.assertEqual(archive.read("FastHub/FastHub.exe"), program.read_bytes())
             guide = archive.read("FastHub/使用說明.txt").decode("utf-8-sig")
-            self.assertIn(f"certutil -hashfile {self.names[1]} SHA256", guide)
+            self.assertIn(f'certutil -hashfile "{self.names[1]}" SHA256', guide)
+            self.assertIn("新建", guide)
+            self.assertIn("舊版", guide)
+            self.assertIn("vault", guide)
+            self.assertNotIn("輸入「密碼」", guide)
             self.assertNotIn("{zip}", guide)
             for name in texts:
                 text = archive.read(name)
@@ -101,7 +219,7 @@ class MakePortable(unittest.TestCase):
         name = "FastHub-2.3.4-win-x64.zip"
         with zipfile.ZipFile(self.out / name) as archive:
             guide = archive.read("FastHub/使用說明.txt").decode("utf-8-sig")
-            self.assertIn(f"certutil -hashfile {name} SHA256", guide)
+            self.assertIn(f'certutil -hashfile "{name}" SHA256', guide)
 
 
 if __name__ == "__main__":

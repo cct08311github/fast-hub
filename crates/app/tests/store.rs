@@ -32,7 +32,10 @@ fn read(folder: &Path) -> Loaded {
 
 /// Whether a start with what was read records.
 fn records(loaded: &Loaded) -> bool {
-    loaded.settings.records && !loaded.are_lost
+    if loaded.are_lost {
+        assert!(!loaded.settings.records && !loaded.settings.start_menu);
+    }
+    loaded.settings.records
 }
 
 #[test]
@@ -57,7 +60,8 @@ fn a_damaged_file_stops_recording_until_the_user_says_so() {
     assert!(!read(&folder).settings.start_menu, "nor is an entry made in the start menu");
 
     let today = Time { year: 2026, month: 3, day: 5, hour: 9, minute: 30 };
-    let mut hub = Hub::new(read(&folder).settings, None, today, |time| time);
+    assert!(!records(&loaded));
+    let mut hub = Hub::new(loaded.settings, None, today, |time| time);
     hub.open(Mode::Settings, 0, today);
     let at = hub.rows.entries().position(|entry| *entry == Entry::Setting(Setting::Records)).unwrap();
     hub.list.select(at, &hub.rows);
@@ -85,6 +89,7 @@ fn a_file_that_cannot_be_renamed_is_not_written_over() {
     let deny = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
     let loaded = read_settings(&folder, deny, |_, _| panic!("written"));
     assert!(loaded.are_lost && !loaded.may_be_saved);
+    assert!(!records(&loaded));
 }
 
 #[test]
@@ -107,6 +112,7 @@ fn a_file_that_cannot_be_read_just_now_is_left_alone() {
     fs::create_dir(folder.join("settings.json")).unwrap();
     let loaded = read_settings(&folder, |_| panic!("renamed"), |_, _| panic!("written"));
     assert!(loaded.are_lost && !loaded.may_be_saved);
+    assert!(!records(&loaded));
 }
 
 fn names(folder: &Path) -> Vec<String> {

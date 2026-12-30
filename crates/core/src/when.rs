@@ -15,20 +15,35 @@ impl Time {
     pub fn from_text(text: &str) -> Option<Self> {
         let text = text.strip_suffix('Z')?;
         let (date, time) = text.split_once('T')?;
-        let numbers = |text: &str, sign| -> Option<[u16; 3]> {
-            let is_plain = |part: &&str| (2..=4).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
-            let parts: Vec<u16> =
-                text.split(sign).map(|part| Some(part).filter(is_plain)?.parse().ok()).collect::<Option<_>>()?;
-            parts.try_into().ok()
+        let time = match time.split_once('.') {
+            None => time,
+            Some((clock, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => clock,
+            Some(_) => return None,
         };
-        let [year, month, day] = numbers(date, '-')?;
-        let [hour, minute, second] = numbers(time.split('.').next()?, ':')?;
-        let is_real = (1601..=9999).contains(&year)
-            && (1..=12).contains(&month)
-            && (1..=31).contains(&day)
-            && hour < 24
-            && minute < 60
-            && second <= 60;
+        let numbers = |text: &str, sign: char, first| -> Option<[u16; 3]> {
+            let mut parts = text.split(sign);
+            let mut number = |width| -> Option<u16> {
+                let part = parts.next()?;
+                if part.len() != width || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                part.parse().ok()
+            };
+            let result = [number(first)?, number(2)?, number(2)?];
+            parts.next().is_none().then_some(result)
+        };
+        let [year, month, day] = numbers(date, '-', 4)?;
+        let [hour, minute, second] = numbers(time, ':', 2)?;
+        let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => return None,
+        };
+        let is_real =
+            (1601..=9999).contains(&year) && (1..=days).contains(&day) && hour < 24 && minute < 60 && second <= 60;
         is_real.then_some(Self { year, month, day, hour, minute })
     }
 
