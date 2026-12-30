@@ -17,6 +17,7 @@ import make_portable
 
 NOT_A_PROGRAM = b"MZ" + bytes(200)
 BOM = b"\xef\xbb\xbf"
+REPOSITORY = make_portable.ROOT
 
 
 def sample_build(build=4):
@@ -61,9 +62,24 @@ class MakePortable(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(dir=target)
         self.addCleanup(folder.cleanup)
         self.work = pathlib.Path(folder.name)
+        self.use_an_unreleased_copy()
         self.out = self.work / "out"
         name = f"FastHub-{make_portable.version()}-win-x64"
         self.names = [name + ".md", name + ".zip", name + ".zip.sha256"]
+
+    def use_an_unreleased_copy(self):
+        """Packs from a copy of the real files whose page is not to be released yet. The heading of the real page changes
+        with each release, and only fits the real version, not the ones these tests pretend."""
+        root = self.work / "repository"
+        for name in ("tools/下載頁.md", "tools/使用說明.txt", "LICENSE", "THIRD-PARTY-LICENSES.txt", ".cargo/config.toml",
+                     "crates/app/Cargo.toml"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes((REPOSITORY / name).read_bytes())
+        page = root / "tools" / "下載頁.md"
+        page.write_bytes("## 尚未發佈\n".encode("utf-8") + page.read_bytes().split(b"\n", 1)[1])
+        patch = mock.patch.object(make_portable, "ROOT", root)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def program(self, name="FastHub.exe", content=NOT_A_PROGRAM, symbols=True):
         program = self.work / name
@@ -87,6 +103,19 @@ class MakePortable(unittest.TestCase):
             self.make(program)
         self.assertIn(says, str(refused.exception.code))
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_the_real_page_fits_the_real_version(self):
+        """The page and the guide have their placeholders, and the heading of the page goes with the version."""
+        with mock.patch.object(make_portable, "ROOT", REPOSITORY), \
+                mock.patch.object(make_portable, "checked", return_value=NOT_A_PROGRAM):
+            release = make_portable.version()
+            self.make(self.program())
+        name = f"FastHub-{release}-win-x64"
+        real = (REPOSITORY / "tools" / "下載頁.md").read_text(encoding="utf-8-sig")
+        page = (self.out / (name + ".md")).read_text(encoding="utf-8")
+        self.assertEqual(page.split("\n")[0], real.split("\n")[0])
+        self.assertIn(name + ".zip", page)
+        self.assertIn(hashlib.sha256((self.out / (name + ".zip")).read_bytes()).hexdigest(), page)
 
     def test_only_the_application_version_is_used(self):
         app, cargo = self.work / "crates" / "app", self.work / ".cargo"
