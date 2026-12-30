@@ -129,7 +129,7 @@ impl View {
             let mut say = |text: &str, ink| p.text(Text::wrapped(room, text, Font::Body, ink).sensitive());
             match hub.preview() {
                 Preview::Nothing => {}
-                Preview::Secret => say("看起來像密碼，所以不顯示內容。\n仍然可以貼上，時間到會自動清除。", t.text_dim),
+                Preview::Secret => say("看起來像密碼，所以不顯示內容。\n仍可貼上，請先確認要貼到哪裡。", t.text_dim),
                 Preview::Text(text) => {
                     // Cut here already, so that a long text is not looked through at every drawing.
                     let end = text.char_indices().nth(MOST_PREVIEW).map_or(text.len(), |(at, _)| at);

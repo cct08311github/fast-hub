@@ -769,12 +769,17 @@ fn a_pin_is_only_given_up_when_it_is_back_in_the_list() {
     let mut hub = Hub::new(Settings::default(), Some(pins), TODAY, |time| time);
     hub.open(Mode::Clipboard, 100, TODAY);
     assert!(matches!(hub.preview(), Preview::Secret));
-    assert!(painted_text(&mut hub).iter().all(|word| !word.contains("ssw0rd")));
+    let words = painted_text(&mut hub);
+    assert!(words.iter().all(|word| !word.contains("ssw0rd") && !word.contains("自動清除")));
+    assert!(words.iter().any(|word| word.contains("請取消釘選")));
     assert!(hub.press(Press::Note, 100).is_empty());
     assert!(matches!(hub.press(Press::Enter, 100)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
     assert_eq!(hub.press(Press::Pin, 100), [Act::SavePins]);
     assert_eq!(hub.notice(), Some("已取消釘選。看起來像密碼，30 秒後會從清單清除"));
     assert!(matches!(hub.preview(), Preview::Secret));
+    assert!(hub.pins().unwrap().texts().is_empty());
+    hub.tick(30_100);
+    assert!(matches!(hub.preview(), Preview::Nothing));
 }
 
 #[test]
