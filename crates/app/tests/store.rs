@@ -6,7 +6,7 @@ use std::{
 
 use fasthub::{
     hub::{Act, Entry, Hub, Mode, Press, Setting},
-    store::{mark_settings, read_settings, replace_file, Loaded},
+    store::{mark_settings, read_settings, replace_file, save_first_settings, Loaded},
 };
 use fasthub_core::{settings::Settings, when::Time};
 
@@ -45,6 +45,35 @@ fn the_first_use_records() {
         let loaded = read(&folder);
         assert!(records(&loaded) && loaded.may_be_saved && loaded.problems.is_empty());
     }
+}
+
+#[test]
+fn first_pin_remembers_the_default_but_losing_the_settings_stops_recording() {
+    let folder = folder("first-pin");
+    let first = read(&folder);
+    assert!(first.first_use && records(&first));
+    let file = folder.join("settings.json");
+    assert!(!file.try_exists().unwrap());
+    save_first_settings(&folder, &first.settings).unwrap();
+    fs::write(folder.join("pins.dat"), b"kept").unwrap();
+    let restart = read(&folder);
+    assert!(!restart.first_use && !restart.are_lost && records(&restart));
+    fs::remove_file(file).unwrap();
+    let lost = read(&folder);
+    assert!(!lost.first_use && lost.are_lost && !records(&lost));
+    assert_eq!(fs::read(folder.join("pins.dat")).unwrap(), b"kept");
+}
+
+#[test]
+fn writing_the_initial_settings_never_replaces_a_file_created_since_startup() {
+    let folder = folder("appeared");
+    let first = read(&folder);
+    let file = folder.join("settings.json");
+    let saved = Settings { records: false, ..Settings::default() }.to_text();
+    fs::write(&file, &saved).unwrap();
+    assert_eq!(save_first_settings(&folder, &first.settings).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(file).unwrap(), saved);
+    assert!(!records(&read(&folder)));
 }
 
 #[test]

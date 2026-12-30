@@ -1675,7 +1675,7 @@ impl Hub {
         let row = Row::new("記錄複製的內容").trailing(on_or_off(self.settings.records));
         let row = match self.is_reset {
             _ if self.watcher_failed => row.icon(Icon::Warning).detail("監看失敗，未記錄。按下關閉設定"),
-            true => row.icon(Icon::Warning).detail("原來的設定讀不出來，所以先關閉"),
+            true => row.icon(Icon::Warning).detail("設定遺失或無法讀取，已暫停記錄"),
             false => row.detail("只在記憶體，最多 200 筆"),
         };
         add(&mut rows, Setting::Records, row);

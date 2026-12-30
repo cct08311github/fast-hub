@@ -1,4 +1,6 @@
-//! Uses the real clipboard and the real screen. One test, because the clipboard is there only once.
+//! The regular Windows test command uses the real clipboard and screen. Only run in an empty disposable desktop.
+//! Hosted CI is recognized automatically. For a dedicated local session only, set FASTHUB_DISPOSABLE=1 for
+//! the test process. Never set it for a user desktop or as a persistent environment variable.
 #![cfg(windows)]
 use std::{
     fs,

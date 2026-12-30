@@ -13,7 +13,9 @@ const MOST_BYTES: u64 = 1 << 20;
 
 pub struct Loaded {
     pub settings: Settings,
-    /// They could not be read, and these are the first ones.
+    /// A clean profile with neither previous settings nor pins. A show request alone must leave it empty.
+    pub first_use: bool,
+    /// Previous settings could not be read.
     pub are_lost: bool,
     /// Writing them down destroys nothing that is still needed.
     pub may_be_saved: bool,
@@ -31,11 +33,12 @@ pub fn read_settings(
     let file = folder.join("settings.json");
     let off = || Settings { records: false, start_menu: false, ..Settings::default() };
     let mut problems = Vec::new();
+    let mut first_use = false;
     let (are_lost, may_be_saved) = match read_at_most(&file, MOST_BYTES) {
         Ok(bytes) => {
             let text = bytes.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok());
             if let Some(settings) = text.and_then(Settings::from_text) {
-                return Loaded { settings, are_lost: false, may_be_saved: true, problems };
+                return Loaded { settings, first_use: false, are_lost: false, may_be_saved: true, problems };
             }
             problems.push(io::ErrorKind::InvalidData.into());
             match set_aside(&file) {
@@ -52,7 +55,10 @@ pub fn read_settings(
         }
         // Gone although there were some: what they said is not known.
         Err(error) if error.kind() == io::ErrorKind::NotFound => match has_saved_data(folder) {
-            Ok(previous) => (previous, true),
+            Ok(previous) => {
+                first_use = !previous;
+                (previous, true)
+            }
             Err(error) => {
                 problems.push(error);
                 (true, false)
@@ -65,7 +71,7 @@ pub fn read_settings(
         }
     };
     let settings = if are_lost { off() } else { Settings::default() };
-    Loaded { settings, are_lost, may_be_saved, problems }
+    Loaded { settings, first_use, are_lost, may_be_saved, problems }
 }
 
 /// None when the file is larger.
@@ -92,6 +98,15 @@ pub fn mark_settings(folder: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && marker.is_file() => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Before the first pin, make a normal restart distinguishable from a lost settings file.
+/// Never overwrite a file which appeared since startup. A partial initial save will be treated as damaged.
+pub fn save_first_settings(folder: &Path, settings: &Settings) -> io::Result<()> {
+    mark_settings(folder)?;
+    let mut file = File::create_new(folder.join("settings.json"))?;
+    file.write_all(settings.to_text().as_bytes())?;
+    file.sync_all()
 }
 
 fn has_saved_data(folder: &Path) -> io::Result<bool> {

@@ -268,6 +268,7 @@ impl Drop for Cleared {
         _ = fs::remove_file(&self.settings);
         _ = fs::remove_file(self.settings.with_extension("used"));
         _ = fs::remove_file(self.settings.with_file_name("profile.lock"));
+        _ = fs::remove_file(self.settings.with_file_name("pins.dat"));
     }
 }
 
@@ -494,6 +495,18 @@ fn portable(folder: &Folder, link: &Path) {
     soon("the hotkey", || is_in_front(HUB));
     println!("hotkey to window: at most {} ms", start.elapsed().as_millis());
     press(&[VK_F1]);
+    // Pinning is the first persistent change, before visiting settings. A clean restart must still record.
+    let home = known_folder(&FOLDERID_LocalAppData).join("FastHub");
+    let pins = home.join("pins.dat");
+    press(&[VK_CONTROL, letter(b'p')]);
+    soon("the first pin is on disk", || pins.is_file());
+    let settings = fs::read_to_string(home.join("settings.json")).unwrap();
+    assert!(fasthub_core::settings::Settings::from_text(&settings).unwrap().records);
+    let saved_count = || fasthub_win::pins::PinFile::open(&pins).unwrap().1.texts().len();
+    assert_eq!(saved_count(), 1);
+    press(&[VK_DOWN]);
+    press(&[VK_CONTROL, letter(b'p')]);
+    soon("unpinning leaves no saved text", || saved_count() == 0);
     press(&[VK_RETURN]);
     soon("the text is pasted", || text_of(edit) == "first line");
     assert!(is_gone(HUB));

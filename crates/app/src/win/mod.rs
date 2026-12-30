@@ -196,6 +196,7 @@ struct App {
     before: Target,
     folder: PathBuf,
     may_save_settings: bool,
+    first_use: bool,
     pin_file: Option<PinFile>,
     watcher: Option<Watcher>,
     watch_round: u64,
@@ -537,6 +538,15 @@ impl App {
                 }
             }
             Act::SavePins => {
+                // A normal first pin must not look like lost settings on the next startup.
+                let initial = if std::mem::take(&mut self.first_use) {
+                    crate::store::save_first_settings(&self.folder, self.hub.settings())
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = &initial {
+                    fast_log::error("InitialSettings", error);
+                }
                 let result = match (&self.pin_file, self.hub.pins()) {
                     (Some(file), Some(pins)) => file.save(pins),
                     _ => Ok(()),
@@ -544,6 +554,9 @@ impl App {
                 if let Err(error) = result {
                     fast_log::error("SavePins", &error);
                     return self.hub.say("釘選存不進磁碟，結束 FastHub 之後就會消失");
+                }
+                if initial.is_err() {
+                    return self.hub.say("釘選已儲存。初始設定無法寫入，下次啟動請確認記錄開關");
                 }
             }
             Act::RenewPins => {
@@ -613,6 +626,7 @@ impl App {
         if is_new && !self.may_save_settings {
             failed.push("設定檔讀不出來，也不能改名，所以這次的變更不會保留");
         } else if is_new {
+            self.first_use = false;
             if let Err(error) = save_settings(&self.folder, &settings) {
                 fast_log::error("SaveSettings", &error);
                 failed.push("設定存不進磁碟，結束 FastHub 之後就會消失");
@@ -1077,6 +1091,7 @@ fn run(is_hidden: bool, folder: PathBuf) -> Result<()> {
         before: Target::default(),
         folder,
         may_save_settings: loaded.may_be_saved,
+        first_use: loaded.first_use,
         pin_file,
         watcher: None,
         watch_round: 0,
@@ -1107,7 +1122,7 @@ fn run(is_hidden: bool, folder: PathBuf) -> Result<()> {
     update(App::watch_session);
     let mut warnings = Vec::new();
     if loaded.are_lost {
-        warnings.push("設定讀不出來，已暫停記錄。原檔已保留");
+        warnings.push("設定遺失或無法讀取，已暫停記錄。請到設定確認");
     }
     if with(|app| app.hub.settings().records && !app.hub.records()) == Some(true) {
         warnings.push("剪貼簿監看未啟動，請到設定重試");
