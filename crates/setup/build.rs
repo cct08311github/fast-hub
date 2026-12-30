@@ -12,5 +12,6 @@ fn main() {
         internal_name: "fast-setup",
         file_name: "FastSetup.exe",
         product_name: "FastSetup",
+        version: "CARGO_PKG_VERSION",
     });
 }

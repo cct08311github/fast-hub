@@ -11,6 +11,8 @@ pub struct Program {
     pub internal_name: &'static str,
     pub file_name: &'static str,
     pub product_name: &'static str,
+    /// The environment variable with the version, of three or four parts.
+    pub version: &'static str,
 }
 
 /// To be called by the build script. Does nothing but ask to be run again when the target is not Windows.
@@ -18,6 +20,7 @@ pub fn embed(program: &Program) {
     println!("cargo:rerun-if-changed={}", program.manifest);
     println!("cargo:rerun-if-changed={}", program.icon);
     println!("cargo:rerun-if-changed=../../tools/resources.rs");
+    println!("cargo:rerun-if-env-changed={}", program.version);
     if var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -82,11 +85,13 @@ fn icon(res: &mut Vec<u8>, ico: &[u8]) {
 
 /// What the properties of the file show.
 fn version(program: &Program) -> Vec<u8> {
-    let version = var("CARGO_PKG_VERSION").unwrap();
-    let part = |name: &str| var(format!("CARGO_PKG_VERSION_{name}")).unwrap();
-    // The fixed part of the resource has 16 bits for each.
-    let part = |name: &str| u32::from(part(name).parse::<u16>().expect("a part of the version is above 65535"));
-    let (high, low) = (part("MAJOR") << 16 | part("MINOR"), part("PATCH") << 16);
+    let version = var(program.version).unwrap();
+    // The fixed part of the resource has 16 bits for each of four parts. A fourth that is not given is 0.
+    let mut parts = [0u32; 4];
+    for (part, number) in parts.iter_mut().zip(version.split('.')) {
+        *part = u32::from(number.parse::<u16>().expect("a part of the version is not a number up to 65535"));
+    }
+    let (high, low) = (parts[0] << 16 | parts[1], parts[2] << 16 | parts[3]);
     let fixed = [0xfeef_04bd, 0x1_0000, high, low, high, low, 0x3f, 0, 0x4_0004, 1, 0, 0, 0u32];
     let fixed: Vec<u8> = fixed.iter().flat_map(|n| n.to_le_bytes()).collect();
     let text = |name: &str, value: &str| {

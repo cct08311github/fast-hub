@@ -1,5 +1,4 @@
-//! A program that only tells something is heard for a limited time and length, and never left behind. The shell
-//! stands in for it. For Windows see `child_windows.rs`.
+//! Check output limits and the exit of the direct child on Unix. The Windows tests use a separate program.
 #![cfg(unix)]
 use std::{
     fs,
@@ -46,8 +45,20 @@ impl Note {
     #[track_caller]
     fn assert_gone(&self) {
         let id = fs::read_to_string(&self.0).unwrap();
-        assert!(!PathBuf::from("/proc").join(id.trim()).exists(), "{id} is left behind");
+        let pid: u32 = id.trim().parse().unwrap();
+        assert!(!exists(pid), "{id} is left behind");
     }
+}
+
+// POSIX signal zero checks existence without delivering a signal. Also works on macOS, which has no /proc.
+fn exists(pid: u32) -> bool {
+    assert!(pid > 0);
+    Command::new("/bin/kill").args(["-0", &pid.to_string()]).output().unwrap().status.success()
+}
+
+#[test]
+fn the_existence_check_sees_a_live_process() {
+    assert!(exists(std::process::id()));
 }
 
 #[test]

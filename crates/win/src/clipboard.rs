@@ -9,11 +9,11 @@ use std::{
 };
 
 use fasthub_core::{
-    clipboard::{Content, Offer, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
+    clipboard::{Content, CopyResult, Offer, Privacy, Skipped, MOST_IMAGE_BYTES, MOST_TEXT_BYTES},
     image::Image,
 };
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{GetLastError, GlobalFree, ERROR_ACCESS_DENIED, ERROR_BUSY, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
     System::{
         DataExchange::{
             AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -21,13 +21,14 @@ use windows_sys::Win32::{
             RemoveClipboardFormatListener, SetClipboardData,
         },
         LibraryLoader::GetModuleHandleW,
-        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
     },
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW,
         HWND_MESSAGE, MSG, WM_APP, WM_CLIPBOARDUPDATE, WNDCLASSW,
     },
 };
+use zeroize::Zeroize;
 
 use crate::{system::program_of, wide, Window};
 
@@ -52,6 +53,7 @@ pub enum Event {
     Copied {
         content: Content,
         program: Option<String>,
+        local_only: bool,
         state: u32,
     },
     Skipped(Skipped),
@@ -162,19 +164,19 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
         return None;
     }
     *last = state;
-    if open.has(open.named(OWN)) {
+    let [own, exclude, previous] = [OWN, EXCLUDE, EXCLUDE_BEFORE].map(|name| open.named(name));
+    if own == 0 || exclude == 0 || previous == 0 || open.has(own) {
         return None;
     }
     let offer = Offer {
-        is_excluded: open.has(open.named(EXCLUDE)) || open.has(open.named(EXCLUDE_BEFORE)),
-        history_mark: open
-            .has(open.named(HISTORY))
-            .then(|| open.bytes(open.named(HISTORY), 64, <[u8]>::to_vec).ok().flatten().unwrap_or_default()),
+        is_excluded: open.has(exclude) || open.has(previous),
+        history_mark: open.mark(HISTORY),
         program: owner_program(),
     };
     if let Err(skipped) = offer.check(also_not) {
         return Some(Event::Skipped(skipped));
     }
+    let local_only = open.mark(CLOUD).is_some_and(|mark| mark != 1u32.to_le_bytes());
     let content = if open.has(CF_HDROP) {
         // Names need two bytes for each unit, and less text than bytes comes out.
         open.bytes(CF_HDROP, 2 * MOST_TEXT_BYTES, Content::from_drop)
@@ -187,7 +189,7 @@ fn read(window: HWND, also_not: &[String], last: &mut u32) -> Option<Event> {
         return None;
     };
     match content {
-        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program, state }),
+        Ok(content) => Some(Event::Copied { content: content.flatten()?, program: offer.program, state, local_only }),
         Err(skipped) => Some(Event::Skipped(skipped)),
     }
 }
@@ -201,41 +203,165 @@ pub fn sequence() -> u32 {
 
 /// Puts something on the clipboard, for pasting an entry. `owner` is a window of the calling thread. What is secret
 /// is marked, so that neither Windows nor other programs record it. Gives the number of the clipboard with it.
-pub fn put(owner: Window, content: &Content, is_secret: bool) -> io::Result<u32> {
-    let open = Open::new(owner.raw()).ok_or_else(io::Error::last_os_error)?;
-    // SAFETY: the clipboard is open.
-    if unsafe { EmptyClipboard() } == 0 {
-        return Err(io::Error::last_os_error());
+pub fn put(owner: Window, content: &Content, privacy: Privacy) -> Result<u32, WriteError> {
+    put_if_current(owner, content, privacy, || true)
+}
+
+/// Check the selection after acquiring the clipboard and again immediately before writing the pixels.
+pub fn put_if_current(
+    owner: Window,
+    content: &Content,
+    privacy: Privacy,
+    mut wanted: impl FnMut() -> bool,
+) -> Result<u32, WriteError> {
+    let mut open = Open::new(owner.raw()).ok_or_else(|| WriteError::Before(io::Error::last_os_error()))?;
+    if !replace(&mut open, content, privacy, |_| wanted())? {
+        return Err(WriteError::Before(io::ErrorKind::Interrupted.into()));
     }
-    // The marks come first: whoever looks early sees them before the content.
-    open.set(open.named(OWN), &[0; 4])?;
-    if is_secret {
-        for name in [EXCLUDE, HISTORY, CLOUD] {
-            open.set(open.named(name), &[0; 4])?;
+    // Closing can add synthesized formats and advance the sequence. Only return the closed state
+    // while the owner is still this window. Zero prevents an unverified automatic paste.
+    drop(open);
+    let written = sequence();
+    // SAFETY: no conditions.
+    Ok(if unsafe { GetClipboardOwner() } == owner.raw() { written } else { 0 })
+}
+
+/// A user may have copied something else while a screenshot was being read. Compare **after** taking the lock.
+/// Always ask clipboard history and cloud sync to leave this text out.
+/// Before clearing, a false `wanted` also returns `Changed`. The caller gives its own cancellation reason priority.
+pub fn put_recognized(owner: Window, content: &Content, expected: u32, mut wanted: impl FnMut() -> bool) -> CopyResult {
+    if !matches!(content, Content::Text(_)) {
+        return CopyResult::Failed(None);
+    }
+    if expected == 0 {
+        return CopyResult::Changed;
+    }
+    // Never sleep here while Escape or a session lock could be waiting in the window's message queue.
+    let Some(mut open) = Open::once(owner.raw()) else {
+        // SAFETY: no other Windows calls since the failed OpenClipboard on this thread.
+        return open_failure(unsafe { GetLastError() });
+    };
+    if sequence() != expected {
+        return CopyResult::Changed;
+    }
+    // Our own clear changes the sequence. Check focus and cancellation at both points.
+    match replace(&mut open, content, Privacy::Secret, |stage| {
+        (stage == Stage::BeforeData || sequence() == expected) && wanted()
+    }) {
+        Ok(true) => CopyResult::Copied,
+        Ok(false) => CopyResult::Changed,
+        Err(error) => error.copy_result(),
+    }
+}
+
+fn open_failure(code: u32) -> CopyResult {
+    match code {
+        ERROR_ACCESS_DENIED | ERROR_BUSY => CopyResult::Busy,
+        0 => CopyResult::Failed(None),
+        other => CopyResult::Failed(Some(other as i32)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    BeforeClear,
+    BeforeData,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Mark(&'static str),
+    Data(u32),
+}
+
+/// The same sequence can be tested at each point of failure without touching the user's clipboard.
+trait Destination {
+    type Part;
+    fn prepare(&mut self, format: Format, bytes: &[u8]) -> io::Result<Self::Part>;
+    fn clear(&mut self) -> io::Result<()>;
+    fn set(&mut self, part: Self::Part) -> io::Result<()>;
+}
+
+/// Failures before and after Windows accepts EmptyClipboard have different consequences.
+#[derive(Debug)]
+pub enum WriteError {
+    Before(io::Error),
+    After(io::Error),
+}
+
+impl WriteError {
+    fn copy_result(self) -> CopyResult {
+        match self {
+            Self::Before(error) => CopyResult::Failed(error.raw_os_error()),
+            Self::After(error) => CopyResult::Cleared(error.raw_os_error()),
         }
+    }
+}
+
+fn replace(
+    open: &mut impl Destination,
+    content: &Content,
+    privacy: Privacy,
+    mut wanted: impl FnMut(Stage) -> bool,
+) -> Result<bool, WriteError> {
+    // Prepare every format before touching the previous content. Only the final block holds user data.
+    let mut parts = Vec::with_capacity(5);
+    parts.push(open.prepare(Format::Mark(OWN), &[0; 4]).map_err(WriteError::Before)?);
+    let marks: &[&str] = match privacy {
+        Privacy::Standard => &[],
+        Privacy::LocalOnly => &[CLOUD],
+        Privacy::Secret => &[EXCLUDE, HISTORY, CLOUD],
+    };
+    for &name in marks {
+        parts.push(open.prepare(Format::Mark(name), &[0; 4]).map_err(WriteError::Before)?);
     }
     let format = match content {
         Content::Text(_) => CF_UNICODETEXT,
         Content::Files(_) => CF_HDROP,
         Content::Image(_) => CF_DIB,
     };
-    open.set(format, &content.to_memory())?;
-    Ok(sequence())
+    parts.push(open.prepare(Format::Data(format), &content.to_memory()).map_err(WriteError::Before)?);
+    if !wanted(Stage::BeforeClear) {
+        return Ok(false);
+    }
+    open.clear().map_err(WriteError::Before)?;
+    let data = parts.len() - 1;
+    for (index, part) in parts.into_iter().enumerate() {
+        // EmptyClipboard may have called the old owner, allowing a session lock or deactivation in the meantime.
+        if index == data && !wanted(Stage::BeforeData) {
+            let _ = open.clear();
+            return Err(WriteError::After(io::ErrorKind::Interrupted.into()));
+        }
+        if let Err(error) = open.set(part) {
+            // At most markers are present. Never send the text if any of its privacy markers failed.
+            let _ = open.clear();
+            return Err(WriteError::After(error));
+        }
+    }
+    Ok(true)
 }
 
 /// The open clipboard. It is closed when this is dropped.
 struct Open;
 
 impl Open {
+    fn once(window: HWND) -> Option<Self> {
+        // SAFETY: a window of this thread. Construct the guard only on success.
+        if unsafe { OpenClipboard(window) } != 0 {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+
     /// Another program may have it open for a moment. After a fifth of a second it is given up.
     fn new(window: HWND) -> Option<Self> {
         for attempt in 0..10 {
             if attempt > 0 {
                 thread::sleep(Duration::from_millis(20));
             }
-            // SAFETY: a window of this thread.
-            if unsafe { OpenClipboard(window) } != 0 {
-                return Some(Self);
+            if let Some(open) = Self::once(window) {
+                return Some(open);
             }
         }
         None
@@ -244,6 +370,16 @@ impl Open {
     fn named(&self, name: &str) -> u32 {
         // SAFETY: the text ends with zero and lives through the call.
         unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
+    }
+
+    /// Windows stores a DWORD in a global block that can be larger than four bytes.
+    /// A present but unreadable mark never gives permission.
+    fn mark(&self, name: &str) -> Option<Vec<u8>> {
+        let format = self.named(name);
+        if format == 0 {
+            return Some(Vec::new());
+        }
+        self.has(format).then(|| self.bytes(format, 64, mark_bytes).ok().flatten().unwrap_or_default())
     }
 
     fn has(&self, format: u32) -> bool {
@@ -273,26 +409,95 @@ impl Open {
             Ok(Some(result))
         }
     }
+}
 
-    fn set(&self, format: u32, bytes: &[u8]) -> io::Result<()> {
-        // SAFETY: the clipboard is open and emptied. The memory is as long as what is copied into it, and it belongs
-        // to Windows once it was taken.
+/// Until SetClipboardData succeeds, we own this allocation and must erase it on cancellation or failure.
+struct Block {
+    format: u32,
+    handle: HGLOBAL,
+    len: usize,
+}
+
+impl Block {
+    fn new(format: u32, bytes: &[u8]) -> io::Result<Self> {
+        // SAFETY: the allocation holds the whole slice and is locked while being filled.
         unsafe {
-            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-            let memory = GlobalLock(handle);
-            if memory.is_null() {
+            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
+            if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast(), bytes.len());
-            GlobalUnlock(handle);
-            if SetClipboardData(format, handle).is_null() {
+            let memory = GlobalLock(handle);
+            if memory.is_null() {
                 let error = io::Error::last_os_error();
                 GlobalFree(handle);
                 return Err(error);
             }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast(), bytes.len());
+            GlobalUnlock(handle);
+            Ok(Self { format, handle, len: bytes.len() })
+        }
+    }
+
+    fn transfer(&mut self) -> io::Result<()> {
+        // SAFETY: an unlocked moveable block belongs to Windows only on success.
+        if unsafe { SetClipboardData(self.format, self.handle) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        self.handle = null_mut();
+        Ok(())
+    }
+
+    fn erase(&mut self) {
+        // SAFETY: this handle has not been given away. Only the initialized part needs to be overwritten.
+        unsafe {
+            let memory = GlobalLock(self.handle);
+            if !memory.is_null() {
+                std::slice::from_raw_parts_mut(memory.cast::<u8>(), self.len).zeroize();
+                GlobalUnlock(self.handle);
+            }
+        }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            self.erase();
+            // SAFETY: the allocation is still ours and no longer locked.
+            unsafe { GlobalFree(self.handle) };
+        }
+    }
+}
+
+impl Destination for Open {
+    type Part = Block;
+
+    fn prepare(&mut self, format: Format, bytes: &[u8]) -> io::Result<Block> {
+        let format = match format {
+            Format::Mark(name) => self.named(name),
+            Format::Data(number) => number,
+        };
+        if format == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Block::new(format, bytes)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        // SAFETY: the clipboard is open on this thread.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
+
+    fn set(&mut self, mut part: Block) -> io::Result<()> {
+        part.transfer()
+    }
+}
+
+fn mark_bytes(block: &[u8]) -> Vec<u8> {
+    block.get(..4).unwrap_or_default().to_vec()
 }
 
 impl Drop for Open {
@@ -306,4 +511,167 @@ impl Drop for Open {
 fn owner_program() -> Option<String> {
     // SAFETY: no conditions.
     program_of(Window(unsafe { GetClipboardOwner() } as isize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: Format = Format::Data(CF_DIB);
+    const TEXT: Format = Format::Data(CF_UNICODETEXT);
+
+    #[test]
+    fn a_short_mark_does_not_grant_permission() {
+        for length in 0..4 {
+            assert!(mark_bytes(&[1, 0, 0, 0][..length]).is_empty());
+        }
+        assert_eq!(mark_bytes(&[1, 0, 0, 0, 7, 8]), [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_failed_transfer_keeps_the_block_for_erasure() {
+        let matches = |block: &Block, expected: &[u8]| {
+            // SAFETY: inspect only the initialized bytes, while locked and before the block is freed.
+            unsafe {
+                let memory = GlobalLock(block.handle);
+                assert!(!memory.is_null());
+                let same = std::slice::from_raw_parts(memory.cast::<u8>(), block.len) == expected;
+                GlobalUnlock(block.handle);
+                same
+            }
+        };
+        let bytes = [b'x', 0, b'y', 0, 0, 0];
+        let mut block = Block::new(CF_UNICODETEXT, &bytes).unwrap();
+        let handle = block.handle;
+        // This thread has not opened the clipboard, so Windows must refuse the transfer.
+        assert!(block.transfer().is_err());
+        assert_eq!(block.handle, handle);
+        assert!(matches(&block, &bytes));
+        block.erase();
+        assert!(matches(&block, &[0; 6]));
+    }
+
+    #[test]
+    fn only_contention_errors_are_busy() {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_WINDOW_HANDLE;
+        assert_eq!(open_failure(ERROR_ACCESS_DENIED), CopyResult::Busy);
+        assert_eq!(open_failure(ERROR_BUSY), CopyResult::Busy);
+        assert_eq!(open_failure(0), CopyResult::Failed(None));
+        let invalid = ERROR_INVALID_WINDOW_HANDLE;
+        assert_eq!(open_failure(invalid), CopyResult::Failed(Some(invalid as i32)));
+    }
+
+    struct TestClipboard {
+        fail: [usize; 2],
+        step: usize,
+        contents: Vec<Format>,
+        written: Vec<Format>,
+    }
+
+    impl TestClipboard {
+        fn new(fail: usize) -> Self {
+            Self { fail: [fail, 0], step: 0, contents: vec![OLD], written: Vec::new() }
+        }
+
+        fn advance(&mut self) -> io::Result<()> {
+            self.step += 1;
+            if self.fail.contains(&self.step) {
+                return Err(io::Error::from_raw_os_error(self.step as i32));
+            }
+            Ok(())
+        }
+    }
+
+    impl Destination for TestClipboard {
+        type Part = Format;
+
+        fn prepare(&mut self, format: Format, bytes: &[u8]) -> io::Result<Format> {
+            assert_eq!(self.contents, [OLD]);
+            self.advance()?;
+            if matches!(format, Format::Mark(_)) {
+                assert_eq!(bytes, &[0; 4]);
+            }
+            Ok(format)
+        }
+
+        fn clear(&mut self) -> io::Result<()> {
+            self.advance()?;
+            self.contents.clear();
+            Ok(())
+        }
+
+        fn set(&mut self, part: Format) -> io::Result<()> {
+            self.advance()?;
+            self.written.push(part);
+            self.contents.push(part);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_cleanup_preserves_the_first_error_and_leaves_only_markers() {
+        let text = Content::Text("test".to_owned().into());
+        let marks = [OWN, EXCLUDE, HISTORY, CLOUD].map(Format::Mark);
+        // Five preparations and a clear, then four markers and the data. Fail each write and its cleanup.
+        for step in 7..=11 {
+            let mut target = TestClipboard::new(step);
+            target.fail[1] = step + 1;
+            let result = replace(&mut target, &text, Privacy::Secret, |_| true);
+            assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(Some(step as i32)));
+            assert_eq!(target.step, step + 1);
+            assert_eq!(target.contents, marks[..step - 7]);
+            assert!(!target.written.contains(&TEXT));
+        }
+        // Cancellation before the data write makes step 11 the attempted cleanup.
+        let mut target = TestClipboard::new(11);
+        let result = replace(&mut target, &text, Privacy::Secret, |stage| stage == Stage::BeforeClear);
+        assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
+        assert_eq!(target.step, 11);
+        assert_eq!(target.contents, marks);
+        assert!(!target.written.contains(&TEXT));
+    }
+
+    #[test]
+    fn no_clear_before_preparation_and_no_text_before_all_marks() {
+        let text = Content::Text("test".to_owned().into());
+        let mut target = TestClipboard::new(0);
+        assert!(!replace(&mut target, &text, Privacy::Secret, |_| false).unwrap());
+        assert_eq!(target.step, 5);
+        assert_eq!(target.contents, [OLD]);
+        // A reentrant close after the clear must prevent the actual text from reaching the clipboard.
+        let mut target = TestClipboard::new(0);
+        let result = replace(&mut target, &text, Privacy::Secret, |stage| stage == Stage::BeforeClear);
+        assert_eq!(result.unwrap_err().copy_result(), CopyResult::Cleared(None));
+        assert!(!target.written.contains(&TEXT));
+        assert!(target.contents.is_empty());
+        // Five preparations, one clear and five writes. Fail each one in turn.
+        for fail in 1..=11 {
+            let mut target = TestClipboard::new(fail);
+            let error = replace(&mut target, &text, Privacy::Secret, |_| true).unwrap_err();
+            if fail <= 6 {
+                assert_eq!(error.copy_result(), CopyResult::Failed(Some(fail as i32)));
+                assert_eq!(target.contents, [OLD]);
+            } else {
+                assert_eq!(error.copy_result(), CopyResult::Cleared(Some(fail as i32)));
+                assert!(target.contents.is_empty());
+            }
+            assert!(!target.written.contains(&TEXT));
+        }
+        let mut target = TestClipboard::new(0);
+        assert!(replace(&mut target, &text, Privacy::Secret, |_| true).unwrap());
+        let marks = [OWN, EXCLUDE, HISTORY, CLOUD].map(Format::Mark);
+        assert_eq!(target.contents[..4], marks);
+        assert_eq!(target.contents[4..], [TEXT]);
+        let mut ordinary = TestClipboard::new(0);
+        assert!(replace(&mut ordinary, &text, Privacy::Standard, |_| true).unwrap());
+        assert_eq!(ordinary.contents, [Format::Mark(OWN), TEXT]);
+        let mut local = TestClipboard::new(0);
+        assert!(replace(&mut local, &text, Privacy::LocalOnly, |_| true).unwrap());
+        assert_eq!(local.contents, [Format::Mark(OWN), Format::Mark(CLOUD), TEXT]);
+        for fail in 1..=7 {
+            let mut target = TestClipboard::new(fail);
+            assert!(replace(&mut target, &text, Privacy::LocalOnly, |_| true).is_err());
+            assert!(!target.written.contains(&TEXT));
+        }
+    }
 }

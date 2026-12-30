@@ -45,6 +45,7 @@ fn marks_and_programs_keep_a_copy_out() {
     }
     let from = |program: &str| Offer { program: Some(program.into()), ..Offer::default() };
     assert_eq!(from("FastVault.exe").check(&[]), Err(Skipped::Program));
+    assert_eq!(from("RdpClip.EXE").check(&[]), Err(Skipped::Program));
     assert_eq!(from("excel.exe").check(&[]), Ok(()));
     assert_eq!(from("Bank.EXE").check(&["bank.exe".into()]), Err(Skipped::Program));
 }
@@ -155,6 +156,10 @@ fn pins() {
     let pins = pin(text("您好，附件請查收。")).unwrap();
     let bytes = pins.to_bytes();
     assert_eq!(Pins::from_bytes(&bytes), Some(pins));
+    let example = pin(text(r#"{"password":"******","user":"bob"}"#)).unwrap();
+    let reopened = Pins::from_bytes(&example.to_bytes()).unwrap();
+    assert_eq!(reopened, example);
+    assert!(!reopened.is_covered(0));
     // Cut off anywhere but between two entries, the file is refused as a whole.
     for end in 0..bytes.len() {
         assert_eq!(Pins::from_bytes(&bytes[..end]).is_some(), end == 4, "{end}");
@@ -365,7 +370,24 @@ fn times() {
     assert_eq!(label("2026-12-27T08:04:59.123Z"), "今天 08:04");
     assert_eq!(label("2026-01-02T08:04:59Z"), "1/2");
     assert_eq!(label("2025-12-27T08:04:59Z"), "2025/12/27");
-    for bad in ["", "Z", "2026-12-27", "2026-13-27T08:04:59Z", "2026-12-27T24:04:59Z", "+026-12-27T08:04:59Z"] {
+    assert_eq!(label("2000-02-29T23:59:59.1Z"), "2000/2/29");
+    assert_eq!(label("2028-02-29T08:04:59Z"), "2028/2/29");
+    for bad in [
+        "",
+        "Z",
+        "2026-12-27",
+        "2026-13-27T08:04:59Z",
+        "2026-12-27T24:04:59Z",
+        "+026-12-27T08:04:59Z",
+        "2026-02-29T08:04:59Z",
+        "1900-02-29T08:04:59Z",
+        "2026-11-31T08:04:59Z",
+        "2026-012-27T08:04:59Z",
+        "2026-12-27T008:04:59Z",
+        "2026-12-27T08:04:59.Z",
+        "2026-12-27T08:04:59.abcZ",
+        "2026-12-27T08:04:59.1.2Z",
+    ] {
         assert_eq!(time(bad), None, "{bad}");
     }
     assert_eq!([59_999, 60_000, 3_599_999, 7_200_000].map(ago), ["剛剛", "1 分鐘前", "59 分鐘前", "2 小時前"]);

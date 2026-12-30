@@ -85,10 +85,16 @@ class Licences(unittest.TestCase):
             deep.mkdir(parents=True)
             near.mkdir()
             p = {"name": "fast-protocol", "license": "MIT", "source": f"{url}?rev={rev}#{rev}"}
+            ocr = dict(p, name="fast-ocr")
+            wire = root / "ocr/rust"
+            wire.mkdir(parents=True)
             with self.assertRaisesRegex(Problem, "no LICENSE"):
                 licence_dir(p, deep)
+            with self.assertRaisesRegex(Problem, "no LICENSE"):
+                licence_dir(ocr, wire)
             (root / "LICENSE").write_text("M", encoding="utf-8")
             self.assertEqual(licence_dir(p, deep), root)
+            self.assertEqual(licence_dir(ocr, wire), root)
             for name in ["fast-log", "fast-look", "fast-ui"]:
                 self.assertEqual(licence_dir(dict(p, name=name), near), root)
             self.assertEqual(licence_dir(dict(p, name="another"), deep), deep)
@@ -98,8 +104,12 @@ class Licences(unittest.TestCase):
             for source in [None, url, f"{url}-other?rev={rev}#{rev}", f"{url}?rev={rev}#" + "b" * 40]:
                 with self.assertRaises(Problem):
                     licence_dir(dict(p, source=source), deep)
+                with self.assertRaises(Problem):
+                    licence_dir(dict(ocr, source=source), wire)
             with self.assertRaises(Problem):
                 licence_dir(dict(p, license="MIT OR Apache-2.0"), deep)
+            with self.assertRaises(Problem):
+                licence_dir(dict(ocr, license="MIT OR Apache-2.0"), wire)
 
 
 if __name__ == "__main__":

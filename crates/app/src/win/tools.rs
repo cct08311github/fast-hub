@@ -19,6 +19,7 @@ use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Requ
 use fasthub_core::{
     search::{Ask, Reply, Source, LIMIT},
     settings::{Settings, TOOLS},
+    takes_requests,
     updates::Updates,
 };
 use fasthub_win::system::{is_on_network, is_running, version_of};
@@ -36,7 +37,7 @@ pub enum News {
         number: u64,
         reply: Reply,
     },
-    Ended(Errand, Outcome),
+    Ended(Errand, Outcome, Option<u64>),
     Found {
         files: BTreeMap<&'static str, PathBuf>,
         /// Whether installing and updating has anything to show: FastSetup is there, or this FastHub came from it.
@@ -147,7 +148,7 @@ impl Tools {
                 .filter(|(_, file)| !is_on_network(file) && file.is_file())
                 .collect();
             // An installed one that has lost its FastSetup still shows the rows, so that this is noticed.
-            let has_setup = setup().is_some() || is_installed();
+            let has_setup = is_installed();
             files.finish(round, found, |found| mail.tell(News::Found { files: found.clone(), has_setup }.into()));
         });
     }
@@ -160,7 +161,7 @@ impl Tools {
         _ = asker.send(ask);
     }
 
-    pub fn run(&self, errand: Errand) {
+    pub fn run(&self, errand: Errand, shot: Option<u64>) {
         let (file, mail) = (file_of(&self.files, errand.tool), self.mail.clone());
         thread::spawn(move || {
             let mut outcome = file.map_or(Outcome::CannotStart, |file| run(&errand, &file));
@@ -172,7 +173,7 @@ impl Tools {
                     _ => Outcome::NoAnswer,
                 };
             }
-            mail.tell(News::Ended(errand, outcome).into());
+            mail.tell(News::Ended(errand, outcome, shot).into());
         });
     }
 
@@ -208,10 +209,13 @@ impl Drop for Tools {
     }
 }
 
-/// FastSetup, from the one place it may be started from: its folder beside that of FastHub, on this computer. No
-/// setting and no search path leads to it.
+/// Only the installed Hub can open FastSetup, even from an explicit command. A portable download
+/// must not expose an installer just because another folder happens to be next to it.
 fn setup() -> Option<Command> {
     let own = std::env::current_exe().ok()?;
+    if !shortcut::is_installed(&own) {
+        return None;
+    }
     let programs = own.parent()?.parent()?;
     let folder = programs.join("FastSetup");
     let file = ["FastSetup.exe", "FastSetup.old.exe"]
@@ -237,7 +241,6 @@ fn ask_setup(wished: &Receiver<u64>, rounds: &Rounds<()>, stop: &AtomicBool, mai
         // who may put a folder beside its own.
         let updates = match setup() {
             None => Updates::NoSetup,
-            Some(_) if !is_installed() => Updates::Unasked,
             Some(mut command) => {
                 command.arg("updates").creation_flags(CREATE_NO_WINDOW);
                 // A question that a newer one waits behind is of no use any more.
@@ -303,6 +306,7 @@ fn run(errand: &Errand, file: &Path) -> Outcome {
 fn outcome(answer: Result<Answer, Failed>) -> Outcome {
     match answer {
         Ok(Answer { code: Code::TAKEN, .. }) => Outcome::Taken,
+        Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => Outcome::NoAnswer,
         Ok(answer) => Outcome::Refused(answer.message),
         Err(Failed::NotRunning) => Outcome::NotRunning,
         Err(Failed::Invalid(Code::TOO_LARGE)) => Outcome::TooLarge,
@@ -312,14 +316,19 @@ fn outcome(answer: Result<Answer, Failed>) -> Outcome {
             fast_log::error("Send", &error);
             Outcome::NoAnswer
         }
-        Err(Failed::NoAnswer) => Outcome::NoAnswer,
     }
 }
 
-/// Older versions would take `--request` for the name of a file, so the version is looked at first.
+#[test]
+fn a_forwarded_request_may_have_arrived() {
+    assert_eq!(outcome(Ok(Code::NO_ANSWER.into())), Outcome::NoAnswer);
+    assert_eq!(outcome(Err(Failed::NoAnswer)), Outcome::NoAnswer);
+    assert_eq!(outcome(Ok(Code::ACTION.into())), Outcome::Refused(String::new()));
+}
+
+/// The version is looked at first: a program that cannot be asked is only opened.
 fn start(errand: &Errand, file: &Path) -> Outcome {
-    let least = if errand.tool == Program::FastPdf { [1, 8, 0] } else { [1, 0, 0] };
-    if version_of(file).is_some_and(|version| version >= least) {
+    if takes_requests(errand.tool, version_of(file)) {
         match start_with(file, &request(errand.action.clone())) {
             // It has ended again without a window.
             Ok(Answer { code: Code::ACTION, .. }) => {}
@@ -336,17 +345,36 @@ fn start(errand: &Errand, file: &Path) -> Outcome {
     }
 }
 
+/// Close the panel through the path that actually received the request, even after rediscovery.
+fn panel_to_hide(shown: &mut Option<PathBuf>, next: Option<&Path>) -> Option<PathBuf> {
+    shown.take_if(|previous| Some(previous.as_path()) != next)
+}
+
+#[test]
+fn rediscovery_cannot_lose_the_previous_panel() {
+    let original = Path::new("original");
+    let mut shown = Some(original.to_owned());
+    assert_eq!(panel_to_hide(&mut shown, Some(original)), None);
+    assert_eq!(panel_to_hide(&mut shown, Some(Path::new("other"))).as_deref(), Some(original));
+    assert_eq!(panel_to_hide(&mut shown, None), None);
+    shown = Some(original.to_owned());
+    assert_eq!(panel_to_hide(&mut shown, None).as_deref(), Some(original));
+}
+
 /// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
 /// again until the window opens anew.
 fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
-    let (mut is_shown, mut is_known) = (false, true);
+    let (mut shown, mut is_known) = (None, true);
     while let Ok(first) = wishes.recv() {
         // Only the latest wish counts. Whoever waits is let go at the end of the round.
         let (wish, _waiting) = newest(first, wishes.try_iter());
-        let Some(file) = file_of(files, Program::FastNotes) else { continue };
-        let tell = |action| ask(Program::FastNotes, &file, &request(action));
+        let file = wish.as_ref().and_then(|_| file_of(files, Program::FastNotes));
+        if let Some(previous) = panel_to_hide(&mut shown, file.as_deref()) {
+            _ = ask(Program::FastNotes, &previous, &request(Action::HideResults {}));
+        }
         match wish {
             Some(at) if is_known => {
+                let Some(file) = file else { continue };
                 let results = ShowResults {
                     text: at.text,
                     x: at.x.into(),
@@ -354,18 +382,19 @@ fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
                     width: at.width.max(1) as u64,
                     height: at.height.max(1) as u64,
                 };
-                let answer = tell(Action::ShowResults(results));
-                is_known = matches!(&answer, Ok(answer) if answer.code != Code::ACTION);
-                // Without an answer it may be there all the same.
-                is_shown |= matches!(&answer, Ok(Answer { code: Code::TAKEN, .. }) | Err(Failed::NoAnswer));
+                match ask(Program::FastNotes, &file, &request(Action::ShowResults(results))) {
+                    Ok(Answer { code: Code::TAKEN, .. }) => shown = Some(file),
+                    Ok(Answer { code: Code::NO_ANSWER, .. }) | Err(Failed::NoAnswer) => {
+                        // It may be there. Hide it on close, but do not ask again in the meantime.
+                        shown = Some(file);
+                        is_known = false;
+                    }
+                    Ok(answer) => is_known = answer.code != Code::ACTION,
+                    Err(_) => is_known = false,
+                }
             }
             Some(_) => {}
-            None => {
-                if std::mem::take(&mut is_shown) {
-                    _ = tell(Action::HideResults {});
-                }
-                is_known = true;
-            }
+            None => is_known = true,
         }
     }
 }

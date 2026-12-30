@@ -118,7 +118,7 @@ pub fn is_dark() -> bool {
     light == 0
 }
 
-/// Whether FastHub starts when the user signs in, from this very file.
+/// Whether this copy is registered in Run. Windows can still disable the entry in Task Manager.
 pub fn is_autostart(file: &Path) -> bool {
     let mut value = vec![0u16; 1024];
     let mut size = 2 * value.len() as u32;
@@ -132,6 +132,10 @@ pub fn is_autostart(file: &Path) -> bool {
 
 pub fn set_autostart(file: &Path, is_on: bool) -> io::Result<()> {
     let (key, name, value) = (wide(RUN), wide(NAME), command(file));
+    // The Run command line is limited to 260 UTF-16 units, excluding the terminating zero.
+    if is_on {
+        check_length(&value)?;
+    }
     // SAFETY: the texts end with zero, and the size is that of the value.
     let result = unsafe {
         if is_on {
@@ -146,6 +150,26 @@ pub fn set_autostart(file: &Path, is_on: bool) -> io::Result<()> {
         ERROR_FILE_NOT_FOUND if !is_on => Ok(()),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
+}
+
+fn check_length(value: &[u16]) -> io::Result<()> {
+    if value.len() > 261 {
+        Err(io::ErrorKind::InvalidInput.into())
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_overlong_autostart_command_is_refused_before_registration() {
+    let left = 261 - command(Path::new("")).len();
+    assert!(check_length(&command(Path::new(&"a".repeat(left)))).is_ok());
+    assert_eq!(
+        check_length(&command(Path::new(&"a".repeat(left + 1)))).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    // Check length without writing the real Run key, even if the implementation changes.
+    assert_eq!(command(Path::new("a")).last(), Some(&0));
 }
 
 /// In quotes, because otherwise Windows would also look for a program at every blank in the path.

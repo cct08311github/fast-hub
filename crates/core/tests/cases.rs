@@ -3,6 +3,8 @@ use fast_protocol::Program;
 use fasthub_core::{
     search::{Item, Line, Reply, Search, Source},
     secret::looks_secret,
+    settings::TOOLS,
+    takes_requests,
     text::shown,
     updates::{Update, Updates, MOST_TEXT},
 };
@@ -21,6 +23,15 @@ fn secrets() {
         .filter(|case| looks_secret(case["text"].as_str().unwrap()) != case["secret"].as_bool().unwrap())
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn launching_a_tool() {
+    for case in cases("launch") {
+        let tool = TOOLS.into_iter().find(|tool| tool.name() == case["tool"]).unwrap();
+        let version = serde_json::from_value(case["version"].clone()).unwrap();
+        assert_eq!(takes_requests(tool, version), case["request"].as_bool().unwrap(), "{case}");
+    }
 }
 
 #[test]

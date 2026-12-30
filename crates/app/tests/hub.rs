@@ -2,7 +2,7 @@
 use fast_protocol::{Action, Program};
 use fast_ui::{
     input::{Event, Key},
-    paint::Painter,
+    paint::{Painter, Shape},
     theme::LIGHT,
     widgets::{Items, Row},
 };
@@ -11,7 +11,7 @@ use fasthub::{
     view::{Plain, View},
 };
 use fasthub_core::{
-    clipboard::{Content, Skipped},
+    clipboard::{Content, Privacy, Skipped},
     image::Image,
     pins::Pins,
     search::{Ask, Item, Line, Reply, Source},
@@ -133,6 +133,23 @@ fn a_late_answer_opens_nothing_else() {
 }
 
 #[test]
+fn enter_waits_if_a_later_answer_displaces_the_selected_host() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Search, 0, TODAY);
+    let asks = ask(&mut hub, "report");
+    let of = |source| asks.iter().find(|ask| ask.source == source).unwrap().number;
+    let items = |count| Reply::Items((0..count).map(|i| item(&format!("id{i}"), &format!("report-{i}"))).collect());
+    hub.answered(Source::Hosts, of(Source::Hosts), items(10), 1500);
+    for _ in 0..4 {
+        hub.press(Press::Move(Key::Down), 1501);
+    }
+    hub.answered(Source::Files, of(Source::Files), items(20), 1600);
+    assert!(hub.press(Press::Enter, 1601).is_empty());
+    assert!(hub.press(Press::Enter, 1999).is_empty());
+    assert_eq!(errand(&hub.press(Press::Enter, 2000)).tool, Program::FastFiles);
+}
+
+#[test]
 fn nothing_found_stays_after_closing() {
     let mut hub = open(Mode::Search);
     let asks = ask(&mut hub, "report");
@@ -153,12 +170,27 @@ fn copies_are_pasted_and_only_copied() {
     hub.copied(Content::Files(Zeroizing::new(vec![r"C:\a.txt".into(), r"C:\b.txt".into()])), None, 1, 200);
     hub.open(Mode::Clipboard, 300, TODAY);
     let files = Content::Files(Zeroizing::new(vec![r"C:\a.txt".into(), r"C:\b.txt".into()]));
-    assert_eq!(hub.press(Press::Enter, 300), [Act::Paste { content: files, is_secret: false }]);
+    assert_eq!(hub.press(Press::Enter, 300), [Act::Paste { content: files, privacy: Privacy::Standard }]);
     let paths = text("C:\\a.txt\r\nC:\\b.txt");
-    assert_eq!(hub.press(Press::ShiftEnter, 300), [Act::Paste { content: paths, is_secret: false }]);
-    assert_eq!(hub.press(Press::Digit(2), 300), [Act::Paste { content: text("one"), is_secret: false }]);
-    assert_eq!(hub.press(Press::CtrlEnter, 300), [Act::Copy { content: text("one"), is_secret: false }]);
+    assert_eq!(hub.press(Press::ShiftEnter, 300), [Act::Paste { content: paths, privacy: Privacy::Standard }]);
+    assert_eq!(hub.press(Press::Digit(2), 300), [Act::Paste { content: text("one"), privacy: Privacy::Standard }]);
+    assert_eq!(hub.press(Press::CtrlEnter, 300), [Act::Copy { content: text("one"), privacy: Privacy::Standard }]);
     assert_eq!(hub.press(Press::Digit(9), 300), []);
+}
+
+fn painted_text(hub: &mut Hub) -> Vec<String> {
+    let mut view = View::new((1200.0, 800.0));
+    view.place(hub);
+    let mut painter = Painter::new(LIGHT, 1.0, &Plain);
+    view.paint(hub, &mut painter);
+    painter
+        .finish()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text.text().to_owned()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -167,15 +199,13 @@ fn a_secret_is_never_shown_pinned_or_sent() {
     hub.copied(text("aB3$xK9!qLm2"), None, 1, 100);
     hub.open(Mode::Clipboard, 200, TODAY);
     assert!(matches!(hub.preview(), Preview::Secret));
-    let mut view = View::new((1200.0, 800.0));
-    view.place(&mut hub);
-    let mut painter = Painter::new(LIGHT, 1.0, &Plain);
-    view.paint(&mut hub, &mut painter);
-    assert!(!format!("{:?}", painter.finish()).contains("xK9"));
+    let words = painted_text(&mut hub);
+    assert!(words.iter().any(|word| word.contains("看起來像密碼")));
+    assert!(words.iter().all(|word| !word.contains("xK9")));
     assert_eq!(hub.press(Press::Pin, 200), []);
     assert_eq!(hub.press(Press::Note, 200), []);
     assert!(hub.pins().unwrap().texts().is_empty());
-    assert_eq!(hub.press(Press::Enter, 200), [Act::Paste { content: text("aB3$xK9!qLm2"), is_secret: true }]);
+    assert_eq!(hub.press(Press::Enter, 200), [Act::Paste { content: text("aB3$xK9!qLm2"), privacy: Privacy::Secret }]);
     hub.session_locked(1, 200);
     hub.open(Mode::Clipboard, 300, TODAY);
     assert_eq!(hub.press(Press::Enter, 300), []);
@@ -193,6 +223,44 @@ fn a_secret_ends_by_itself() {
 }
 
 #[test]
+fn no_cloud_follows_paste_copy_pin_unpin_and_duplicate() {
+    let mut hub = hub_without_setup();
+    hub.received(text("local example"), None, true, 1, 100);
+    hub.copied(text("local example"), None, 2, 110);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    let paste = [Act::Paste { content: text("local example"), privacy: Privacy::LocalOnly }];
+    let copy = [Act::Copy { content: text("local example"), privacy: Privacy::LocalOnly }];
+    assert_eq!(hub.press(Press::Enter, 200), paste);
+    assert_eq!(hub.press(Press::CtrlEnter, 201), copy);
+    // A manual note goes to the local program. Its capture request never changes clipboard permissions.
+    let note = errand(&hub.press(Press::Note, 201));
+    assert!(matches!(&note.action, Action::Capture(c) if c.text.as_deref() == Some("local example")));
+    hub.ended(&note, Outcome::Taken, 202);
+    assert_eq!(hub.press(Press::Pin, 202), [Act::SavePins]);
+    let pins = Pins::from_bytes(&hub.pins().unwrap().to_bytes()).unwrap();
+    hub.set_pins(Some(pins));
+    go_to(&mut hub, |entry| matches!(entry, Entry::Pin(_)));
+    assert_eq!(hub.press(Press::CtrlEnter, 203), copy);
+    assert_eq!(hub.press(Press::Pin, 204), [Act::SavePins]);
+    assert_eq!(hub.press(Press::Enter, 205), paste);
+}
+
+#[test]
+fn cloud_restrictions_also_apply_to_paths_and_never_relax_secret_handling() {
+    let mut hub = hub();
+    let paths = Content::Files(Zeroizing::new(vec!["file.txt".into()]));
+    hub.received(paths, None, true, 1, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    assert_eq!(
+        hub.press(Press::ShiftEnter, 200),
+        [Act::Paste { content: text("file.txt"), privacy: Privacy::LocalOnly }]
+    );
+    hub.received(text("密碼：示例*符號甲乙"), None, true, 2, 201);
+    hub.open(Mode::Clipboard, 800, TODAY);
+    assert!(matches!(hub.press(Press::Enter, 800)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
+}
+
+#[test]
 fn pins_come_and_go() {
     let mut hub = hub();
     hub.copied(text("often used"), None, 1, 100);
@@ -205,7 +273,7 @@ fn pins_come_and_go() {
     go_to(&mut hub, |entry| matches!(entry, Entry::Pin(_)));
     assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
     assert!(hub.pins().unwrap().texts().is_empty());
-    assert_eq!(hub.press(Press::Enter, 200), [Act::Paste { content: text("often used"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Enter, 200), [Act::Paste { content: text("often used"), privacy: Privacy::LocalOnly }]);
 }
 
 #[test]
@@ -220,6 +288,31 @@ fn a_damaged_file_of_pins_is_not_written_over() {
 }
 
 #[test]
+fn a_failed_listener_can_be_retried_or_switched_off() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
+    hub.watcher_failed(true);
+    assert!(hub.settings().records && !hub.records());
+    assert!(painted_text(&mut hub).iter().any(|word| word.contains("重試")));
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::RetryRecords));
+    assert_eq!(hub.press(Press::Enter, 0), [Act::RetryWatcher]);
+    assert!(hub.settings().records && !hub.records());
+    hub.watcher_failed(false);
+    assert!(hub.records());
+    hub.watcher_failed(true);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Records));
+    assert_eq!(hub.press(Press::Enter, 0), [Act::Save]);
+    assert!(!hub.settings().records && !hub.records());
+    assert!(!Settings::from_text(&hub.settings().to_text()).unwrap().records);
+    hub.watcher_failed(true);
+    assert!(!hub.rows.entries().any(|entry| *entry == Entry::Setting(Setting::RetryRecords)));
+    hub.watcher_failed(false);
+    assert!(!hub.records());
+    assert_eq!(hub.set_records(true), [Act::Save]);
+    assert!(hub.records());
+}
+
+#[test]
 fn nothing_is_recorded_while_it_is_off() {
     let mut hub = hub();
     assert_eq!(hub.set_records(false), [Act::Save]);
@@ -230,6 +323,19 @@ fn nothing_is_recorded_while_it_is_off() {
     hub.set_records(true);
     hub.skipped(Skipped::TooLarge);
     assert_eq!(hub.remark(), "剛才那筆太大，沒有記錄");
+}
+
+#[test]
+fn opening_the_vault_needs_only_its_window() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Search, 0, TODAY);
+    hub.typed("密碼", 100);
+    let opened = errand(&hub.press(Press::Enter, 200));
+    assert_eq!(opened.tool, Program::FastVault);
+    assert_eq!(opened.action, Action::Show {});
+    assert!(opened.is_starting);
+    assert_eq!(hub.ended(&opened, Outcome::OnlyOpened, 300), [Act::Close]);
+    assert_eq!(hub.notice(), None);
 }
 
 #[test]
@@ -308,7 +414,23 @@ fn a_tool_that_is_missing_is_told() {
     assert!(hub.notice().unwrap().contains("找不到 FastNotes"));
     let image = Image::black(4, 4).unwrap();
     hub.closed();
-    assert!(matches!(&hub.send_shot(&image, 0)[..], [Act::Tell(_)]));
+    assert!(hub.send_shot(&image, 0).unwrap_err().contains("找不到 FastNotes"));
+}
+
+#[test]
+fn oversized_pictures_are_refused_before_encoding_and_a_smaller_selection_still_works() {
+    let mut hub = hub_without_setup();
+    let large = Image::black(4096, 2048).unwrap();
+    assert!(hub.send_shot(&large, 0).unwrap_err().contains("圖片太大"));
+    hub.copied(Content::Image(large), None, 1, 0);
+    hub.open(Mode::Clipboard, 10, TODAY);
+    assert!(hub.press(Press::Note, 20).is_empty());
+    assert!(hub.notice().unwrap().contains("圖片太大"));
+    hub.closed();
+    let small = Image::black(32, 16).unwrap();
+    let sent = hub.send_shot(&small, 30).unwrap();
+    assert!(matches!(&sent.action, Action::Capture(capture) if capture.image == Some(small.to_message())));
+    assert!(matches!(&hub.ended(&sent, Outcome::Taken, 40)[..], [Act::Tell(_)]));
 }
 
 #[test]
@@ -324,7 +446,16 @@ fn everything_shown_fits_the_window() {
             view.place(&mut hub);
             let mut painter = Painter::new(LIGHT, 1.5, &Plain);
             let slide = view.paint(&mut hub, &mut painter);
+            assert!((0.0..=room.0.max(0.0)).contains(&width));
+            assert!((0.0..=room.1.max(0.0)).contains(&height));
+            if width >= 300.0 && height >= 200.0 {
+                let list = hub.list.rect();
+                assert!(list.x >= 0.0 && list.y >= 0.0 && list.right() <= width && list.bottom() <= height);
+                let input = View::input(width);
+                assert!(input.x >= 0.0 && input.y >= 0.0 && input.right() <= width && input.bottom() <= height);
+            }
             if let Some(slide) = slide {
+                assert!(slide.rect.x >= 0.0 && slide.rect.y >= 0.0);
                 assert!(slide.rect.right() <= width && slide.rect.bottom() <= height);
             }
             hub.mouse(Event::Down(50.0, 90.0), 4);
@@ -533,7 +664,7 @@ fn no_press_of_the_mouse_counts_when_something_went_just_then() {
     let (x, y) = at_the_first_line(&mut hub);
     hub.mouse(Event::Down(x, y), 300);
     hub.mouse(Event::Up(x, y), 300);
-    assert!(matches!(hub.mouse(Event::DoubleClick(x, y), 300)[..], [Act::Paste { is_secret: true, .. }]));
+    assert!(matches!(hub.mouse(Event::DoubleClick(x, y), 300)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
     // Other events go on: a press that was taken before still ends.
     let mut hub = secret_over_older();
     let (x, y) = at_the_first_line(&mut hub);
@@ -613,12 +744,14 @@ fn a_lock_without_a_number_drops_copies_for_a_while_and_says_so() {
 #[test]
 fn locking_from_the_search_asks_for_the_number_of_the_clipboard() {
     let mut hub = open(Mode::Search);
+    let pending = errand(&hub.press(Press::F3, 0));
     hub.typed("lock", 0);
     go_to(&mut hub, |entry| matches!(entry, Entry::Line(line) if format!("{line:?}").contains("LockAll")));
     // Not opened while the text is still new to the search.
     let at = hub.next_time(0).unwrap();
     hub.tick(at);
     assert_eq!(hub.press(Press::Enter, at), [Act::LockAll]);
+    hub.ended(&pending, Outcome::Taken, at + 1);
 }
 
 #[test]
@@ -668,7 +801,7 @@ fn an_unpinned_text_stays_chosen() {
     hub.open(Mode::Clipboard, 200, TODAY);
     go_to(&mut hub, |entry| *entry == Entry::Pin(0));
     assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
-    let pasted = [Act::Paste { content: text("A"), is_secret: false }];
+    let pasted = [Act::Paste { content: text("A"), privacy: Privacy::LocalOnly }];
     assert_eq!(hub.press(Press::Enter, 200), pasted);
     assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
     let pins: Vec<&str> = hub.pins().unwrap().texts().iter().map(|pin| pin.as_str()).collect();
@@ -688,8 +821,26 @@ fn a_pin_is_only_given_up_when_it_is_back_in_the_list() {
     let pins = Pins::from_bytes(b"FHP1\x08\0\0\0P@ssw0rd").unwrap();
     let mut hub = Hub::new(Settings::default(), Some(pins), TODAY, |time| time);
     hub.open(Mode::Clipboard, 100, TODAY);
-    assert_eq!(hub.press(Press::Pin, 100), [Act::SavePins]);
+    assert!(matches!(hub.preview(), Preview::CoveredPin));
+    let words = painted_text(&mut hub);
+    assert!(words.iter().all(|word| !word.contains("ssw0rd") && !word.contains("自動清除")));
+    assert!(words.iter().any(|word| word.contains("取消釘選後 30 秒清除")));
+    assert!(hub.press(Press::Note, 100).is_empty());
+    assert!(matches!(hub.press(Press::Enter, 100)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
+    assert!(hub.press(Press::Pin, 100).is_empty());
+    assert!(hub.notice().unwrap().contains("再按"));
+    assert!(hub.press(Press::Pin, 7000).is_empty(), "no late confirmation");
+    hub.press(Press::Move(Key::Down), 7001);
+    assert!(hub.press(Press::Pin, 7002).is_empty());
+    assert_eq!(hub.pins().unwrap().texts().len(), 1);
+    assert_eq!(hub.press(Press::Pin, 7003), [Act::SavePins]);
     assert_eq!(hub.notice(), Some("已取消釘選。看起來像密碼，30 秒後會從清單清除"));
+    assert!(matches!(hub.preview(), Preview::Secret));
+    assert!(hub.pins().unwrap().texts().is_empty());
+    hub.tick(37_002);
+    assert!(matches!(hub.preview(), Preview::Secret));
+    hub.tick(37_003);
+    assert!(matches!(hub.preview(), Preview::Nothing));
 }
 
 #[test]
@@ -716,11 +867,42 @@ fn names_of_copied_files_cannot_turn_around_in_the_pane() {
     let mut hub = hub();
     hub.copied(Content::Files(Zeroizing::new(vec!["C:\\report\u{202e}fdp.exe".into()])), None, 1, 100);
     hub.open(Mode::Clipboard, 200, TODAY);
-    let mut view = View::new((1200.0, 800.0));
-    view.place(&mut hub);
-    let mut painter = Painter::new(LIGHT, 1.0, &Plain);
-    view.paint(&mut hub, &mut painter);
-    assert!(!format!("{:?}", painter.finish()).contains("\\u{202e}"));
+    let words = painted_text(&mut hub);
+    assert!(words.iter().any(|word| word.contains("report�fdp.exe")));
+    assert!(words.iter().all(|word| !word.contains('\u{202e}')));
+}
+
+#[test]
+fn a_preview_marks_hidden_characters_but_the_copy_is_untouched() {
+    let mut hub = hub();
+    let original = "first\r\n\t例\u{fe0f}\u{202e}afternoon\u{200b}";
+    hub.copied(text(original), None, 1, 100);
+    hub.open(Mode::Clipboard, 200, TODAY);
+    let words = painted_text(&mut hub);
+    assert!(words.iter().any(|word| word == "first\n\u{2409}例\u{fe0f}�afternoon�"));
+    assert!(words.iter().all(|word| !word.contains(['\u{202e}', '\u{200b}'])));
+    assert!(matches!(&hub.press(Press::CtrlEnter, 201)[..], [Act::Copy { content, .. }] if *content == text(original)));
+}
+
+#[test]
+fn a_hotkey_can_be_cancelled_by_clicking_even_after_an_error() {
+    for invalid in [false, true] {
+        let mut hub = hub_with_a_secret_and_a_key_being_chosen();
+        if invalid {
+            hub.record(Hotkey { shift: false, ..F9 }, 201);
+            assert!(hub.recording().is_some());
+        }
+        let mut view = View::new((660.0, 600.0));
+        let (_, height) = view.size(&hub);
+        view.place(&mut hub);
+        let mut painter = Painter::new(LIGHT, 1.0, &Plain);
+        view.paint(&mut hub, &mut painter);
+        let words = painter.finish();
+        assert!(words.iter().any(|s| matches!(s, Shape::Text(t) if t.text()=="Esc")));
+        assert!(words.iter().any(|s| matches!(s, Shape::Text(t) if t.text()=="取消")));
+        view.mouse(&Event::Down(40.0, height - 20.0));
+        assert_eq!(view.mouse(&Event::Up(40.0, height - 20.0)), Some(Press::Escape));
+    }
 }
 
 /// The second line of the clipboard list, in the coordinates of the window.
@@ -744,7 +926,7 @@ fn keys_wait_a_moment_when_the_timer_took_the_chosen_entry() {
     }
     assert!(hub.pins().unwrap().texts().is_empty());
     assert!(matches!(hub.preview(), Preview::Text("older")));
-    assert_eq!(hub.press(Press::Enter, end + 400), [Act::Paste { content: text("older"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Enter, end + 400), [Act::Paste { content: text("older"), privacy: Privacy::Standard }]);
     assert_eq!(hub.press(Press::Pin, end + 400), [Act::SavePins]);
     assert_eq!(hub.press(Press::Delete, end + 400), [Act::Forget]);
 }
@@ -757,7 +939,7 @@ fn enter_goes_on_when_another_entry_than_the_chosen_one_went() {
     hub.copied(text("newer"), None, 2, 100);
     hub.open(Mode::Clipboard, 200, TODAY);
     hub.tick(end);
-    assert_eq!(hub.press(Press::Enter, end), [Act::Paste { content: text("newer"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Enter, end), [Act::Paste { content: text("newer"), privacy: Privacy::Standard }]);
     // A row is gone all the same.
     assert_eq!(hub.press(Press::Digit(1), end + 399), []);
     assert_eq!(hub.press(Press::Digit(1), end + 400).len(), 1);
@@ -768,7 +950,7 @@ fn numbers_and_clicks_wait_a_moment_after_a_new_copy() {
     let mut hub = hub();
     hub.open(Mode::Clipboard, 50, TODAY);
     hub.copied(text("first"), None, 1, 100);
-    let first = Act::Paste { content: text("first"), is_secret: false };
+    let first = Act::Paste { content: text("first"), privacy: Privacy::Standard };
     assert_eq!(hub.press(Press::Digit(1), 100), [first], "nothing was there that could move");
     hub.copied(text("second"), None, 2, 200);
     // The choice stays on its entry, which is now in the second line.
@@ -780,11 +962,11 @@ fn numbers_and_clicks_wait_a_moment_after_a_new_copy() {
         assert_eq!(hub.mouse(event, 1399), []);
     }
     assert!(matches!(hub.preview(), Preview::Text("first")));
-    assert_eq!(hub.press(Press::Enter, 1001), [Act::Paste { content: text("first"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Enter, 1001), [Act::Paste { content: text("first"), privacy: Privacy::Standard }]);
     hub.mouse(Event::Down(x, y), 1400);
     hub.mouse(Event::Up(x, y), 1400);
     assert!(matches!(hub.preview(), Preview::Text("second")));
-    assert_eq!(hub.press(Press::Digit(2), 1400), [Act::Paste { content: text("second"), is_secret: false }]);
+    assert_eq!(hub.press(Press::Digit(2), 1400), [Act::Paste { content: text("second"), privacy: Privacy::Standard }]);
 }
 
 #[test]
@@ -809,7 +991,7 @@ fn what_the_user_does_ends_the_wait() {
         hub.tick(end);
         hub
     };
-    let pasted = [Act::Paste { content: text("older"), is_secret: false }];
+    let pasted = [Act::Paste { content: text("older"), privacy: Privacy::Standard }];
 
     // Moving ends the wait for the chosen entry, not the one for the rows.
     let mut hub = removed();
@@ -1040,6 +1222,19 @@ fn updates_that_come_elsewhere_are_kept_out_of_the_way() {
 }
 
 const KEYS_HEADING: Entry = Entry::Heading("快速鍵，在任何程式都有效");
+
+#[test]
+fn portable_settings_reject_invalid_locations_and_keep_the_previous_choice() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Settings, 0, TODAY);
+    let file = r"C:\Tools\FastNotes.exe";
+    assert_eq!(hub.located(Program::FastNotes, file.into()), [Act::Save]);
+    for wrong in [r"\\server\FastNotes.exe", "FastNotes.exe", r"C:\Tools\FastNotes.txt"] {
+        assert!(hub.located(Program::FastNotes, wrong.into()).is_empty());
+        assert!(hub.notice().is_some());
+        assert_eq!(hub.settings().tools["FastNotes"], file);
+    }
+}
 
 #[test]
 fn without_fast_setup_nothing_is_said_about_installing() {

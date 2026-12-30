@@ -3,6 +3,7 @@
 pub mod child;
 pub mod hub;
 pub mod latest;
+pub mod ocr;
 pub mod shot;
 pub mod store;
 pub mod view;

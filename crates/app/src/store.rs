@@ -13,7 +13,9 @@ const MOST_BYTES: u64 = 1 << 20;
 
 pub struct Loaded {
     pub settings: Settings,
-    /// They could not be read, and these are the first ones.
+    /// A clean profile with neither previous settings nor pins. A show request alone must leave it empty.
+    pub first_use: bool,
+    /// Previous settings could not be read.
     pub are_lost: bool,
     /// Writing them down destroys nothing that is still needed.
     pub may_be_saved: bool,
@@ -29,19 +31,20 @@ pub fn read_settings(
     write: impl Fn(&Path, &[u8]) -> io::Result<()>,
 ) -> Loaded {
     let file = folder.join("settings.json");
+    let off = || Settings { records: false, start_menu: false, ..Settings::default() };
     let mut problems = Vec::new();
+    let mut first_use = false;
     let (are_lost, may_be_saved) = match read_at_most(&file, MOST_BYTES) {
         Ok(bytes) => {
             let text = bytes.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok());
             if let Some(settings) = text.and_then(Settings::from_text) {
-                return Loaded { settings, are_lost: false, may_be_saved: true, problems };
+                return Loaded { settings, first_use: false, are_lost: false, may_be_saved: true, problems };
             }
             problems.push(io::ErrorKind::InvalidData.into());
             match set_aside(&file) {
                 Ok(()) => {
                     // Whether the user had switched off the entry in the start menu is not known either, so none is made.
-                    let off = Settings { records: false, start_menu: false, ..Settings::default() };
-                    problems.extend(write(&file, off.to_text().as_bytes()).err());
+                    problems.extend(write(&file, off().to_text().as_bytes()).err());
                     (true, true)
                 }
                 Err(error) => {
@@ -51,20 +54,24 @@ pub fn read_settings(
             }
         }
         // Gone although there were some: what they said is not known.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let was_set_aside = has_damaged_copy(folder).unwrap_or_else(|error| {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match has_saved_data(folder) {
+            Ok(previous) => {
+                first_use = !previous;
+                (previous, true)
+            }
+            Err(error) => {
                 problems.push(error);
-                true
-            });
-            (was_set_aside, true)
-        }
+                (true, false)
+            }
+        },
         // It may be whole, and only in use by another program.
         Err(error) => {
             problems.push(error);
             (true, false)
         }
     };
-    Loaded { settings: Settings::default(), are_lost, may_be_saved, problems }
+    let settings = if are_lost { off() } else { Settings::default() };
+    Loaded { settings, first_use, are_lost, may_be_saved, problems }
 }
 
 /// None when the file is larger.
@@ -74,13 +81,45 @@ fn read_at_most(path: &Path, most: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= most).then_some(bytes))
 }
 
-fn has_damaged_copy(folder: &Path) -> io::Result<bool> {
+/// Local mutexes cover one session. This handle protects a shared profile across sessions until the process exits.
+#[cfg(windows)]
+pub fn lock_profile(folder: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fs::create_dir_all(folder)?;
+    OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(folder.join("profile.lock"))
+}
+
+/// No personal data, just enough to distinguish a missing settings file from a clean first use.
+pub fn mark_settings(folder: &Path) -> io::Result<()> {
+    let marker = folder.join("settings.used");
+    match File::create_new(&marker) {
+        Ok(file) => file.sync_all(),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && marker.is_file() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Before the first pin, make a normal restart distinguishable from a lost settings file.
+/// Never overwrite a file which appeared since startup. A partial initial save will be treated as damaged.
+pub fn save_first_settings(folder: &Path, settings: &Settings) -> io::Result<()> {
+    mark_settings(folder)?;
+    let mut file = File::create_new(folder.join("settings.json"))?;
+    file.write_all(settings.to_text().as_bytes())?;
+    file.sync_all()
+}
+
+fn has_saved_data(folder: &Path) -> io::Result<bool> {
     let entries = match fs::read_dir(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         entries => entries?,
     };
     for entry in entries {
-        if entry?.file_name().to_string_lossy().starts_with("settings.damaged-") {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if matches!(name.as_str(), "pins.dat" | "pins.new" | "settings.new" | "settings.used" | "settings.json")
+            || name.starts_with("settings.damaged-")
+            || name.starts_with("pins.damaged-")
+        {
             return Ok(true);
         }
     }

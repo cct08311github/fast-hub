@@ -1,21 +1,23 @@
-//! Uses the real clipboard and the real screen. One test, because the clipboard is there only once.
+//! The regular Windows test command uses the real clipboard and screen. Only run in an empty disposable desktop.
+//! Hosted CI is recognized automatically. For a dedicated local session only, set FASTHUB_DISPOSABLE=1 for
+//! the test process. Never set it for a user desktop or as a persistent environment variable.
 #![cfg(windows)]
 use std::{
     fs,
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fasthub_core::{
     capture::{cut, Rect},
-    clipboard::{Content, History, Skipped},
+    clipboard::{Content, CopyResult, History, Privacy, Skipped},
     image::Image,
     pins::Pins,
 };
 use fasthub_win::{
-    clipboard::{put, sequence, Event, Watcher},
+    clipboard::{put, put_recognized, sequence, Event, Watcher},
     now,
     pins::{set_aside, PinFile},
     screen,
@@ -24,7 +26,8 @@ use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetOpenClipboardWindow, IsClipboardFormatAvailable,
+            OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
@@ -38,12 +41,28 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+fn disposable_desktop() {
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted");
+    assert!(
+        hosted || std::env::var("FASTHUB_DISPOSABLE").as_deref() == Ok("1"),
+        "requires a disposable Windows desktop"
+    );
+}
+
+fn open_clipboard(window: HWND) {
+    let start = Instant::now();
+    // SAFETY: this thread created the window. The caller closes the clipboard.
+    while unsafe { OpenClipboard(window) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "clipboard busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Copies the way any program would.
 fn copy(window: HWND, formats: &[(u32, &[u8])]) {
     unsafe {
-        while OpenClipboard(window) == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        open_clipboard(window);
         assert_ne!(EmptyClipboard(), 0);
         for (format, bytes) in formats {
             let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
@@ -61,9 +80,7 @@ fn copy(window: HWND, formats: &[(u32, &[u8])]) {
 /// What another program would find.
 fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
     unsafe {
-        while OpenClipboard(window) == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        open_clipboard(window);
         let handle = GetClipboardData(format);
         let bytes = (!handle.is_null()).then(|| {
             let bytes = std::slice::from_raw_parts(GlobalLock(handle).cast::<u8>(), GlobalSize(handle)).to_vec();
@@ -77,6 +94,7 @@ fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
 
 #[test]
 fn clipboard() {
+    disposable_desktop();
     let window = unsafe {
         let class = wide("STATIC");
         CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null())
@@ -95,7 +113,7 @@ fn clipboard() {
     let own_name = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
     for (format, content) in [(13, &text), (15, &files), (8, &image)] {
         copy(window, &[(format, &content.to_memory())]);
-        let Event::Copied { content: heard, program, state } = next() else { panic!() };
+        let Event::Copied { content: heard, program, state, local_only: false } = next() else { panic!() };
         assert_ne!(state, 0);
         assert_eq!(&heard, content);
         assert_eq!(program.as_ref(), Some(&own_name));
@@ -111,8 +129,20 @@ fn clipboard() {
     assert_eq!(next(), Event::Skipped(Skipped::Marked));
     marked("CanIncludeInClipboardHistory", &0u32.to_le_bytes());
     assert_eq!(next(), Event::Skipped(Skipped::Marked));
-    marked("CanUploadToCloudClipboard", &0u32.to_le_bytes());
-    assert!(matches!(next(), Event::Copied { .. }));
+    for mark in [&[1, 0, 0, 0][..], &[1, 0, 0, 0, 7, 8, 9, 10]] {
+        marked("CanIncludeInClipboardHistory", mark);
+        assert!(matches!(next(), Event::Copied { local_only: false, .. }));
+    }
+    for value in [0u32, 1, 2] {
+        marked("CanUploadToCloudClipboard", &value.to_le_bytes());
+        assert!(matches!(next(), Event::Copied { local_only, .. } if local_only == (value != 1)));
+    }
+    marked("CanUploadToCloudClipboard", &[1, 0, 0, 0, 7, 8, 9, 10]);
+    assert!(matches!(next(), Event::Copied { local_only: false, .. }));
+    let mut excessive = [0; 65];
+    excessive[0] = 1;
+    marked("CanUploadToCloudClipboard", &excessive);
+    assert!(matches!(next(), Event::Copied { local_only: true, .. }));
 
     also_not.lock().unwrap().push(own_name);
     // Also after a thread ended while it held the list.
@@ -131,16 +161,89 @@ fn clipboard() {
 
     // What FastHub puts there itself is not recorded, and a password is marked for others.
     let before = sequence();
-    let with_it = put(fasthub_win::Window(window as isize), &text, false).unwrap();
+    let with_it = put(fasthub_win::Window(window as isize), &text, Privacy::Standard).unwrap();
     assert!(with_it > before && sequence() >= with_it);
     nothing();
-    let marks = || {
-        ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
-            .map(|name| read(window, named(name)))
-    };
+    let private = [
+        named("ExcludeClipboardContentFromMonitorProcessing"),
+        named("CanIncludeInClipboardHistory"),
+        named("CanUploadToCloudClipboard"),
+    ];
+    let marks = || private.map(|format| read(window, format));
     assert_eq!(marks(), [None, None, None]);
-    put(fasthub_win::Window(window as isize), &text, true).unwrap();
+    let owner = fasthub_win::Window(window as isize);
+    put(owner, &text, Privacy::LocalOnly).unwrap();
     nothing();
+    let [excluded, history, cloud] = marks();
+    assert!(excluded.is_none() && history.is_none());
+    assert_eq!(&cloud.unwrap()[..4], &[0; 4]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
+    // Ordinary copies share the same allocation and transfer path as recognized text.
+    put(owner, &files, Privacy::Standard).unwrap();
+    nothing();
+    assert_eq!(Content::from_drop(&read(window, 15).unwrap()).unwrap(), files);
+    put(owner, &image, Privacy::Standard).unwrap();
+    nothing();
+    assert_eq!(Content::Image(Image::from_dib(&read(window, 8).unwrap()).unwrap()), image);
+    let newer = Content::Text("後來複製的內容".to_owned().into());
+    let old = sequence();
+    put(owner, &newer, Privacy::Standard).unwrap();
+    nothing();
+    let state = sequence();
+    let unexpected = || -> bool { panic!("invalid request reached the write checks") };
+    assert_eq!(put_recognized(owner, &text, 0, unexpected), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &text, old, unexpected), CopyResult::Changed);
+    assert_eq!(put_recognized(owner, &image, state, unexpected), CopyResult::Failed(None));
+    assert_eq!(put_recognized(owner, &files, state, unexpected), CopyResult::Failed(None));
+    assert_eq!(sequence(), state);
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    // Cancellation before clearing must run under the lock and leave the later copy untouched.
+    let mut checked = false;
+    let result = put_recognized(owner, &text, state, || {
+        assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
+        checked = true;
+        false
+    });
+    assert!(checked);
+    assert_eq!(result, CopyResult::Changed);
+    assert_eq!(sequence(), state);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    // Cancel after the clear, just before writing the data. Even the privacy markers must be gone.
+    let mut checks = 0;
+    let result = put_recognized(owner, &text, sequence(), || {
+        assert_eq!(unsafe { GetOpenClipboardWindow() }, window);
+        checks += 1;
+        assert_eq!(unsafe { IsClipboardFormatAvailable(13) } != 0, checks == 1);
+        for format in private {
+            assert_eq!(unsafe { IsClipboardFormatAvailable(format) } != 0, checks == 2);
+        }
+        checks == 1
+    });
+    assert_eq!(checks, 2);
+    assert_eq!(result, CopyResult::Cleared(None));
+    nothing();
+    assert!(read(window, 13).is_none());
+    assert_eq!(marks(), [None, None, None]);
+    put(owner, &newer, Privacy::Standard).unwrap();
+    nothing();
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    let replaced = sequence();
+    assert_eq!(put_recognized(owner, &text, replaced, || true), CopyResult::Copied);
+    assert_ne!(sequence(), replaced);
+    // The real Watcher must not add even a recognized copy with normal-looking text to FastHub's list.
+    nothing();
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
+    assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
+    // Start the independent password test with different, unmarked data.
+    put(owner, &newer, Privacy::Standard).unwrap();
+    nothing();
+    assert_eq!(marks(), [None, None, None]);
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), newer);
+    put(owner, &text, Privacy::Secret).unwrap();
+    nothing();
+    assert_eq!(Content::from_text(&read(window, 13).unwrap()), text);
     // Some systems hand out more memory than was asked for.
     assert!(marks().iter().all(|mark| mark.as_ref().is_some_and(|mark| mark.len() >= 4 && mark[..4] == [0; 4])));
     copy(window, &[(13, &text.to_memory())]);
@@ -152,6 +255,7 @@ fn clipboard() {
 
 #[test]
 fn screens() {
+    disposable_desktop();
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let screens = screen::screens().unwrap();
     let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();

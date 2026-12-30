@@ -1,3 +1,4 @@
 # 看過、可以公開的內容。寫法見 fast-common 的 public-check/README.md。
-# 判斷「像不像密碼」的測試案例，都是自造的假金鑰
-secret testcases/secret.json .*
+# 僅允許已核對的兩個自造標頭，逐一完整比對。
+secret testcases/secret.json -{5}BEGIN OPENSSH PRIVATE KEY-{5}
+secret testcases/secret.json PuTTY-User-Key-File-[3]

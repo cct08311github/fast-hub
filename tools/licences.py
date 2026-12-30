@@ -14,7 +14,7 @@ OUTPUT = ROOT / "THIRD-PARTY-LICENSES.txt"
 TARGET = "x86_64-pc-windows-msvc"
 PROGRAM = "fasthub"
 # The first-party crates that are used out of one shared repository, whose licence file lies at its root.
-SHARED = {"fast-log", "fast-look", "fast-protocol", "fast-ui"}
+SHARED = {"fast-log", "fast-look", "fast-ocr", "fast-protocol", "fast-ui"}
 SHARED_SOURCE = "git+https://github.com/cct08311github/fast-common"
 # Crates from crates.io inside the standard library of the Windows target: the ones that have
 # a library file in that target's toolchain. A crate in neither list stops the run, so that a
@@ -138,7 +138,7 @@ def render(sections):
         "",
         "本檔由 tools/licences.py 產生，請勿手動修改。",
         "列出內含於 FastHub.exe 的第三方元件。可選擇授權的元件，只附採用的那一份。",
-        "FastHub 本身採用 MIT 授權，見 LICENSE。",
+        "FastHub 本身採用 MIT 授權，見隨附的 FastHub 授權檔。",
     ] + listing + ["", "## 授權全文"]
     for text, n in numbers.items():
         out += ["", "=" * 78, f"[{n}] {'、'.join(users[n - 1])}", "=" * 78, "", text]

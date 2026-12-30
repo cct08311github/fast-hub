@@ -1,12 +1,16 @@
 #!/bin/sh
 # Stops private things before they reach GitHub. What it checks and how to allow something:
-# https://github.com/cct08311github/fast-common/blob/78becbee051b572f8a034571b0f521caa43a6596/public-check/README.md
+# https://github.com/cct08311github/fast-common/blob/f60e38acaaefc259b5db16d2c0125065ba5cc706/public-check/README.md
 # Git calls this with two arguments; GitHub Actions calls it with "github".
 set -eu
-commit=78becbee051b572f8a034571b0f521caa43a6596
-sha256=8cb79fcb83d8ed85238c3f99f83ba5ad11447edae22293c1864ca374c16175e9
+commit=f60e38acaaefc259b5db16d2c0125065ba5cc706
+sha256=69a533ef0311ff91da2c1ca5e2072fb1662547e936c643efc484d816172a66b8
 
-[ $# = 1 ] || set -- pre-push
+case $# in
+  1) ;; # GitHub Actions or a manual check such as "tree".
+  2) set -- pre-push "${2:?public-check: missing remote URL}" ;;
+  *) echo "public-check: expected a remote name and URL, or a check such as tree" >&2; exit 2 ;;
+esac
 python=$(command -v python3 || command -v python) || { echo "public-check: needs Python 3" >&2; exit 1; }
 check="$(git rev-parse --git-common-dir)/public-check-$commit.py"
 matches() {

@@ -5,7 +5,9 @@ use std::{
 };
 
 use fasthub_core::{
+    capture::Shot,
     clipboard::{Content, History},
+    image::Image,
     pins::Pins,
 };
 
@@ -81,6 +83,30 @@ fn nothing_is_left_behind() {
     assert!(matches!(&files, Content::Files(files) if files.len() == 1));
     drop(files.to_memory());
     drop(files);
+
+    // Exercise the actual removal paths, not just a shutdown of the entire history.
+    let secret = || Content::Text("密碼：Hidden7!示例".to_owned().into());
+    let id = history.add(secret(), None, 0).unwrap();
+    assert!(history.get(id).unwrap().is_secret());
+    assert!(history.expire(30_000));
+    assert!(history.get(id).is_none());
+    let id = history.add(secret(), None, 30_001).unwrap();
+    history.clear_secrets();
+    assert!(history.get(id).is_none());
+    let id = history.add(secret(), None, 30_002).unwrap();
+    for n in 0..200 {
+        history.add(Content::Text(format!("sample {n}").into()), None, 30_003).unwrap();
+    }
+    assert!(history.get(id).is_none());
+    history.clear();
+
+    // Dropping the source and the exported picture must wipe both copies of these BGR pixels.
+    let picture = Image::from_screen(3, 1, b"Hid\0den\x007!x\0").unwrap();
+    assert!(picture.pixels().starts_with(MARK));
+    let shot = Shot::new(picture);
+    let output = shot.result();
+    assert!(output.pixels().starts_with(MARK));
+    drop((shot, output));
 
     from.fill(0);
     drop_list.fill(0);

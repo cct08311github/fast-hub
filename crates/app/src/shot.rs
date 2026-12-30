@@ -1,5 +1,7 @@
 //! Taking a screenshot: choosing the part, covering and framing. Positions are real pixels of the whole desktop.
 #![forbid(unsafe_code)]
+use std::sync::mpsc::SyncSender;
+
 use fast_ui::{
     icons::Icon,
     input::Event,
@@ -9,8 +11,11 @@ use fast_ui::{
 };
 use fasthub_core::{
     capture::{cut, window_at, Mark, Point, Rect, Screen, Shot, FRAME_COLOR},
+    clipboard::{Content, CopyResult},
     image::Image,
 };
+
+use crate::ocr::{Error, Job, Pending};
 
 /// Less than this is a click and not a drag.
 const DRAG: u32 = 4;
@@ -27,6 +32,7 @@ pub enum Do {
     Use(Tool),
     Undo,
     Copy,
+    CopyText,
     Note,
     Save,
     /// Back to choosing, and from there out.
@@ -39,6 +45,22 @@ pub enum Do {
     },
     /// Takes the window or screen under the pointer, or copies.
     Enter,
+}
+
+impl Do {
+    /// Letter keys while choosing or editing a screenshot. These are never global shortcuts.
+    pub fn shortcut(ctrl: bool, code: u16) -> Option<Self> {
+        Some(match (ctrl, u8::try_from(code).ok()?) {
+            (true, b'C') => Self::Copy,
+            (true, b'T') => Self::CopyText,
+            (true, b'N') => Self::Note,
+            (true, b'S') => Self::Save,
+            (true, b'Z') => Self::Undo,
+            (false, b'C') => Self::Use(Tool::Cover),
+            (false, b'F') => Self::Use(Tool::Frame),
+            _ => return None,
+        })
+    }
 }
 
 /// What is to be done with the finished picture.
@@ -57,6 +79,10 @@ struct Edit {
     buttons: Vec<(Do, Button)>,
     /// Where the buttons are.
     bar: Dips,
+    reading: Option<Pending>,
+    output: Option<u64>,
+    note_uncertain: bool,
+    notice: Option<&'static str>,
 }
 
 pub struct Picker {
@@ -67,6 +93,7 @@ pub struct Picker {
     /// Where the button went down.
     from: Option<Point>,
     edit: Option<Edit>,
+    jobs: Option<SyncSender<Job>>,
 }
 
 impl Picker {
@@ -74,7 +101,69 @@ impl Picker {
     pub fn new(screens: Vec<Screen>, windows: Vec<Rect>, pointer: Point) -> Option<Self> {
         let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();
         let desktop = Rect::around(&areas)?;
-        Some(Self { screens, windows, desktop, pointer, from: None, edit: None })
+        Some(Self { screens, windows, desktop, pointer, from: None, edit: None, jobs: None })
+    }
+
+    /// Supply only a worker for an approved, isolated reader. Without one there is no button.
+    pub fn with_ocr(mut self, jobs: SyncSender<Job>) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.edit.as_ref().is_some_and(|edit| edit.reading.is_some())
+    }
+
+    /// The same static status for the visible label and the window caption. Never the recognized text.
+    pub(crate) fn text_status(&self) -> Option<&'static str> {
+        let edit = self.edit.as_ref()?;
+        if edit.reading.is_some() {
+            Some("正在辨識文字，按 Esc 取消")
+        } else if self.from.is_none() {
+            edit.notice
+        } else {
+            None
+        }
+    }
+
+    /// Keep the unchanged, marked picture until its destination confirms that it has taken it.
+    pub fn begin_output(&mut self, id: u64, notice: &'static str) -> bool {
+        let Some(edit) = self.edit.as_mut() else { return false };
+        if self.from.is_some() || edit.reading.is_some() || edit.output.is_some() {
+            return false;
+        }
+        edit.output = Some(id);
+        edit.notice = Some(notice);
+        true
+    }
+
+    pub fn output(&self) -> Option<u64> {
+        self.edit.as_ref()?.output
+    }
+
+    /// Do not offer another send of this selection if the first one might already be in the inbox.
+    pub fn output_failed(&mut self, id: u64, notice: &'static str, note_uncertain: bool) {
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.output == Some(id)) {
+            edit.output = None;
+            edit.note_uncertain |= note_uncertain;
+            edit.notice = Some(notice);
+        }
+    }
+
+    pub fn stop_reading(&mut self, notice: &'static str) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.reading = None;
+            edit.notice = Some(notice);
+        }
+    }
+
+    /// True only for a successful copy. The selection stays frozen while the clipboard is busy.
+    pub fn poll_text(&mut self, copy: impl FnOnce(&Content) -> CopyResult) -> bool {
+        let Some(edit) = self.edit.as_mut() else { return false };
+        let Some(result) = edit.reading.as_mut().and_then(|pending| pending.poll(copy)) else { return false };
+        edit.reading = None;
+        edit.notice = result.err().map(Error::message);
+        result.is_ok()
     }
 
     pub fn screens(&self) -> &[Screen] {
@@ -115,6 +204,9 @@ impl Picker {
     /// The mouse. `at` is where it is on the desktop, and `event` the same in the units of `paint`.
     pub fn mouse(&mut self, at: Point, event: &Event) -> Option<Do> {
         self.pointer = at;
+        if self.is_reading() || self.output().is_some() {
+            return None;
+        }
         if let Some(edit) = &mut self.edit {
             let mut clicked = None;
             for (what, button) in &mut edit.buttons {
@@ -137,6 +229,7 @@ impl Picker {
                 self.from = None;
                 match (&mut self.edit, dragged) {
                     (Some(edit), Some(area)) => {
+                        edit.notice = None;
                         let area = inside(&area, &edit.area);
                         area.map(|area| edit.shot.add(edit.tool.mark(area)));
                     }
@@ -163,19 +256,38 @@ impl Picker {
     fn take(&mut self, area: Rect) {
         let Some(image) = cut(&self.screens, &area) else { return };
         let words = |what, words: &str| (what, Button::new(words, ButtonKind::Normal));
-        let buttons = vec![
-            (Do::Copy, Button::new("複製", ButtonKind::Primary)),
+        let copy = if self.jobs.is_some() { "複製圖片" } else { "複製" };
+        let mut buttons = vec![(Do::Copy, Button::new(copy, ButtonKind::Primary))];
+        if self.jobs.is_some() {
+            buttons.push(words(Do::CopyText, "複製文字"));
+        }
+        buttons.extend([
             words(Do::Note, "送進筆記"),
             words(Do::Save, "另存圖片"),
             words(Do::Use(Tool::Cover), "遮蓋"),
             words(Do::Use(Tool::Frame), "紅框"),
             words(Do::Undo, "復原"),
             (Do::Back, Button::icon_only(Icon::Close, "重選")),
-        ];
-        self.edit = Some(Edit { area, shot: Shot::new(image), tool: Tool::Cover, buttons, bar: Dips::default() });
+        ]);
+        self.edit = Some(Edit {
+            area,
+            shot: Shot::new(image),
+            tool: Tool::Cover,
+            buttons,
+            bar: Dips::default(),
+            reading: None,
+            output: None,
+            note_uncertain: false,
+            notice: None,
+        });
     }
 
     pub fn act(&mut self, what: Do) -> Option<End> {
+        self.act_checked(what, || Ok(()))
+    }
+
+    /// Before a worker can see any pixels the window must be ready to receive a reply or cancel the request.
+    pub fn act_checked(&mut self, what: Do, prepare_text: impl FnOnce() -> Result<(), Error>) -> Option<End> {
         // While the button is down, the picture is not finished. Back lets go of what is being dragged.
         if self.from.is_some() {
             if what == Do::Back {
@@ -189,10 +301,37 @@ impl Picker {
             return None;
         }
         let Some(edit) = &mut self.edit else { return (what == Do::Back).then_some(End::Nothing) };
+        if edit.output.is_some() {
+            // Leaving does not cancel a delivery which may have reached the other program.
+            return (what == Do::Back).then_some(End::Nothing);
+        }
+        if edit.reading.is_some() {
+            if what == Do::Back {
+                self.stop_reading(Error::Cancelled.message());
+            }
+            return None;
+        }
+        edit.notice = None;
         match what {
             Do::Use(tool) => edit.tool = tool,
             Do::Undo => drop(edit.shot.undo()),
             Do::Copy | Do::Enter => return Some(End::Copy(edit.shot.result())),
+            Do::CopyText => {
+                // Ctrl+T can hide the toolbar between a press and its release, even if Esc soon brings it back.
+                for (_, button) in &mut edit.buttons {
+                    button.event(&Event::CaptureLost);
+                    button.event(&Event::Leave);
+                }
+                let started = match &self.jobs {
+                    None => Err(Error::Unavailable),
+                    Some(jobs) => prepare_text().and_then(|()| Pending::submit(jobs, &edit.shot)),
+                };
+                match started {
+                    Ok(pending) => edit.reading = Some(pending),
+                    Err(error) => edit.notice = Some(error.message()),
+                }
+            }
+            Do::Note if edit.note_uncertain => edit.notice = Some("可能已送達，請先存檔再到筆記確認"),
             Do::Note => return Some(End::Note(edit.shot.result())),
             Do::Save => return Some(End::Save(edit.shot.result())),
             Do::Back => self.edit = None,
@@ -246,42 +385,101 @@ impl Picker {
         let screen = self.screens.iter().map(|screen| screen.area).find(|screen| screen.contains(self.pointer));
         let screen = dips(&screen.unwrap_or(desktop));
         let size = format!("{} × {}", area.width(), area.height());
-        let words = match (&self.edit, self.from) {
-            (Some(_), _) => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
-            (None, Some(_)) => size,
-            (None, None) => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
+        let status = self.text_status();
+        let words = match status {
+            Some(words) => words.to_owned(),
+            None if self.is_editing() => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
+            None if self.from.is_some() => size,
+            None => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),
         };
         let width = p.measure(&words, Font::Small, None).0.ceil() + 4.0 * GAP;
-        let label = beside(&at, width, Font::Small.line() + 2.0 * GAP, &screen, true);
+        let wrap = width > screen.w;
+        let height = if wrap {
+            p.measure(&words, Font::Small, Some((screen.w - 2.0 * GAP).max(1.0))).1.ceil()
+        } else {
+            Font::Small.line()
+        };
+        let mut label = beside(&at, width.min(screen.w), height + 2.0 * GAP, &screen, true);
+        self.paint_bar(p, ruler, &at, &screen, &mut label);
+        // On a screen too short for even the controls, never draw a hint over a clickable action.
+        if label.h == 0.0 {
+            return;
+        }
         p.fill(label, CORNER, t.tip);
-        p.text(Text::new(label, &words, Font::Small, t.on_tip).centered());
-        self.paint_bar(p, ruler, &at, &screen);
+        let text = if wrap {
+            Text::wrapped(label.inset(GAP), &words, Font::Small, t.on_tip)
+        } else {
+            Text::new(label, &words, Font::Small, t.on_tip)
+        };
+        p.text(text.centered());
     }
 
-    fn paint_bar(&mut self, p: &mut Painter, ruler: &dyn Measure, at: &Dips, screen: &Dips) {
+    fn paint_bar(&mut self, p: &mut Painter, ruler: &dyn Measure, at: &Dips, screen: &Dips, label: &mut Dips) {
         // While something is drawn, the bar must not be in the way.
         let is_drawing = self.dragged().is_some();
         let Some(edit) = self.edit.as_mut() else { return };
-        if is_drawing {
+        if is_drawing || edit.reading.is_some() || edit.output.is_some() {
             edit.bar = Dips::default();
             return;
         }
         let t = p.theme;
-        let whole: f32 = edit.buttons.iter().map(|(_, button)| button.width(ruler) + GAP).sum();
-        let bar = beside(at, whole + 3.0 * GAP, CONTROL + 4.0 * GAP, screen, false);
+        // Make room for both copy actions even on a narrow display or at high scaling.
+        let pad = 2.0 * GAP;
+        let (mut x, mut row, mut whole) = (pad, 0.0, 0.0f32);
+        for (_, button) in &mut edit.buttons {
+            let width = button.width(ruler).min((screen.w - 2.0 * pad).max(0.0));
+            if x > pad && x + width + pad > screen.w {
+                x = pad;
+                row += 1.0;
+            }
+            // Store the row until we know how much vertical space each can take.
+            button.rect = Dips::new(x, row, width, CONTROL);
+            whole = whole.max(x + width + pad);
+            x += width + GAP;
+        }
+        let rows = row + 1.0;
+        // Keep the mark below a selected tool and at least one line of text in every visible row.
+        let minimum = Font::Body.line() + pad;
+        let mut room = screen.h - pad - label.h - GAP;
+        if room < rows * minimum && edit.notice.is_none() {
+            label.h = 0.0;
+            room = screen.h - pad;
+        }
+        let step = (room / rows).floor().clamp(minimum, CONTROL + pad);
+        let visible = (room / step).floor().clamp(0.0, rows);
+        if visible == 0.0 || screen.w < CONTROL + 2.0 * pad {
+            edit.bar = Dips::default();
+            for (_, button) in &mut edit.buttons {
+                button.rect = Dips::default();
+            }
+            return;
+        }
+        let mut bar = beside(at, whole, pad + visible * step, screen, false);
+        // Keep the controls near a short selection. Only move the hint up if the bar hits the bottom.
+        if label.h > 0.0 && bar.y < label.bottom() + GAP {
+            bar.y = (label.bottom() + GAP).min(screen.bottom() - bar.h).max(screen.y);
+            label.y = label.y.min(bar.y - GAP - label.h).max(screen.y);
+        }
         edit.bar = bar;
         p.fill(bar, CORNER, t.surface);
         p.frame(bar, CORNER, 1.0, t.border);
-        let mut x = bar.x + 2.0 * GAP;
         for (what, button) in &mut edit.buttons {
-            let width = button.width(ruler);
-            button.rect = Dips::new(x, bar.y + 2.0 * GAP, width, CONTROL);
-            button.disabled = *what == Do::Undo && edit.shot.marks().is_empty();
+            // On an exceptionally small desktop, leave only whole rows clickable. Shortcuts still work.
+            if button.rect.y >= visible {
+                button.rect = Dips::default();
+                continue;
+            }
+            button.rect.x += bar.x;
+            button.rect.y = bar.y + pad + button.rect.y * step;
+            button.rect.h = step - pad;
+            button.set_disabled(
+                (*what == Do::Undo && edit.shot.marks().is_empty()) || (*what == Do::Note && edit.note_uncertain),
+            );
             button.paint(p);
             if *what == Do::Use(edit.tool) {
-                p.mark(Dips::new(x + 2.0 * GAP, bar.bottom() - GAP - 1.0, width - 4.0 * GAP, 3.0), 1.5, t.accent);
+                let at = button.rect;
+                p.mark(Dips::new(at.x + pad, at.bottom() + GAP - 1.0, at.w - 2.0 * pad, 3.0), 1.5, t.accent);
             }
-            x += width + GAP;
         }
     }
 }
@@ -316,5 +514,6 @@ fn beside(at: &Dips, width: f32, height: f32, screen: &Dips, is_above: bool) -> 
         false => at.bottom().min(screen.bottom()) - height - 2.0 * GAP,
     };
     let x = at.x.min(screen.right() - width).max(screen.x);
+    let y = y.min(screen.bottom() - height).max(screen.y);
     Dips::new(x, y, width, height)
 }

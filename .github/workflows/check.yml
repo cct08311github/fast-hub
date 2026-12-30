@@ -4,12 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A branch can be checked on Windows before its pull request, which needs a finished review, is opened.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request replaces the check of the older one. On main every commit is checked: each has a
-# group of its own, because a group also drops the run that waits in it.
+# A newer push to a pull request replaces the check of the older one. On main, and when started by hand,
+# every commit is checked: each has a group of its own, because a group also drops the run that waits in it.
 concurrency:
   group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -31,7 +33,26 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --release
+      # During the portable-only phase, FastSetup integration tests and the installation
+      # exercise are on hold. Both generate signing keys. Keep the unit tests and build checks.
+      - name: Verify the workspace and test FastHub
+        shell: python
+        run: |
+          import json
+          import subprocess
+
+          hub = ["fasthub", "fasthub-core", "fasthub-win"]
+          metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
+          members = sorted(p["name"] for p in json.loads(metadata)["packages"])
+          if members != sorted(hub + ["fastsetup", "fastsetup-core"]):
+              raise SystemExit("Workspace changed. Review the FastHub test list before running tests.")
+
+          command = ["cargo", "test", "--locked", "--release"]
+          for package in hub:
+              command.extend(["-p", package])
+          print(" ".join(command), flush=True)
+          subprocess.run(command, check=True)
+      - run: cargo test --locked --release -p fastsetup-core -p fastsetup --lib --bins
       - run: python tools/test_release.py
       - run: python -X utf8 tools/test_portable.py
       - run: python -X utf8 tools/test_licences.py
@@ -42,24 +63,6 @@ jobs:
         run: python tools/check_exe.py target/release/FastHub.exe
       - if: runner.os == 'Windows'
         run: python -X utf8 tools/make_portable.py target/release/FastHub.exe target/portable
-      # To try on other computers, and to name the calls that a log from this very build has in it: the .pdb has to
-      # be kept for as long as the archive of the same run is.
-      - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: FastHub
-          path: |
-            target/release/FastHub.exe
-            target/release/FastHub.pdb
-          if-no-files-found: error
-          retention-days: 90
-      - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: FastHub-portable
-          path: target/portable
-          if-no-files-found: error
-          retention-days: 90
       - name: Open the archive like a user does
         if: runner.os == 'Windows'
         shell: pwsh
@@ -77,57 +80,48 @@ jobs:
           $wanted = 'FastHub/FastHub.exe', 'FastHub/使用說明.txt', 'FastHub/LICENSE.txt', 'FastHub/THIRD-PARTY-LICENSES.txt'
           if (Compare-Object $files $wanted -CaseSensitive) { throw "not the four files: $files" }
 
-          $version = ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq fasthub).version
-          if (-not $version) { throw 'no version' }
+          $version = python -X utf8 -c "import sys; sys.path.insert(0, 'tools'); import make_portable; print(make_portable.version())"
+          if ($LASTEXITCODE -or -not $version) { throw 'no version' }
           # A program with a window: waited for, and its output taken through a file.
           $run = Start-Process "$root/FastHub/FastHub.exe" -ArgumentList '--capabilities' -Wait -PassThru -RedirectStandardOutput target/capabilities.txt
           if ($run.ExitCode -ne 0) { throw "ended with $($run.ExitCode)" }
           $told = Get-Content target/capabilities.txt -Raw
-          if (-not "$told".Contains($version)) { throw "version $version is not told: $told" }
+          if (("$told" | ConvertFrom-Json).program_version -cne $version) { throw "version $version is not told: $told" }
       - name: Use FastHub like a user does
         if: runner.os == 'Windows'
         env:
           FASTHUB_TRY: ${{ github.workspace }}\target\portable-try\FastHub\FastHub.exe
         run: cargo test --locked --release -p fasthub --test windows -- --ignored --nocapture
+      # Only tested candidates are uploaded. The build of main is the one that is released; its PDB is not kept.
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastHub
+          # The test can rebuild target/release. Upload the unpacked program it actually exercised.
+          path: target/portable-try/FastHub/FastHub.exe
+          if-no-files-found: error
+          retention-days: 90
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastHub-portable
+          path: |
+            target/portable/FastHub-*-win-x64.zip
+            target/portable/FastHub-*-win-x64.zip.sha256
+            target/portable/FastHub-*-win-x64.md
+          if-no-files-found: error
+          retention-days: 90
 
-  # Installs into Program Files of a computer that is thrown away afterwards.
+  # Check the ordinary release build without signing, installing or running the installer.
   setup:
     runs-on: windows-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: cargo build --locked --release -p fastsetup
       - run: python tools/check_exe.py target/release/FastSetup.exe
-      # Names the calls that a log from this very build has in it (see log/SPEC.md of fast-common).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: symbols
-          path: |
-            target/release/FastSetup.exe
-            target/release/FastSetup.pdb
-          if-no-files-found: error
-          retention-days: 90
-      - name: Build one that takes a key made only for this run
-        run: |
-          openssl ecparam -name prime256v1 -genkey -noout -out target/test.pem
-          export FASTSETUP_TEST_KEY=$(openssl ec -in target/test.pem -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -v -tx1 | tr -d ' \n')
-          cargo build --locked --release -p fastsetup --features test-key --target-dir target/test
-          if found=$(python tools/check_exe.py target/test/release/FastSetup.exe 2>&1); then echo "the test key was not noticed"; exit 1; fi
-          echo "$found"
-          grep -q 'takes releases signed with a test key' <<< "$found"
-      - run: mkdir target/try && python -X utf8 tools/try_setup.py target/test/release/FastSetup.exe target/test.pem target/try
-      # What the window looked like, also when a step on it failed.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: window
-          path: target/try/shots
-          retention-days: 7
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -141,3 +135,86 @@ jobs:
       # THIRD-PARTY-LICENSES.txt is what would be written from these crates and this toolchain.
       - run: cargo fetch --locked
       - run: python3 tools/licences.py --check
+
+  # Merging to main releases a version whose notes name it: see docs/release.md. The files are the ones checked above.
+  release:
+    needs: [rust, setup, supply-chain]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      # To sign a statement that this workflow made the download.
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Get the files and see whether this version is due
+        id: files
+        shell: bash
+        run: |
+          # A re-run can leave the files of an earlier attempt under the same name: take the newest of all pages.
+          found=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "FastHub-portable" and (.expired | not)) | "\(.created_at) \(.id)"')
+          id=$(sort <<< "$found" | tail -n 1 | awk '{ print $2 }')
+          if [ -z "$id" ]; then
+            echo "::error::This run has no files named FastHub-portable."
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > artifact.zip
+          unzip -q artifact.zip -d release
+          cd release
+          # The program was tested out of this archive, so it is published unchanged; its name tells the version.
+          shopt -s nullglob
+          zips=(FastHub-*-win-x64.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Not one archive: ${#zips[@]}."
+            exit 1
+          fi
+          version=${zips[0]#FastHub-}
+          version=${version%-win-x64.zip}
+          [[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}$ ]]
+          title=$(head -n 1 "FastHub-$version-win-x64.md" | tr -d '\r')
+          if [ "$title" = '## 尚未發佈' ]; then
+            echo "Version $version is not to be released yet."
+            exit 0
+          fi
+          if [[ "$title" != "## $version" && "$title" != "## $version　"* ]]; then
+            echo "::error::The release notes are headed '$title', not version $version."
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.draft)"')
+          if grep -Fxq "v$version false" <<< "$releases"; then
+            echo "Version $version is already released."
+            exit 0
+          fi
+          if grep -Fxq "v$version true" <<< "$releases"; then
+            echo "::error::There is a draft of v$version. Look at it and remove it first."
+            exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$version" <<< "$tags"; then
+            echo "::error::The tag v$version exists without a release."
+            exit 1
+          fi
+          zip="FastHub-$version-win-x64.zip"
+          [ "$(awk '{ print $2 }' "$zip.sha256")" = "$zip" ]
+          sha256sum --check --strict "$zip.sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Certify where the download comes from
+        if: steps.files.outputs.version
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/FastHub-${{ steps.files.outputs.version }}-win-x64.zip
+      - name: Publish the release
+        if: steps.files.outputs.version
+        shell: bash
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          zip="release/FastHub-$VERSION-win-x64.zip"
+          gh release create "v$VERSION" "$zip" "$zip.sha256" \
+            --target "$GITHUB_SHA" --title "FastHub $VERSION" --notes-file "release/FastHub-$VERSION-win-x64.md"
