@@ -176,6 +176,7 @@ fn lay_out() -> Folder {
         ("FastFiles", &pretend),
         ("FastRemote", &pretend),
         ("FastNotes", &pretend),
+        ("FastVault", &pretend),
         ("FastSetup", &pretend),
     ] {
         fs::create_dir_all(folder.0.join(tool)).unwrap();
@@ -300,12 +301,20 @@ fn requests(folder: &Folder) {
 }
 
 fn portable(folder: &Folder, link: &Path) {
+    let version = fasthub_win::system::version_of(&folder.file("FastHub")).expect("a file version");
+    let [major, minor, patch] = version;
+    assert_eq!(format!("{major}.{minor}.{patch}"), env!("CARGO_PKG_VERSION"));
+    assert_eq!(fasthub_win::system::version_of(&folder.file("FastVault")), Some(version));
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
     assert!(asked.ended("the capabilities").success());
     let mut told = String::new();
     asked.0.stdout.take().unwrap().read_to_string(&mut told).unwrap();
-    assert!(told.contains(r#""actions":["show"]"#));
+    let capabilities: serde_json::Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(capabilities["version"], 1);
+    assert_eq!(capabilities["program"], "FastHub");
+    assert_eq!(capabilities["program_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(capabilities["actions"], serde_json::json!(["show"]));
 
     let _tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| folder.start(tool));
     let mut notepad = Running(Command::new("notepad.exe").spawn().unwrap());
@@ -437,6 +446,19 @@ fn portable(folder: &Folder, link: &Path) {
     press(&[VK_RETURN]);
     assert!(is_in_front(HUB), "there is nothing to paste");
     press(&[VK_ESCAPE]);
+    soon("the window closes", || is_gone(HUB));
+
+    // Locking must not start a closed vault. Opening it explicitly needs no arguments.
+    let vault = folder.0.join("FastVault");
+    let opened = vault.join("opened.txt");
+    let asked = vault.join("asked.txt");
+    assert!(!opened.try_exists().unwrap() && !asked.try_exists().unwrap());
+    press(&OPEN);
+    soon("the window", || is_in_front(HUB));
+    b"vault".iter().for_each(|key| press(&[letter(*key)]));
+    press(&[VK_RETURN]);
+    soon("the vault starts", || opened.exists() || asked.exists());
+    assert!(opened.is_file() && !asked.try_exists().unwrap());
     soon("the window closes", || is_gone(HUB));
 
     // Not the installed FastHub, so it runs no FastSetup by itself when the settings open, only from its row.

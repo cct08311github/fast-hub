@@ -233,6 +233,19 @@ fn nothing_is_recorded_while_it_is_off() {
 }
 
 #[test]
+fn opening_the_vault_needs_only_its_window() {
+    let mut hub = hub_without_setup();
+    hub.open(Mode::Search, 0, TODAY);
+    hub.typed("密碼", 100);
+    let opened = errand(&hub.press(Press::Enter, 200));
+    assert_eq!(opened.tool, Program::FastVault);
+    assert_eq!(opened.action, Action::Show {});
+    assert!(opened.is_starting);
+    assert_eq!(hub.ended(&opened, Outcome::OnlyOpened, 300), [Act::Close]);
+    assert_eq!(hub.notice(), None);
+}
+
+#[test]
 fn locking_empties_the_list_and_tells_who_did_not_lock() {
     let mut hub = hub();
     hub.copied(text("one"), None, 1, 100);

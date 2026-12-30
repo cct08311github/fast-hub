@@ -1,6 +1,6 @@
 //! Pretends to be another tool, for trying FastHub without it: copied to `FastFiles.exe` or `FastRemote.exe` it
-//! answers searches, and under any name it takes everything else and writes down what it was. As `FastSetup.exe` it
-//! answers `updates`, and writes down that it was opened. Never part of a release.
+//! answers searches. As `FastVault.exe` it only reports whether it was opened without arguments. As `FastSetup.exe`
+//! it answers `updates`, and writes down that it was opened. Never part of a release.
 #[cfg(windows)]
 fn main() {
     use std::{io::Write, sync::Arc};
@@ -39,6 +39,11 @@ fn main() {
     }
 
     let own = std::env::current_exe().expect("a program has a file");
+    if own.file_stem().is_some_and(|name| name == "FastVault") {
+        let note = if std::env::args_os().nth(1).is_none() { "opened.txt" } else { "asked.txt" };
+        std::fs::write(own.with_file_name(note), []).expect("the folder can be written");
+        return;
+    }
     if own.file_stem().is_some_and(|name| name == "FastSetup") {
         let asked = std::env::args().nth(1);
         let note = own.with_file_name(if asked.is_some() { "asked.txt" } else { "opened.txt" });

@@ -21,8 +21,9 @@ FOLDER = "FastHub/"
 
 
 def version():
-    found = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    if not VERSION.fullmatch(found):
+    manifest = ROOT / "crates" / "app" / "Cargo.toml"
+    found = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["version"]
+    if not isinstance(found, str) or not VERSION.fullmatch(found):
         sys.exit(f"not packed: the version {found!r}")
     return found
 
@@ -73,9 +74,10 @@ def main(arguments):
     for output in outputs:
         output.unlink(missing_ok=True)
     try:
+        guide = for_notepad(ROOT / "tools" / "使用說明.txt").replace(b"{zip}", archive.name.encode("ascii"))
         archive.write_bytes(pack([
             ("FastHub.exe", checked(program)),
-            ("使用說明.txt", for_notepad(ROOT / "tools" / "使用說明.txt")),
+            ("使用說明.txt", guide),
             ("LICENSE.txt", for_notepad(ROOT / "LICENSE")),
             ("THIRD-PARTY-LICENSES.txt", for_notepad(ROOT / "THIRD-PARTY-LICENSES.txt")),
         ]))

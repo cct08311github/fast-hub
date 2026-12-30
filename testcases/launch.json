@@ -1,0 +1,20 @@
+{
+  "about": "When opening a tool, use --request only if this version can answer with a length. A missing version means an ordinary launch.",
+  "cases": [
+    {"tool": "FastVault", "version": [1, 0, 0], "request": false},
+    {"tool": "FastVault", "version": [2, 0, 0], "request": false},
+    {"tool": "FastVault", "version": null, "request": false},
+    {"tool": "FastPdf", "version": [1, 7, 9], "request": false},
+    {"tool": "FastPdf", "version": [1, 8, 0], "request": false},
+    {"tool": "FastPdf", "version": [1, 8, 1], "request": false},
+    {"tool": "FastPdf", "version": [1, 8, 2], "request": true},
+    {"tool": "FastPdf", "version": [1, 9, 0], "request": true},
+    {"tool": "FastPdf", "version": [2, 0, 0], "request": true},
+    {"tool": "FastNotes", "version": null, "request": false},
+    {"tool": "FastNotes", "version": [0, 9, 9], "request": false},
+    {"tool": "FastNotes", "version": [1, 0, 0], "request": true},
+    {"tool": "FastFiles", "version": [1, 0, 0], "request": true},
+    {"tool": "FastEdit", "version": [1, 0, 0], "request": true},
+    {"tool": "FastRemote", "version": [1, 0, 0], "request": true}
+  ]
+}

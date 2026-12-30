@@ -82,6 +82,9 @@ class MakePortable(unittest.TestCase):
             texts = ["FastHub/使用說明.txt", "FastHub/LICENSE.txt", "FastHub/THIRD-PARTY-LICENSES.txt"]
             self.assertEqual(archive.namelist(), ["FastHub/FastHub.exe", *texts])
             self.assertEqual(archive.read("FastHub/FastHub.exe"), program.read_bytes())
+            guide = archive.read("FastHub/使用說明.txt").decode("utf-8-sig")
+            self.assertIn(f"certutil -hashfile {self.names[1]} SHA256", guide)
+            self.assertNotIn("{zip}", guide)
             for name in texts:
                 text = archive.read(name)
                 self.assertTrue(text.startswith(BOM), name)
@@ -90,6 +93,15 @@ class MakePortable(unittest.TestCase):
                 self.assertNotIn(b"\r\r", text, name)
                 self.assertEqual(text.count(b"\n"), text.count(b"\r\n"), name)
             self.assertEqual({info.create_system for info in archive.infolist()}, {0})
+
+    def test_the_guide_follows_the_packaged_version(self):
+        with mock.patch.object(make_portable, "version", return_value="2.3.4"), \
+                mock.patch.object(make_portable.check_exe, "problems", return_value=[]):
+            self.make(self.program())
+        name = "FastHub-2.3.4-win-x64.zip"
+        with zipfile.ZipFile(self.out / name) as archive:
+            guide = archive.read("FastHub/使用說明.txt").decode("utf-8-sig")
+            self.assertIn(f"certutil -hashfile {name} SHA256", guide)
 
 
 if __name__ == "__main__":

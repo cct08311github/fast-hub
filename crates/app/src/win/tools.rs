@@ -19,6 +19,7 @@ use fast_protocol::{ask, start_with, Action, Answer, Code, Failed, Program, Requ
 use fasthub_core::{
     search::{Ask, Reply, Source, LIMIT},
     settings::{Settings, TOOLS},
+    takes_requests,
     updates::Updates,
 };
 use fasthub_win::system::{is_on_network, is_running, version_of};
@@ -323,28 +324,9 @@ fn a_forwarded_request_may_have_arrived() {
     assert_eq!(outcome(Ok(Code::ACTION.into())), Outcome::Refused(String::new()));
 }
 
-#[test]
-fn only_a_version_that_answers_with_the_length_is_asked() {
-    for version in [[1, 7, 9], [1, 8, 0], [1, 8, 1]] {
-        assert!(!takes_requests(Program::FastPdf, version), "{version:?}");
-    }
-    for version in [[1, 8, 2], [1, 9, 0], [2, 0, 0]] {
-        assert!(takes_requests(Program::FastPdf, version), "{version:?}");
-    }
-    assert!(!takes_requests(Program::FastNotes, [0, 9, 9]));
-    assert!(takes_requests(Program::FastNotes, [1, 0, 0]));
-}
-
-/// Older versions take `--request` for the name of a file, and FastPdf 1.8.0 and 1.8.1 answer without the length in
-/// front.
-fn takes_requests(tool: Program, version: [u16; 3]) -> bool {
-    let least = if tool == Program::FastPdf { [1, 8, 2] } else { [1, 0, 0] };
-    version >= least
-}
-
 /// The version is looked at first: a program that cannot be asked is only opened.
 fn start(errand: &Errand, file: &Path) -> Outcome {
-    if version_of(file).is_some_and(|version| takes_requests(errand.tool, version)) {
+    if takes_requests(errand.tool, version_of(file)) {
         match start_with(file, &request(errand.action.clone())) {
             // It has ended again without a window.
             Ok(Answer { code: Code::ACTION, .. }) => {}
