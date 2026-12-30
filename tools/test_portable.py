@@ -19,7 +19,7 @@ NOT_A_PROGRAM = b"MZ" + bytes(200)
 BOM = b"\xef\xbb\xbf"
 
 
-def sample_build():
+def sample_build(build=4):
     """Small metadata-only PE and PDB fixtures. No code, files from a build or signing tools are needed."""
     exe = bytearray(2048)
     exe[:2] = b"MZ"
@@ -38,7 +38,7 @@ def sample_build():
         struct.pack_into("<HII", exe, 512 + offset + 14, 1, key, next_)
     struct.pack_into("<II", exe, 512 + 72, 608, 92)
     struct.pack_into("<3H32s", exe, 608, 92, 52, 0, "VS_VERSION_INFO\0".encode("utf-16le"))
-    struct.pack_into("<6I", exe, 648, 0xfeef04bd, 0x10000, 0x10002, 3 << 16, 0x10002, 3 << 16)
+    struct.pack_into("<6I", exe, 648, 0xfeef04bd, 0x10000, 0x10002, 3 << 16 | build, 0x10002, 3 << 16 | build)
     struct.pack_into("<4I", exe, 768 + 12, 2, 36, 832, 832)
     struct.pack_into("<4I", exe, 796 + 12, 20, 4, 880, 880)
     guid = bytes(range(16))
@@ -89,17 +89,36 @@ class MakePortable(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_only_the_application_version_is_used(self):
-        app = self.work / "crates" / "app"
+        app, cargo = self.work / "crates" / "app", self.work / ".cargo"
         app.mkdir(parents=True)
+        cargo.mkdir()
         (self.work / "Cargo.toml").write_text('[workspace.package]\nversion = "9.9.9"', encoding="utf-8")
-        manifest = app / "Cargo.toml"
+        manifest, config = app / "Cargo.toml", cargo / "config.toml"
+
+        def given(full, short="1.2.3"):
+            manifest.write_text(f'[package]\nversion = "{short}"', encoding="utf-8")
+            config.write_text(f'[env]\nFAST_VERSION = {{ value = "{full}", force = true }}', encoding="utf-8")
+
         with mock.patch.object(make_portable, "ROOT", self.work):
-            manifest.write_text('[package]\nversion = "1.2.3"', encoding="utf-8")
-            self.assertEqual(make_portable.version(), "1.2.3")
-            for entry in ["", "version.workspace = true", "version = 1", 'version = "1.2"',
-                          'version = "1.2.３"', 'version = "65536.1.1"', 'version = "1.2.3-dev"']:
-                with self.subTest(entry=entry), self.assertRaisesRegex(SystemExit, "application version"):
-                    manifest.write_text("[package]\n" + entry, encoding="utf-8")
+            given("1.2.3.4")
+            self.assertEqual(make_portable.version(), "1.2.3.4")
+            for full in ["1.2.3", "1.2.3.4.5", "1.2.3.04", "01.2.3.4", "1.2.3.４", "65536.2.3.4", "1.2.3.4-dev", ""]:
+                with self.subTest(full=full), self.assertRaisesRegex(SystemExit, "application version"):
+                    given(full, full.rsplit(".", 1)[0])
+                    make_portable.version()
+            for short in ["1.2.4", "1.2", "9.9.9"]:
+                with self.subTest(short=short), self.assertRaisesRegex(SystemExit, "does not begin with"):
+                    given("1.2.3.4", short)
+                    make_portable.version()
+            for broken in ["", "[env]\n", '[env]\nFAST_VERSION = "1.2.3.4"', "[env"]:
+                with self.subTest(config=broken), self.assertRaisesRegex(SystemExit, "unreadable"):
+                    given("1.2.3.4")
+                    config.write_text(broken, encoding="utf-8")
+                    make_portable.version()
+            for missing in [config, manifest]:
+                with self.subTest(missing=missing.name), self.assertRaisesRegex(SystemExit, "unreadable"):
+                    given("1.2.3.4")
+                    missing.unlink()
                     make_portable.version()
 
     def test_the_two_versions_and_debug_information_are_required(self):
@@ -108,7 +127,7 @@ class MakePortable(unittest.TestCase):
         def check(binary, pdb):
             with contextlib.redirect_stdout(io.StringIO()):
                 return make_portable.check_exe.problems(bytes(binary), "FastHub.exe", True,
-                                                        expected_version="1.2.3", pdb=bytes(pdb))
+                                                        expected_version="1.2.3.4", pdb=bytes(pdb))
 
         self.assertEqual(check(exe, symbols), [])
         for at, reason in [(656, "file or product version"), (668, "file or product version"),
@@ -132,16 +151,16 @@ class MakePortable(unittest.TestCase):
         exe, symbols = sample_build()
         program = self.program(content=exe)
         program.with_suffix(".pdb").write_bytes(symbols)
-        with mock.patch.object(make_portable, "version", return_value="1.2.4"):
+        with mock.patch.object(make_portable, "version", return_value="1.2.3.5"):
             self.assert_refused(program, "file or product version")
 
     def test_matching_build_runs_all_the_packaging_checks(self):
         exe, symbols = sample_build()
         program = self.program(content=exe)
         program.with_suffix(".pdb").write_bytes(symbols)
-        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+        with mock.patch.object(make_portable, "version", return_value="1.2.3.4"):
             self.make(program)
-        name = "FastHub-1.2.3-win-x64"
+        name = "FastHub-1.2.3.4-win-x64"
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), [name + s for s in (".md", ".zip", ".zip.sha256")])
         self.assertNotIn("首版", (self.out / (name + ".md")).read_text(encoding="utf-8"))
         with zipfile.ZipFile(self.out / (name + ".zip")) as packed:
@@ -159,7 +178,7 @@ class MakePortable(unittest.TestCase):
             (folder / "使用說明.txt").write_text(guide, encoding="utf-8")
             (folder / "下載頁.md").write_text(page, encoding="utf-8")
             with self.subTest(guide=guide, page=page), mock.patch.object(make_portable, "ROOT", self.work), \
-                    mock.patch.object(make_portable, "version", return_value="1.2.3"):
+                    mock.patch.object(make_portable, "version", return_value="1.2.3.4"):
                 self.assert_refused(program, "missing download placeholder")
 
     def headed_page(self, first_line):
@@ -170,27 +189,27 @@ class MakePortable(unittest.TestCase):
         (folder / "下載頁.md").write_bytes(f"{first_line}{{zip}} {{sha256}}\n".encode("utf-8"))
         for name in ("LICENSE", "THIRD-PARTY-LICENSES.txt"):
             (self.work / name).write_text("terms", encoding="utf-8")
-        return mock.patch.multiple(make_portable, ROOT=self.work, version=mock.Mock(return_value="1.2.3"),
+        return mock.patch.multiple(make_portable, ROOT=self.work, version=mock.Mock(return_value="1.2.3.4"),
                                    checked=mock.Mock(return_value=NOT_A_PROGRAM))
 
     def test_an_unreleased_or_matching_heading_is_packed(self):
-        for heading in ("## 尚未發佈\n\n", "## 尚未發佈\r\n\r\n", "## 1.2.3\n\n", "## 1.2.3\u3000第一版\n\n",
-                        "## 1.2.3\u3000第一版\r\n"):
+        for heading in ("## 尚未發佈\n\n", "## 尚未發佈\r\n\r\n", "## 1.2.3.4\n\n", "## 1.2.3.4\u3000第一版\n\n",
+                        "## 1.2.3.4\u3000第一版\r\n"):
             with self.subTest(heading=heading), self.headed_page(heading):
                 self.make(self.program())
-                page = (self.out / "FastHub-1.2.3-win-x64.md").read_text(encoding="utf-8")
+                page = (self.out / "FastHub-1.2.3.4-win-x64.md").read_text(encoding="utf-8")
                 self.assertEqual(page.split("\n")[0], heading.splitlines()[0])
 
     def test_another_or_missing_heading_leaves_no_package(self):
-        for heading in ("## 1.2.4\n\n", "## 1.2.30\n\n", "## 1.2.3 第一版\n\n", "## 尚未發佈\u3000第一版\n\n",
-                        "# 1.2.3\n\n", "\n## 1.2.3\n\n", ""):
+        for heading in ("## 1.2.3.5\n\n", "## 1.2.3.40\n\n", "## 1.2.3\n\n", "## 1.2.3.4 第一版\n\n", "## 尚未發佈\u3000第一版\n\n",
+                        "# 1.2.3\n\n", "\n## 1.2.3.4\n\n", ""):
             with self.subTest(heading=heading), self.headed_page(heading):
                 self.assert_refused(self.program(), "download page is not headed")
 
     def test_corrupt_symbols_or_invalid_resources_leave_no_package(self):
         exe, symbols = sample_build()
         program = self.program(content=exe)
-        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+        with mock.patch.object(make_portable, "version", return_value="1.2.3.4"):
             self.assert_refused(program, "could not be checked")
             for at, message in [(32, "invalid PDB block size"), (3 * 512, "invalid PDB page"),
                                 (None, "invalid PDB block size")]:
@@ -225,7 +244,7 @@ class MakePortable(unittest.TestCase):
         program = self.program(content=exe)
         symbols[-512 + 8] ^= 1
         program.with_suffix(".pdb").write_bytes(symbols)
-        with mock.patch.object(make_portable, "version", return_value="1.2.3"):
+        with mock.patch.object(make_portable, "version", return_value="1.2.3.4"):
             self.assert_refused(program, "PDB does not match")
 
     def test_what_is_not_a_program_is_not_packed(self):
@@ -280,10 +299,10 @@ class MakePortable(unittest.TestCase):
             self.assertEqual({info.create_system for info in archive.infolist()}, {0})
 
     def test_the_guide_follows_the_packaged_version(self):
-        with mock.patch.object(make_portable, "version", return_value="2.3.4"), \
+        with mock.patch.object(make_portable, "version", return_value="2.3.4.5"), \
                 mock.patch.object(make_portable.check_exe, "problems", return_value=[]):
             self.make(self.program())
-        name = "FastHub-2.3.4-win-x64.zip"
+        name = "FastHub-2.3.4.5-win-x64.zip"
         with zipfile.ZipFile(self.out / name) as archive:
             guide = archive.read("FastHub/使用說明.txt").decode("utf-8-sig")
             self.assertIn(f'certutil -hashfile "{name}" SHA256', guide)

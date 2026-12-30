@@ -432,7 +432,7 @@ fn requests(folder: &Folder) {
 fn portable(folder: &Folder, link: &Path) {
     let version = fasthub_win::system::version_of(&folder.file("FastHub")).expect("a file version");
     let [major, minor, patch] = version;
-    assert_eq!(format!("{major}.{minor}.{patch}"), env!("CARGO_PKG_VERSION"));
+    assert!(env!("FAST_VERSION").starts_with(&format!("{major}.{minor}.{patch}.")));
     assert_eq!(fasthub_win::system::version_of(&folder.file("FastVault")), Some(version));
     let mut asked = Command::new(folder.file("FastHub"));
     let mut asked = Running(asked.arg("--capabilities").stdout(Stdio::piped()).spawn().unwrap());
@@ -442,7 +442,7 @@ fn portable(folder: &Folder, link: &Path) {
     let capabilities: serde_json::Value = serde_json::from_str(&told).unwrap();
     assert_eq!(capabilities["version"], 1);
     assert_eq!(capabilities["program"], "FastHub");
-    assert_eq!(capabilities["program_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(capabilities["program_version"], env!("FAST_VERSION"));
     assert_eq!(capabilities["actions"], serde_json::json!(["show"]));
 
     let mut tools = ["FastFiles", "FastRemote", "FastNotes"].map(|tool| (tool, folder.start(tool)));

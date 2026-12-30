@@ -157,8 +157,9 @@ def problems(data: bytes, name: str, has_symbols: bool, *, expected_version=None
         if len(extended) != 1 or len(extended[0]) < 2 or not (extended[0][0] & 1):
             bad.append("CET compatibility")
     if expected_version is not None:
-        major, minor, patch = map(int, expected_version.split("."))
-        wanted = [(major << 16) | minor, patch << 16] * 2
+        # A fourth part that is not given is 0, as in the resource of FastSetup.
+        major, minor, patch, build = [*map(int, expected_version.split(".")), 0][:4]
+        wanted = [(major << 16) | minor, (patch << 16) | build] * 2
         address, size = struct.unpack_from("<II", b, opt + 112 + 8 * 2)
         start = at(address, size)
         versions = version_words(b[start:start + size], address)

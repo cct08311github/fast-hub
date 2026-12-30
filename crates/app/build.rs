@@ -10,6 +10,7 @@ fn main() {
         internal_name: "fast-hub",
         file_name: "FastHub.exe",
         product_name: "FastHub",
+        version: "FAST_VERSION",
     });
 
     // Give the pretended tools a real file version too. Without it the launcher always falls back to

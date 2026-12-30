@@ -9,27 +9,33 @@ The same input and compression tools give the same bytes. A failed build cleans 
 import hashlib
 import io
 import pathlib
+import re
 import sys
 import tomllib
 import zipfile
 
 sys.dont_write_bytecode = True  # no __pycache__ in the source folder
 import check_exe
-from make_release import VERSION
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FOLDER = "FastHub/"
+# Four parts, without leading zeros: major, large feature, small feature or improvement, fix.
+VERSION = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}")
 
 
 def version():
-    manifest = ROOT / "crates" / "app" / "Cargo.toml"
+    """The version of the program, from .cargo/config.toml, which the build gives to the program too."""
     try:
-        package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package")
-    except (OSError, ValueError):
-        sys.exit("not packed: unreadable application manifest")
-    found = package.get("version") if isinstance(package, dict) else None
+        config = tomllib.loads((ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8"))
+        manifest = tomllib.loads((ROOT / "crates" / "app" / "Cargo.toml").read_text(encoding="utf-8"))
+        found = config["env"]["FAST_VERSION"]["value"]
+        short = manifest["package"]["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("not packed: unreadable application version")
     if not isinstance(found, str) or not VERSION.fullmatch(found) or any(int(n) > 65535 for n in found.split(".")):
         sys.exit("not packed: missing or invalid application version")
+    if found.rsplit(".", 1)[0] != short:
+        sys.exit(f"not packed: the application version {found} does not begin with {short} of Cargo.toml")
     return found
 
 

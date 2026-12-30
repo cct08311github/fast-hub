@@ -1317,7 +1317,7 @@ pub fn main() -> i32 {
         },
         Some("--capabilities") => {
             use std::io::Write;
-            let text = fast_protocol::capabilities(Program::FastHub, env!("CARGO_PKG_VERSION"), &OFFERED);
+            let text = fast_protocol::capabilities(Program::FastHub, env!("FAST_VERSION"), &OFFERED);
             return i32::from(std::io::stdout().write_all(text.as_bytes()).is_err());
         }
         Some("--background") | None => None,
@@ -1353,7 +1353,7 @@ pub fn main() -> i32 {
     if let Some(reply) = requested {
         reply.send(&Code::TAKEN.into());
     }
-    fast_log::start(&folder, env!("CARGO_PKG_VERSION"));
+    fast_log::start(&folder, env!("FAST_VERSION"));
     fast_log::catch_crashes();
     let result = run(is_hidden, folder);
     if let Err(error) = &result {

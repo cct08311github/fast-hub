@@ -624,7 +624,7 @@ impl Hub {
             Mode::Clipboard if !self.settings.records => "已暫停記錄",
             Mode::Clipboard if self.was_too_large => "剛才那筆太大，沒有記錄",
             Mode::Clipboard => "只在記憶體，8 小時後清除",
-            Mode::Settings => concat!("FastHub ", env!("CARGO_PKG_VERSION")),
+            Mode::Settings => concat!("FastHub ", env!("FAST_VERSION")),
         }
     }
 

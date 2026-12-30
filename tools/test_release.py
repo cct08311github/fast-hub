@@ -109,7 +109,8 @@ class MakeRelease(unittest.TestCase):
                 self.assertIsNone(make_release.PART.fullmatch(letter + ".txt"))
 
     def test_checked_program_uses_its_own_version_and_symbols(self):
-        exe, pdb = sample_build()
+        # A signed release names three parts, so it fits only a program whose fourth part is 0.
+        exe, pdb = sample_build(build=0)
         files = {"FastHub.exe": exe, "FastHub.pdb": pdb}
         self.assert_refused(self.make("FastHub", files), "file or product version")
         different = pdb.copy()

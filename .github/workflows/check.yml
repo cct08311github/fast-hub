@@ -80,13 +80,13 @@ jobs:
           $wanted = 'FastHub/FastHub.exe', 'FastHub/使用說明.txt', 'FastHub/LICENSE.txt', 'FastHub/THIRD-PARTY-LICENSES.txt'
           if (Compare-Object $files $wanted -CaseSensitive) { throw "not the four files: $files" }
 
-          $version = ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq fasthub).version
-          if (-not $version) { throw 'no version' }
+          $version = python -X utf8 -c "import sys; sys.path.insert(0, 'tools'); import make_portable; print(make_portable.version())"
+          if ($LASTEXITCODE -or -not $version) { throw 'no version' }
           # A program with a window: waited for, and its output taken through a file.
           $run = Start-Process "$root/FastHub/FastHub.exe" -ArgumentList '--capabilities' -Wait -PassThru -RedirectStandardOutput target/capabilities.txt
           if ($run.ExitCode -ne 0) { throw "ended with $($run.ExitCode)" }
           $told = Get-Content target/capabilities.txt -Raw
-          if (-not "$told".Contains($version)) { throw "version $version is not told: $told" }
+          if (("$told" | ConvertFrom-Json).program_version -cne $version) { throw "version $version is not told: $told" }
       - name: Use FastHub like a user does
         if: runner.os == 'Windows'
         env:
@@ -176,7 +176,7 @@ jobs:
           fi
           version=${zips[0]#FastHub-}
           version=${version%-win-x64.zip}
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}$ ]]
           title=$(head -n 1 "FastHub-$version-win-x64.md" | tr -d '\r')
           if [ "$title" = '## 尚未發佈' ]; then
             echo "Version $version is not to be released yet."
