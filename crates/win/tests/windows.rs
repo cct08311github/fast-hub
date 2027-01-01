@@ -2,6 +2,9 @@
 //! Hosted CI is recognized automatically. For a dedicated local session only, set FASTHUB_DISPOSABLE=1 for
 //! the test process. Never set it for a user desktop or as a persistent environment variable.
 #![cfg(windows)]
+#[path = "windows/integrity.rs"]
+mod integrity;
+
 use std::{
     fs, io,
     os::windows::fs::OpenOptionsExt,
@@ -295,6 +298,10 @@ fn clipboard() {
     copy(window, &[(13, &text.to_memory())]);
     nothing();
     assert_ne!(unsafe { DestroyWindow(window) }, 0, "DestroyWindow: {}", io::Error::last_os_error());
+    // The clipboard remains reserved for this test until both trials have finished.
+    if integrity::acceptance_job() {
+        integrity::verify_paste();
+    }
 }
 
 #[test]

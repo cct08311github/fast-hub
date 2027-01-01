@@ -1,17 +1,17 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　可接手，2027-01-01。[#17 登記](https://github.com/cct08311github/fast-hub/issues/17#issuecomment-8271420001) 的 `codex/17-release-fixes` 以 `3293750` 為基準。若尚未合併請先核對 PR。
+**接力棒**　進行中（送審凍結），Codex，2027-01-01 23:01 +08:00。[#19 登記](https://github.com/cct08311github/fast-hub/issues/19#issuecomment-8282714856)，分支 `codex/19-windows-acceptance`。目標 1.0.0.1。核對最終提交驗收及 PR 後才可合併。主線會自動發佈，結果以 PR 和下載頁為準。
 
-**1.0.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「發佈前」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
+1.0.0.0 先發佈後補驗的例外不延用。待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。版本號規則見 [release.md](release.md#版本號)。
 
 **範圍**　只出 [FastHub 免安裝版](design.md#5b-免安裝版)。FastSetup 擱置，不可建立任何金鑰，含測試金鑰。依 [AGENTS.md](../AGENTS.md) 的無金鑰清單測試。禁止全工作區測試、FastSetup 整合測試、`test-key` 與安裝演練。先查實際工作流程，舊主線 `f01fb38` 會建鑰。
 
 ## 目前進度
 
-- FastHub 1.0.0.0，以 `.cargo/config.toml` 的 `FAST_VERSION` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
+- 版號以 `.cargo/config.toml` 的 `FAST_VERSION` 為準。FastSetup 仍為 0.1.0。免安裝版不啟動安裝工具，更新採整個資料夾更換並保留備份。
 - [fast-common](https://github.com/cct08311github/fast-common/pull/1) 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`。答案前有 4 位元組長度。FastPdf 1.8.2 起才傳要求。FastVault 普通啟動，鎖定不啟動已關閉的工具。見[啟動案例](../testcases/launch.json)。
-- #17 修正長按刪除、釘選提示、寬螢幕筆記面板及封裝檢查。兩份隨附授權已與工具鏈核對。下載頁維持「尚未發佈」。
-- `64f828d` 本機 Rust 180、Python 42 項通過。[四項 CI](https://github.com/cct08311github/fast-hub/actions/runs/53096022951)通過，已核對免安裝包及下載頁。本批獨立 Code Review 和安全檢查通過。首輪全版與差異已有回覆，指定命中行在本機獨立複核。未完成的補審經限時豁免，未列為通過。整合結果見 PR。
+- #17 修正長按刪除、釘選提示、寬螢幕筆記面板及封裝檢查。兩份隨附授權已與工具鏈核對。[PR #23](https://github.com/cct08311github/fast-hub/pull/23) 已合併至 `7286867`。
+- 本批獨立 Code Review 和安全檢查已完成。首輪全版與差異已有回覆。限時豁免的 ai-review 補審未列為通過。
 
 ## 暫停修改
 
@@ -26,6 +26,6 @@
 
 ## 未解決與待確認
 
-- 遠端桌面全螢幕實測 Ctrl+Alt+Break 後再按 Ctrl+Alt+空白鍵，含無 Break 鍵、視窗模式與按鍵轉送。通過後移除使用說明的待確認註記並複審才可發佈。
-- Windows 實機驗收截圖殘影、長按 Enter、輸入法、跨權限貼上、鎖定通知重試、遠端中斷、登出、登入啟動及更新中斷。Wine 不能代替實機。相容工具互通與寬螢幕筆記面板待驗。
-- 私有 Windows 建置環境和實機時段待定。共用需求依[分工](suite.md#claude-與-codex-的分工)和[接力規則](relay.md)記在此處。[前次交接](https://github.com/cct08311github/fast-hub/blob/3e9fac1b269a771bb7b080cc83a0010f52b34251/docs/HANDOFF.md)
+- 本批核准後驗的 #18 遠端桌面全螢幕快速鍵，以及 #19 截圖殘影、注音與倉頡完整相容性，均留票。不要移除使用說明的待確認註記。
+- [#19 首次 Windows 驗收](https://github.com/cct08311github/fast-hub/actions/runs/53154317484)在 `f0d9767` 通過。確認同權限貼上成功、低權限子程序被拒、長按 Enter 只複製、連續刪除與釘選復原、中文輸入、註冊重試、啟動參數、登出標記及更新失敗整份還原。工作區寬度和工作階段通知採指定值，未實際鎖定或斷開桌面。跨權限僅限這條驗收分支及其 PR。
+- 私有 Windows 建置環境和實機時段待定。共用需求依[分工](suite.md#claude-與-codex-的分工)和[接力規則](relay.md)記在此處。
