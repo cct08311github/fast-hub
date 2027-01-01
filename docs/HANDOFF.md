@@ -1,16 +1,17 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　進行中，Codex，2027-01-01 10:46 +08:00。[#17 登記](https://github.com/cct08311github/fast-hub/issues/17#issuecomment-8271420001)。從主線 `3293750` 開出 `codex/17-release-fixes`，接續免安裝版驗收與既有問題修正。待審，暫停項目不開發新功能。
+**接力棒**　可接手，2027-01-01。[#17 登記](https://github.com/cct08311github/fast-hub/issues/17#issuecomment-8271420001) 的 `codex/17-release-fixes` 以 `3293750` 為基準。若尚未合併請先核對 PR。
 
 **1.0.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「發佈前」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
-**待審**　首版只出 [FastHub 免安裝版](design.md#5b-免安裝版)。FastSetup 擱置，不可建立任何金鑰，含測試金鑰。依 [AGENTS.md](../AGENTS.md) 的無金鑰清單測試。禁止全工作區測試、FastSetup 整合測試、`test-key` 與安裝演練。先查實際工作流程，舊主線 `f01fb38` 會建鑰。
+**範圍**　只出 [FastHub 免安裝版](design.md#5b-免安裝版)。FastSetup 擱置，不可建立任何金鑰，含測試金鑰。依 [AGENTS.md](../AGENTS.md) 的無金鑰清單測試。禁止全工作區測試、FastSetup 整合測試、`test-key` 與安裝演練。先查實際工作流程，舊主線 `f01fb38` 會建鑰。
 
 ## 目前進度
 
 - FastHub 1.0.0.0，以 `.cargo/config.toml` 的 `FAST_VERSION` 為準。FastSetup 仍為 0.1.0。免安裝版不顯示或啟動相鄰安裝工具。封裝核對版本、符號檔及指紋，更新採整個資料夾更換並保留備份。
 - [fast-common](https://github.com/cct08311github/fast-common/pull/1) 固定 `f60e38acaaefc259b5db16d2c0125065ba5cc706`。答案前有 4 位元組長度。FastPdf 1.8.2 起才傳要求。FastVault 普通啟動，鎖定不啟動已關閉的工具。見[啟動案例](../testcases/launch.json)。
-- [上次 Windows、Linux 與供應鏈](https://github.com/cct08311github/fast-hub/actions/runs/52686632347)及[公開內容](https://github.com/cct08311github/fast-hub/actions/runs/52686605613)通過的是 `3e9fac1`。前兩輪審查已收齊。本輪調整監看與貼上、釘選、截圖失敗保留選區、封裝與回復。操作測試通過才上傳候選包，停止上傳符號檔。須重驗。以 [#13](https://github.com/cct08311github/fast-hub/issues/13) 同一提交的紀錄為準。
+- #17 修正長按刪除、釘選提示、寬螢幕筆記面板及封裝檢查。兩份隨附授權已與工具鏈核對。下載頁維持「尚未發佈」。
+- `64f828d` 本機 Rust 180、Python 42 項通過。[四項 CI](https://github.com/cct08311github/fast-hub/actions/runs/53096022951)通過，已核對免安裝包及下載頁。本批獨立 Code Review 和安全檢查通過。首輪全版與差異已有回覆，指定命中行在本機獨立複核。未完成的補審經限時豁免，未列為通過。整合結果見 PR。
 
 ## 暫停修改
 
@@ -19,8 +20,8 @@
 
 ## 下一步
 
-1. 本機測試與自審，再補獨立 Code Review、安全檢查及正式審查。Python 測試為 `python3 -X utf8 tools/test_portable.py`、`python3 tools/test_release.py` 與 `python3 -X utf8 tools/test_licences.py`。Windows 操作測試只用隔離的空白桌面。
-2. 合併前重驗五項必要檢查。發佈前須全版 ai-review 含安全，以 `git ls-files` 核對，含 OCR、`text.rs`、`sign_on_mac.swift`、`4634fa7..e3696d9` 及 PR 9、10、11、15。過去先合併再補審的例外不適用本次。僅 `secret.rs`、`secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審。核對收據和圖片清單。最多三輪，低風險一次決定。
+1. 合併前重驗五項必要檢查。Windows 操作測試只用隔離的空白桌面。新版本重驗使用說明、授權清單、封裝與回復流程。
+2. 限時豁免到期後恢復原規則。發佈前須全版 ai-review 含安全，以 `git ls-files` 核對，含 OCR、`text.rs`、`sign_on_mac.swift`、`4634fa7..e3696d9` 及 PR 9、10、11、15。過去先合併再補審的例外不適用本次。僅 `secret.rs`、`secret.json` 及 `docs/design.md` 密碼表的預檢命中行獲准本機補審。核對收據和圖片清單。最多三輪，低風險一次決定。
 3. 合併及發佈前分別核對本次授權和同一版本的驗收與審查。發佈由主線檢查通過後自動進行，見 [release.md](release.md)，發佈後核對 ZIP、指紋與下載頁。符號檔不保留。
 
 ## 未解決與待確認
