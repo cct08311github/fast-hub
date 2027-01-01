@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　可接手，2027-01-01。[#17 登記](https://github.com/cct08311github/fast-hub/issues/17#issuecomment-8271420001) 的 `codex/17-release-fixes` 以 `3293750` 為基準。若尚未合併請先核對 PR。
+**接力棒**　進行中，Codex，2027-01-01 22:05 +08:00。[#19 登記 8282714856](https://github.com/cct08311github/fast-hub/issues/19#issuecomment-8282714856)。從已合併 #23 的主線 `7286867` 開出 `codex/19-windows-acceptance`。僅補免安裝版驗收和本批修補版交付。FastSetup 暫緩，不建立金鑰，所有必驗項成立後才可發佈。
 
 **1.0.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「發佈前」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
