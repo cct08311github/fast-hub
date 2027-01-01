@@ -50,11 +50,87 @@ fn item(id: &str, name: &str) -> Item {
     Item { id: id.into(), name: name.into(), is_folder: false, folder: None, modified: None }
 }
 
+#[test]
+fn held_delete_cannot_cross_from_the_filter_into_clipboard_history() {
+    let mut hub = hub();
+    hub.copied(text("first"), None, 1, 100);
+    hub.copied(text("second"), None, 2, 200);
+    hub.open(Mode::Clipboard, 300, TODAY);
+    hub.typed("second", 301);
+    // The first Delete went to the native edit control.
+    hub.typed("", 302);
+    assert_eq!(hub.key_down(Press::Delete, true, 900), []);
+    assert_eq!(hub.key_down(Press::Delete, true, 990), []);
+    assert_eq!(hub.press(Press::CtrlEnter, 1000), [Act::Copy { content: text("second"), privacy: Privacy::Standard }]);
+    assert_eq!(hub.key_down(Press::Delete, false, 1100), [Act::Forget]);
+    assert_eq!(hub.key_down(Press::Delete, true, 2100), []);
+    assert_eq!(hub.press(Press::CtrlEnter, 2200), [Act::Copy { content: text("first"), privacy: Privacy::Standard }]);
+}
+
+#[test]
+fn notes_uses_the_latest_query_even_when_the_other_sources_are_off() {
+    let mut hub = open(Mode::Search);
+    hub.set_installed(vec![Program::FastNotes], 10);
+    let first = ask(&mut hub, "first");
+    for question in first {
+        hub.answered(question.source, question.number, Reply::Off, 1100);
+    }
+    hub.typed("old", 1200);
+    hub.typed("  current  ", 1230);
+    assert_eq!(hub.next_time(1230), Some(1290));
+    assert_eq!(hub.tick(1289), []);
+    assert_eq!(hub.tick(1290), [Act::ShowNotes]);
+    assert_eq!(hub.notes_text(), Some("current"));
+    assert_eq!(hub.tick(1291), []);
+    assert_eq!(hub.next_time(1291), None);
+    hub.typed("next", 1300);
+    hub.typed(" ", 1320);
+    assert_eq!(hub.tick(1400), []);
+    assert_eq!(hub.notes_text(), None);
+    hub.typed("closed", 1500);
+    hub.closed();
+    assert_eq!(hub.tick(1570), []);
+    assert_eq!(hub.notes_text(), None);
+}
+
+#[test]
+fn an_unanswered_file_request_does_not_hold_up_notes_or_send_clipboard_filter_text() {
+    let mut hub = open(Mode::Search);
+    let first = ask(&mut hub, "first");
+    hub.typed("second", 1200);
+    assert_eq!(hub.tick(1260), [Act::ShowNotes]);
+    assert_eq!(hub.notes_text(), Some("second"));
+    answer(&mut hub, &first, Vec::new(), Vec::new());
+    let following = hub.tick(1600);
+    assert_eq!(following.len(), 2);
+    assert!(following.iter().all(|act| matches!(act, Act::Ask(ask) if ask.text == "second")));
+    hub.typed("search", 1700);
+    hub.open(Mode::Clipboard, 1710, TODAY);
+    hub.typed("filter", 1720);
+    assert_eq!(hub.tick(1790), []);
+    assert_eq!(hub.notes_text(), None);
+}
+
+#[test]
+fn an_unsaved_unpin_warns_that_the_on_disk_copy_can_return() {
+    let mut hub = hub();
+    hub.copied(text("first"), None, 1, 100);
+    hub.open(Mode::Clipboard, 100, TODAY);
+    assert_eq!(hub.press(Press::Pin, 200), [Act::SavePins]);
+    go_to(&mut hub, |entry| *entry == Entry::Pin(0));
+    assert_eq!(hub.press(Press::Pin, 300), [Act::SavePins]);
+    assert_eq!(hub.pins_not_saved(), []);
+    let words = hub.notice().unwrap();
+    assert!(words.contains("未儲存") && words.contains("原來的釘選") && !words.contains("消失"), "{words}");
+    assert!(hub.pins().unwrap().texts().is_empty());
+}
+
 /// Types, and gives back the questions that follow.
 fn ask(hub: &mut Hub, words: &str) -> Vec<Ask> {
     hub.typed(words, 1000);
     let at = hub.next_time(1000).expect("something is asked soon");
-    let acts = hub.tick(at);
+    let mut acts = hub.tick(at);
+    assert_eq!(acts.pop(), Some(Act::ShowNotes));
     let asks: Vec<_> = acts
         .into_iter()
         .map(|act| match act {

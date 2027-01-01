@@ -283,6 +283,14 @@ fn pinned_texts() {
     assert!(!stored.windows(6).any(|part| part == &"附件".as_bytes()[..6]), "stored in the open");
     assert_eq!(PinFile::open(&path).unwrap().1, kept);
 
+    // An unwritable staging path leaves the previously saved pin on disk.
+    let blocked = path.with_extension("new");
+    fs::create_dir(&blocked).unwrap();
+    assert!(file.save(&Pins::default()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), stored);
+    assert_eq!(PinFile::open(&path).unwrap().1, kept);
+    fs::remove_dir(blocked).unwrap();
+
     fs::write(&path, &stored[..stored.len() - 1]).unwrap();
     assert!(PinFile::open(&path).is_err() && path.exists());
     set_aside(&path).unwrap();
