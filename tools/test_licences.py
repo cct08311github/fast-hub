@@ -1,9 +1,11 @@
 """python3 -m unittest discover -s tools"""
 import sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import licences
 from licences import Problem, choose, licence_dir, linked_packages, notices, render
 
 ALLOWED = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Unlicense"]
@@ -110,6 +112,62 @@ class Licences(unittest.TestCase):
                 licence_dir(dict(p, license="MIT OR Apache-2.0"), deep)
             with self.assertRaises(Problem):
                 licence_dir(dict(ocr, license="MIT OR Apache-2.0"), wire)
+
+
+class StandardLibrarySupplement(unittest.TestCase):
+    commit = "2d8144b7880597b6e6d3dfd63a9a9efae3f533d3"
+    compiler = f"rustc 1.97.0\ncommit-hash: {commit}\nrelease: 1.97.0\n"
+    files = ("compiler-builtins-LICENSE.txt", "libm-LICENSE.txt")
+
+    def generated(self, compiler=None):
+        # Test the final bytes, without invoking Cargo or requiring a local Rust installation.
+        if compiler is None:
+            compiler = self.compiler
+        with mock.patch.object(licences, "crates", return_value=[]), \
+                mock.patch.object(licences, "standard_library", return_value=[]), \
+                mock.patch.object(licences, "run", return_value=compiler):
+            return licences.generate()
+
+    def test_each_original_notice_is_included_once_with_its_source(self):
+        output = self.generated()
+        for name, source in zip(self.files, ("LICENSE.txt", "libm/LICENSE.txt")):
+            with self.subTest(name=name):
+                original = (Path(__file__).parent / "licenses" / name).read_bytes()
+                self.assertEqual(output.count(original), 1)
+                url = f"https://github.com/rust-lang/rust/blob/{self.commit}/library/compiler-builtins/{source}"
+                self.assertEqual(output.count(url.encode()), 1)
+
+    def test_missing_or_changed_bytes_stop_generation(self):
+        read = Path.read_bytes
+        for name in self.files:
+            for missing in (True, False):
+                def altered(path):
+                    if path.name != name:
+                        return read(path)
+                    if missing:
+                        raise FileNotFoundError(name)
+                    return read(path).replace(b"\n", b"\r\n", 1)
+
+                with self.subTest(name=name, missing=missing), mock.patch.object(Path, "read_bytes", altered), \
+                        self.assertRaisesRegex(Problem, name):
+                    self.generated()
+
+    def test_wrong_rust_release_or_revision_stops_generation(self):
+        for compiler in ("", self.compiler.replace("1.97.0", "1.97.1"), self.compiler.replace(self.commit, "0" * 40)):
+            with self.subTest(compiler=compiler), self.assertRaisesRegex(Problem, "Rust 1.97.0"):
+                self.generated(compiler)
+
+    def test_changed_project_pin_stops_generation_even_with_the_old_compiler(self):
+        config = {"toolchain": {"channel": "1.98.0"}, "licenses": {"allow": ALLOWED}}
+        with mock.patch.object(licences.tomllib, "loads", return_value=config), \
+                self.assertRaisesRegex(Problem, "Rust 1.97.0"):
+            self.generated()
+
+    def test_supplement_does_not_authorize_a_dependency(self):
+        expression = "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)"
+        self.assertIsNone(choose(expression, ALLOWED))
+        with self.assertRaisesRegex(Problem, "not allowed"):
+            notices("compiler_builtins 0.1.160", expression, {"LICENSE.txt": "other source"}, ALLOWED)
 
 
 if __name__ == "__main__":

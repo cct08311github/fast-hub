@@ -15,14 +15,15 @@ use fast_protocol::Program;
 use windows::{
     core::{w, Interface, Result, HSTRING},
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, E_FAIL, E_OUTOFMEMORY},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, E_FAIL, HGLOBAL},
         Storage::FileSystem::{
             MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, MOVE_FILE_FLAGS,
         },
-        System::Com::{CoCreateInstance, IPersistStream, CLSCTX_INPROC_SERVER, STREAM_SEEK_END, STREAM_SEEK_SET},
-        UI::Shell::{
-            FOLDERID_ProgramFiles, FOLDERID_Programs, IShellLinkW, SHCreateMemStream, ShellLink, SLGP_RAWPATH,
+        System::Com::{
+            CoCreateInstance, IPersistStream, StructuredStorage::CreateStreamOnHGlobal, CLSCTX_INPROC_SERVER,
+            STREAM_SEEK_END, STREAM_SEEK_SET,
         },
+        UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_Programs, IShellLinkW, ShellLink, SLGP_RAWPATH},
     },
 };
 
@@ -190,7 +191,14 @@ fn target(bytes: &[u8]) -> Result<OsString> {
     let mut target = vec![0u16; 1 << 15];
     // SAFETY: only the bounded bytes just read, never a second open of the path. The buffer goes with its length.
     unsafe {
-        let stream = SHCreateMemStream(Some(bytes)).ok_or(E_OUTOFMEMORY)?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        let size = u32::try_from(bytes.len()).map_err(|_| E_FAIL)?;
+        let mut written = 0;
+        stream.Write(bytes.as_ptr().cast(), size, Some(&mut written)).ok()?;
+        if written != size {
+            return Err(E_FAIL.into());
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
         shortcut.cast::<IPersistStream>()?.Load(&stream)?;
         shortcut.GetPath(&mut target, null_mut(), SLGP_RAWPATH.0 as u32)?;
     }
@@ -210,7 +218,7 @@ fn make(program: &Path) -> Result<Vec<u8>> {
         }
         shortcut.SetDescription(w!("搜尋、剪貼簿與截圖"))?;
         shortcut.SetIconLocation(&file, 0)?;
-        let stream = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
         shortcut.cast::<IPersistStream>()?.Save(&stream, false)?;
         let mut size = 0;
         stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
