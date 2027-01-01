@@ -1,4 +1,6 @@
 //! The window of FastHub, and carrying out what the rest decides.
+#[cfg(test)]
+mod acceptance;
 mod draw;
 mod files;
 mod overlay;

@@ -33,13 +33,17 @@ use windows::{
             },
             Shell::{FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, SendMessageW, SetCursorPos, SetForegroundWindow,
-                SM_CXSCREEN, WM_GETTEXT, WM_KEYDOWN, WM_SETTEXT,
+                FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+                IsWindowVisible, SendMessageW, SetCursorPos, SetForegroundWindow, WM_GETTEXT, WM_KEYDOWN, WM_SETTEXT,
             },
         },
     },
 };
+
+#[path = "windows/acceptance.rs"]
+mod acceptance;
+#[path = "windows/rollback.rs"]
+mod rollback;
 
 /// Ends the program when the test ends, however it does.
 struct Running(Child);
@@ -349,6 +353,11 @@ fn like_a_user() {
     isolated_session();
     let link = known_folder(&FOLDERID_Programs).join("FastHub.lnk");
     let home = known_folder(&FOLDERID_LocalAppData).join("FastHub");
+    // Only a profile created entirely by this test can be moved during the update rehearsal.
+    let packaged = std::env::var_os("FASTHUB_TRY").is_some();
+    if packaged {
+        assert_eq!(home.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
     let settings = home.join("settings.json");
     for path in [&link, &settings, &home.join("settings.new"), &home.join("pins.dat"), &home.join("profile.lock")] {
         assert_eq!(path.symlink_metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
@@ -367,6 +376,9 @@ fn like_a_user() {
     assert!(!link.try_exists().unwrap(), "a request must not add an entry to the start menu");
     assert!(!settings.try_exists().unwrap());
     portable(&folder, &link);
+    if packaged {
+        rollback::update_and_restore(&folder, &home);
+    }
     assert!(!link.try_exists().unwrap());
     drop(cleanup);
     assert!(!settings.try_exists().unwrap());
@@ -518,6 +530,7 @@ fn portable(folder: &Folder, link: &Path) {
     press(&[VK_RETURN]);
     soon("the text is pasted", || text_of(edit) == "first line");
     assert!(is_gone(HUB));
+    acceptance::held_enter(&hub, &notepad, edit);
 
     // Searching, and opening what was found.
     press(&OPEN);
@@ -525,10 +538,16 @@ fn portable(folder: &Folder, link: &Path) {
     b"plan".iter().for_each(|key| press(&[letter(*key)]));
     soon("the question", || folder.asked("FastFiles").contains(r#"text: "plan""#));
     soon("the hosts are asked too", || folder.asked("FastRemote").contains(r#"text: "plan""#));
-    // SAFETY: no conditions.
-    let has_room = unsafe { GetSystemMetrics(SM_CXSCREEN) } >= 1040;
+    let has_room = acceptance::room_for_notes(&hub);
     println!("room for the panel of FastNotes: {has_room}");
-    soon("the panel of FastNotes", || !has_room || folder.asked("FastNotes").contains("ShowResults"));
+    if has_room {
+        soon("the panel of FastNotes", || {
+            folder
+                .asked("FastNotes")
+                .lines()
+                .any(|line| line.contains("ShowResults") && line.contains(r#"text: "plan""#))
+        });
+    }
     sleep(Duration::from_millis(300));
     press(&[VK_RETURN]);
     let opened = || folder.asked("FastFiles") + &folder.asked("FastRemote");
@@ -723,6 +742,8 @@ fn portable(folder: &Folder, link: &Path) {
     let reader = folder.0.join("FastOcr");
     assert!(!reader.join("asked.txt").try_exists().unwrap() && !reader.join("opened.txt").try_exists().unwrap());
     assert!(!note("asked.txt").exists() && !note("opened.txt").exists());
+    acceptance::committed_text_and_session_messages(folder, &hub, has_room);
+    acceptance::delete_and_recover_pin(folder, hub, &notepad, edit, &pins);
 }
 
 #[path = "support/ocr.rs"]
