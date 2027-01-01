@@ -256,7 +256,7 @@ fn mistakes_in_a_signed_list_do_no_harm() {
     ];
     for path in paths {
         let bench = Bench::new();
-        let result = bench.run(PDF, "1.0.0", &[(path, "x")], None);
+        let result = bench.run(PDF, "1.0.0", &[("FastPdf.exe", "program"), (path, "x")], None);
         assert!(matches!(result, Err(Refusal::Unreadable)), "{path}: {result:?}");
         assert!(!bench.place.program(PDF).exists());
     }
@@ -264,14 +264,15 @@ fn mistakes_in_a_signed_list_do_no_harm() {
     let bench = Bench::new();
     let fails = |product, list: &Value, archive: &[u8]| bench.run_with(product, list, archive, None).unwrap_err();
     let is_unreadable = |change: &dyn Fn(&mut Value)| {
-        let (mut list, archive) = pack("FastPdf", "1.0.0", &[("a", "x"), ("b", "y")]);
+        let (mut list, archive) = pack("FastPdf", "1.0.0", &[("FastPdf.exe", "x"), ("b", "y")]);
         change(&mut list);
         assert!(matches!(fails(PDF, &list, &archive), Refusal::Unreadable), "{list}");
     };
     for version in ["1.0", "1.0.0.0", "01.0.0", "1.0.0-beta", "1.0.+1", "1..0", "", "1.0.9999999"] {
         is_unreadable(&|list| list["version"] = version.into());
     }
-    is_unreadable(&|list| list["files"][1]["path"] = "A".into());
+    is_unreadable(&|list| list["files"][0]["path"] = "other.exe".into());
+    is_unreadable(&|list| list["files"][1]["path"] = "fastpdf.exe".into());
     is_unreadable(&|list| list["files"][1]["offset"] = u64::MAX.into());
     is_unreadable(&|list| list["files"][1]["packed"] = 1_000_000.into());
     is_unreadable(&|list| list["files"][1]["size"] = u64::MAX.into());
@@ -282,13 +283,13 @@ fn mistakes_in_a_signed_list_do_no_harm() {
     is_unreadable(&|list| list["files"][1]["offset"] = list["files"][0]["offset"].clone());
     is_unreadable(&|list| list["new_rule"] = true.into());
 
-    let (list, archive) = pack("FastEdit", "1.0.0", &[("a", "x")]);
+    let (list, archive) = pack("FastEdit", "1.0.0", &[("FastEdit.exe", "x")]);
     assert!(matches!(fails(PDF, &list, &archive), Refusal::OtherProduct));
     let (list, archive) = pack("FastSetup", "1.0.0", &[("FastSetup.exe", "x"), ("b", "y")]);
     assert!(matches!(fails(Product::FastSetup, &list, &archive), Refusal::Unreadable));
 
     // More packed bytes than the file needs.
-    let (mut list, mut archive) = pack("FastPdf", "1.0.0", &[("a", "four")]);
+    let (mut list, mut archive) = pack("FastPdf", "1.0.0", &[("FastPdf.exe", "four")]);
     archive.push(0);
     list["archive"] = json!({"size": archive.len(), "sha256": fingerprint(&archive)});
     list["files"][0]["packed"] = (list["files"][0]["packed"].as_u64().unwrap() + 1).into();
@@ -296,7 +297,7 @@ fn mistakes_in_a_signed_list_do_no_harm() {
 
     // A file that unpacks to more, less or something else than announced.
     for (field, value) in [("size", json!(3)), ("size", json!(5)), ("sha256", json!("0".repeat(64)))] {
-        let (mut list, archive) = pack("FastPdf", "1.0.0", &[("a", "four")]);
+        let (mut list, archive) = pack("FastPdf", "1.0.0", &[("FastPdf.exe", "four")]);
         list["files"][0][field] = value;
         assert!(matches!(fails(PDF, &list, &archive), Refusal::Content));
     }

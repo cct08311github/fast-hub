@@ -117,6 +117,8 @@ fn has_saved_data(folder: &Path) -> io::Result<bool> {
     for entry in entries {
         let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
         if matches!(name.as_str(), "pins.dat" | "pins.new" | "settings.new" | "settings.used" | "settings.json")
+            || name.starts_with("settings.new-")
+            || name.starts_with("pins.new-")
             || name.starts_with("settings.damaged-")
             || name.starts_with("pins.damaged-")
         {

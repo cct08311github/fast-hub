@@ -6,9 +6,9 @@
 
 下列條件都成立才會自動發佈：
 
-1. 提交已進 `main`，而且`check.yml` 的 `rust`、`setup`、`supply-chain` 都通過。
+1. 提交推送到 `main`，而且這次 `check.yml` 的 `rust`、`setup`、`supply-chain` 都通過。
 2. `tools/下載頁.md` 的第一行是 `## A.B.C.D`，和程式版本（`.cargo/config.toml` 的 `FAST_VERSION`）相同。後面可以加一個全形空格和標題。
-3. 這個版本還沒發佈過。
+3. 這個版本還沒發佈過，沒有同名草稿或標籤，且該次建置的 ZIP 檔名和 SHA-256 與指紋檔一致。
 
 第一行是 `## 尚未發佈` 時，合併不會發佈任何東西。寫成其他內容，或版本號不一致，打包或檢查就會失敗。
 
@@ -29,23 +29,28 @@
 
 ## 步驟
 
-1. 完成該版的功能、測試和 Windows 檢查。
+1. 完成該版的功能、測試和 Windows 檢查。確認[免安裝包檢查](#發佈的內容)使用本版的檔案。更新與還原演練使用隔離桌面和測試資料，依[免安裝版說明](../tools/使用說明.txt)分別保留舊程式與整份資料，還原前再另存新版資料。不要覆寫原有設定或釘選。
 2. 依 [AGENTS.md](../AGENTS.md) 完成全版 `ai-review`（含安全審查）並核對收據。
 3. 更新程式版本（`.cargo/config.toml` 寫四碼，`crates/app/Cargo.toml` 和 `Cargo.lock` 寫前三碼），把 `tools/下載頁.md` 的第一行改成 `## A.B.C.D　標題`，下面寫給使用者看的變更、更新方式和已知限制。這次修改也要在審查與檢查的範圍內。
    發佈的 PR 不可修改 `.github/workflows/`，否則 GitHub 可能拒絕建立版本。流程要改時，先以 `## 尚未發佈` 另外合併。
-4. 取得使用者對這個版本的發佈同意，再合併到 `main`。發佈完成前不要再合併其他變更。
-5. 發佈後下載一次，核對指紋和來源：
+4. 核對最終提交的檢查與審查紀錄，分別確認使用者已同意合併及發佈這個版本，再合併到 `main`。發佈完成前不要再合併其他變更。
+5. 從發佈頁將 ZIP 和 `.zip.sha256` 下載到新的空資料夾。在該資料夾執行以下指令，將 `A.B.C.D` 換成實際的四碼版本。
 
    ```powershell
    Get-FileHash FastHub-A.B.C.D-win-x64.zip -Algorithm SHA256
+   Get-Content FastHub-A.B.C.D-win-x64.zip.sha256
    gh attestation verify FastHub-A.B.C.D-win-x64.zip --repo cct08311github/fast-hub
    ```
+
+   核對指紋檔中的檔名，確認實算的 64 位十六進位數字與指紋檔、下載頁及同次 `main` 建置的指紋相符，英文字母不分大小寫。確認來源驗證成功，再解壓縮到另一個空資料夾，核對下列四個檔案。任一項不符就停止使用並查明原因。
 
 6. 開始下一版時，把第一行改回 `## 尚未發佈`。
 
 ## 發佈的內容
 
-`FastHub-A.B.C.D-win-x64.zip` 和 `.zip.sha256`，由 `tools/make_portable.py` 製作，附 GitHub 的來源證明。檢查時的同一份檔案在成品 `FastHub-portable`。程式沒有數位簽章。
+`tools/make_portable.py` 產生 `FastHub-A.B.C.D-win-x64.zip`、`.zip.sha256` 和下載頁文字。公開下載的是 ZIP 與指紋檔，GitHub 另提供 ZIP 的來源證明。程式沒有數位簽章。
+
+Windows 工作核對 ZIP 的 SHA-256，解開後確認 `FastHub` 內只有 `FastHub.exe`、`使用說明.txt`、`LICENSE.txt` 和 `THIRD-PARTY-LICENSES.txt`。解出的程式須以 `--capabilities` 回報相符的四碼版本並通過視窗操作測試，才上傳成品。發佈工作沿用該次 `main` 建置的 `FastHub-portable` 成品，不重新打包。
 
 ## 失敗時
 
@@ -57,4 +62,4 @@
 
 - 只發佈免安裝版，不含 FastSetup，也不需要任何金鑰。
 - 下載頁的 `{zip}` 和 `{sha256}` 由打包工具填入，標題的版本號要自己寫。
-- 公開檢查不上傳 `.pdb`，所以發佈的那一次建置不會留下符號檔，日後無法直接把錯誤日誌裡的位置對到程式行數。
+- 封裝時核對同一次建置的 `FastHub.pdb` 與主程式是否相符。公開檢查不上傳也不保留該符號檔，日後無法用它直接把錯誤日誌中的位置對到程式行數。詳見 [#21](https://github.com/cct08311github/fast-hub/issues/21)。

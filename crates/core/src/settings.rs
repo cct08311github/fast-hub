@@ -140,11 +140,16 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Adds a program that is not to be recorded. False when it is no file name of a program, or already there.
+    /// Whether the list of programs excluded from clipboard history has reached its limit.
+    pub fn exclusions_full(&self) -> bool {
+        self.never_from.len() >= MOST_PROGRAMS
+    }
+
+    /// Rejects invalid or repeated names and additions to a full list.
     pub fn add_program(&mut self, name: &str) -> bool {
         let name = name.trim();
         let is_new = !self.never_from.iter().any(|known| known.to_lowercase() == name.to_lowercase());
-        let is_fine = is_program_name(name) && is_new && self.never_from.len() < MOST_PROGRAMS;
+        let is_fine = is_program_name(name) && is_new && !self.exclusions_full();
         if is_fine {
             self.never_from.push(name.into());
         }

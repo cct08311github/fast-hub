@@ -219,21 +219,67 @@ fn the_text_button_can_be_reached_on_a_narrow_screen() {
     assert!(jobs.try_recv().is_ok());
 }
 
-#[test]
-fn a_text_shortcut_releases_a_held_button_even_if_cancelled_before_mouse_up() {
+fn button_center(picker: &mut Picker, label: &str) -> (i32, i32) {
     use fast_ui::paint::Shape;
-    let (send, jobs) = std::sync::mpsc::sync_channel(1);
-    let mut picker = picker().with_ocr(send);
-    drag(&mut picker, (100, 100), (200, 150));
     let mut painter = Painter::new(DARK, 1.0, &Plain);
     picker.paint(&mut painter, &Plain, 1.0);
     let shapes = painter.finish();
     let at = shapes.iter().find_map(|shape| match shape {
-        Shape::Text(t) if t.text() == "複製圖片" => Some(t.rect()),
+        Shape::Text(t) if t.text() == label => Some(t.rect()),
         _ => None,
     });
     let at = at.unwrap();
-    let (x, y) = ((at.x + at.w / 2.0) as i32 - 400, (at.y + at.h / 2.0) as i32);
+    ((at.x + at.w / 2.0) as i32 - 400, (at.y + at.h / 2.0) as i32)
+}
+
+#[test]
+fn a_failed_output_releases_a_held_button_before_the_toolbar_returns() {
+    let mut picker = picker();
+    drag(&mut picker, (100, 100), (200, 150));
+    let (x, y) = button_center(&mut picker, "送進筆記");
+    mouse(&mut picker, x, y, Event::Down);
+    assert!(matches!(picker.act(Do::Copy), Some(End::Copy(_))));
+    assert!(picker.begin_output(1, "複製中"));
+    picker.output_failed(1, "忙碌", false);
+    assert_eq!(mouse(&mut picker, x, y, Event::Up), None, "the old press must not send a note");
+    mouse(&mut picker, x, y, Event::Down);
+    assert!(matches!(picker.act(Do::Save), Some(End::Save(_))));
+    assert_eq!(mouse(&mut picker, x, y, Event::Up), None, "cancelling a save must not send a note either");
+    mouse(&mut picker, x, y, Event::Down);
+    assert_eq!(mouse(&mut picker, x, y, Event::Up), Some(Do::Note));
+}
+
+#[test]
+fn only_an_unmarked_selection_offers_the_arrow_keys() {
+    use fast_ui::paint::Shape;
+    let hint = |picker: &mut Picker| {
+        let mut painter = Painter::new(DARK, 1.0, &Plain);
+        picker.paint(&mut painter, &Plain, 1.0);
+        painter
+            .finish()
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(t) if t.text().contains('×') => Some(t.text().to_owned()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut picker = picker();
+    drag(&mut picker, (100, 100), (200, 150));
+    assert!(hint(&mut picker).contains("方向鍵"));
+    drag(&mut picker, (110, 110), (130, 130));
+    let marked = hint(&mut picker);
+    assert!(!marked.contains("方向鍵") && marked.contains("復原"));
+    picker.act(Do::Undo);
+    assert!(hint(&mut picker).contains("方向鍵"));
+}
+
+#[test]
+fn a_text_shortcut_releases_a_held_button_even_if_cancelled_before_mouse_up() {
+    let (send, jobs) = std::sync::mpsc::sync_channel(1);
+    let mut picker = picker().with_ocr(send);
+    drag(&mut picker, (100, 100), (200, 150));
+    let (x, y) = button_center(&mut picker, "複製圖片");
     mouse(&mut picker, x, y, Event::Down);
     picker.act(Do::CopyText);
     assert!(picker.is_reading());

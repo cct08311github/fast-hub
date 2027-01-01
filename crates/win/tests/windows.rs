@@ -3,7 +3,8 @@
 //! the test process. Never set it for a user desktop or as a persistent environment variable.
 #![cfg(windows)]
 use std::{
-    fs,
+    fs, io,
+    os::windows::fs::OpenOptionsExt,
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex, PoisonError},
@@ -23,17 +24,17 @@ use fasthub_win::{
     screen,
 };
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND},
+    Foundation::{GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HGLOBAL, HWND},
     System::{
         DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardData, GetOpenClipboardWindow, IsClipboardFormatAvailable,
             OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
-        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
     },
     UI::{
-        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-        WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE},
+        HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE},
     },
 };
 
@@ -50,45 +51,83 @@ fn disposable_desktop() {
     );
 }
 
-fn open_clipboard(window: HWND) {
+struct Clipboard;
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        // SAFETY: this thread opened the clipboard. Close it even when a test assertion fails.
+        if unsafe { CloseClipboard() } == 0 && !std::thread::panicking() {
+            panic!("CloseClipboard: {}", io::Error::last_os_error());
+        }
+    }
+}
+
+fn open_clipboard(window: HWND) -> Clipboard {
     let start = Instant::now();
     // SAFETY: this thread created the window. The caller closes the clipboard.
     while unsafe { OpenClipboard(window) } == 0 {
         assert!(start.elapsed() < Duration::from_secs(5), "clipboard busy");
         std::thread::sleep(Duration::from_millis(5));
     }
+    Clipboard
+}
+
+fn unlock(handle: HGLOBAL) -> io::Result<()> {
+    // SAFETY: the caller holds a lock on this block. A zero return also means the last lock was released.
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        if GlobalUnlock(handle) == 0 && GetLastError() != ERROR_SUCCESS {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Copies the way any program would.
 fn copy(window: HWND, formats: &[(u32, &[u8])]) {
+    let _clipboard = open_clipboard(window);
+    // SAFETY: copy into the checked, locked allocation. Ownership transfers only on successful SetClipboardData.
     unsafe {
-        open_clipboard(window);
-        assert_ne!(EmptyClipboard(), 0);
+        assert_ne!(EmptyClipboard(), 0, "EmptyClipboard: {}", io::Error::last_os_error());
         for (format, bytes) in formats {
-            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(handle).cast(), bytes.len());
-            GlobalUnlock(handle);
-            if SetClipboardData(*format, handle).is_null() {
-                GlobalFree(handle);
-                panic!("{}", std::io::Error::last_os_error());
-            }
+            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
+            assert!(!handle.is_null(), "GlobalAlloc: {}", io::Error::last_os_error());
+            let memory = GlobalLock(handle);
+            let (operation, error) = if memory.is_null() {
+                ("GlobalLock", io::Error::last_os_error())
+            } else {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast(), bytes.len());
+                if let Err(error) = unlock(handle) {
+                    ("GlobalUnlock", error)
+                } else if SetClipboardData(*format, handle).is_null() {
+                    ("SetClipboardData", io::Error::last_os_error())
+                } else {
+                    continue;
+                }
+            };
+            assert!(GlobalFree(handle).is_null(), "{operation}: {error}, GlobalFree: {}", io::Error::last_os_error());
+            panic!("{operation}: {error}");
         }
-        CloseClipboard();
     }
 }
 
 /// What another program would find.
 fn read(window: HWND, format: u32) -> Option<Vec<u8>> {
+    let _clipboard = open_clipboard(window);
+    // SAFETY: only read the size Windows reports, while the block is locked and the clipboard open.
     unsafe {
-        open_clipboard(window);
+        if IsClipboardFormatAvailable(format) == 0 {
+            return None;
+        }
         let handle = GetClipboardData(format);
-        let bytes = (!handle.is_null()).then(|| {
-            let bytes = std::slice::from_raw_parts(GlobalLock(handle).cast::<u8>(), GlobalSize(handle)).to_vec();
-            GlobalUnlock(handle);
-            bytes
-        });
-        CloseClipboard();
-        bytes
+        assert!(!handle.is_null(), "GetClipboardData: {}", io::Error::last_os_error());
+        let size = GlobalSize(handle);
+        assert!((1..=isize::MAX as usize).contains(&size), "invalid GlobalSize {size}: {}", io::Error::last_os_error());
+        let memory = GlobalLock(handle);
+        assert!(!memory.is_null(), "GlobalLock: {}", io::Error::last_os_error());
+        let bytes = std::slice::from_raw_parts(memory.cast::<u8>(), size).to_vec();
+        unlock(handle).expect("GlobalUnlock");
+        Some(bytes)
     }
 }
 
@@ -99,13 +138,17 @@ fn clipboard() {
         let class = wide("STATIC");
         CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null())
     };
-    assert!(!window.is_null());
+    assert!(!window.is_null(), "CreateWindowExW: {}", io::Error::last_os_error());
     let (tell, told) = mpsc::channel();
     let also_not = Arc::new(Mutex::new(Vec::new()));
     let watcher = Watcher::start(also_not.clone(), move |event| tell.send(event).unwrap()).unwrap();
     let next = || told.recv_timeout(Duration::from_secs(10)).expect("nothing was heard");
     let nothing = || assert_eq!(told.recv_timeout(Duration::from_millis(700)).ok(), None);
-    let named = |name: &str| unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+    let named = |name: &str| {
+        let format = unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+        assert_ne!(format, 0, "RegisterClipboardFormatW: {}", io::Error::last_os_error());
+        format
+    };
 
     let text = Content::Text("月結 report".to_owned().into());
     let files = Content::Files(vec![r"C:\Work\月報.docx".into(), r"C:\Work\b".into()].into());
@@ -251,36 +294,64 @@ fn clipboard() {
     drop(watcher);
     copy(window, &[(13, &text.to_memory())]);
     nothing();
+    assert_ne!(unsafe { DestroyWindow(window) }, 0, "DestroyWindow: {}", io::Error::last_os_error());
 }
 
 #[test]
 fn screens() {
     disposable_desktop();
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let screens = screen::screens().unwrap();
+    // Keep the DPI change local to this test, independent of windows created by other test threads.
+    let before = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    assert!(!before.is_null(), "SetThreadDpiAwarenessContext: {}", io::Error::last_os_error());
+    let screens = screen::screens();
+    let windows = screen::windows().len();
+    let restored = unsafe { SetThreadDpiAwarenessContext(before) };
+    assert!(!restored.is_null(), "restoring DPI awareness: {}", io::Error::last_os_error());
+    let screens = screens.unwrap();
     let areas: Vec<Rect> = screens.iter().map(|screen| screen.area).collect();
     let desktop = Rect::around(&areas).unwrap();
     let image = cut(&screens, &desktop).unwrap();
     assert_eq!((image.width(), image.height()), (desktop.width(), desktop.height()));
-    println!("{} screens, {image:?}, {} windows", screens.len(), screen::windows().len());
+    println!("{} screens, {image:?}, {windows} windows", screens.len());
     assert!(image.pixels().iter().any(|value| *value != 0), "the picture is black");
+}
+
+/// A previous process with this ID may have left its own directory. Never reuse or clean it.
+fn fresh_folder() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&root).unwrap();
+    for number in 0u32.. {
+        let folder = root.join(format!("pins-{}-{number}", std::process::id()));
+        match fs::create_dir(&folder) {
+            Ok(()) => return folder,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("creating test folder: {error}"),
+        }
+    }
+    unreachable!()
 }
 
 #[test]
 fn pinned_texts() {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
+    let previous = fresh_folder();
+    let folder = fresh_folder();
+    assert_ne!(folder, previous);
+    fs::remove_dir(previous).unwrap();
     let path = folder.join("pins.bin");
     let (file, pins) = PinFile::open(&path).unwrap();
     assert_eq!(pins, Pins::default());
 
     let mut history = History::default();
-    let id = history.add(Content::Text("附件請查收".to_owned().into()), None, now()).unwrap();
+    let text = "附件請查收";
+    let id = history.add(Content::Text(text.to_owned().into()), None, now()).unwrap();
     let mut kept = Pins::default();
     kept.add(history.get(id).unwrap()).unwrap();
     file.save(&kept).unwrap();
     let stored = fs::read(&path).unwrap();
-    assert!(!stored.windows(6).any(|part| part == &"附件".as_bytes()[..6]), "stored in the open");
+    let utf16: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for clear in ["附件".as_bytes(), text.as_bytes(), &utf16] {
+        assert!(!stored.windows(clear.len()).any(|part| part == clear), "stored in the open");
+    }
     assert_eq!(PinFile::open(&path).unwrap().1, kept);
 
     // An unwritable staging path leaves the previously saved pin on disk.
@@ -289,7 +360,19 @@ fn pinned_texts() {
     assert!(file.save(&Pins::default()).is_err());
     assert_eq!(fs::read(&path).unwrap(), stored);
     assert_eq!(PinFile::open(&path).unwrap().1, kept);
-    fs::remove_dir(blocked).unwrap();
+    fs::remove_dir(&blocked).unwrap();
+
+    // A file left by an interrupted save is neither overwritten nor a permanent obstacle.
+    fs::write(&blocked, b"previous save").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert!(file.save(&Pins::default()).is_err());
+    drop(held);
+    assert_eq!(fs::read(&path).unwrap(), stored);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "failed save left a new staging file");
+    file.save(&Pins::default()).unwrap();
+    assert_eq!(PinFile::open(&path).unwrap().1, Pins::default());
+    assert_eq!(fs::read(&blocked).unwrap(), b"previous save");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
 
     fs::write(&path, &stored[..stored.len() - 1]).unwrap();
     assert!(PinFile::open(&path).is_err() && path.exists());
@@ -298,6 +381,7 @@ fn pinned_texts() {
     set_aside(&path).unwrap();
     assert_eq!(fs::read(folder.join("pins.damaged-1")).unwrap(), stored[..stored.len() - 1]);
     assert_eq!(fs::read(folder.join("pins.damaged-2")).unwrap(), b"again");
+    assert_eq!(set_aside(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
     assert_eq!(PinFile::open(&path).unwrap().1, Pins::default());
     fs::remove_dir_all(folder).unwrap();
 }

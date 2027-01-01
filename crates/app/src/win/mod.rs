@@ -336,8 +336,13 @@ fn capture() {
     let windows = screen::windows();
     let pointer = fasthub_core::capture::Point { x: at.x, y: at.y };
     let opened = match screen::screens() {
-        Ok(screens) => Picker::new(screens, windows, pointer)
-            .and_then(|picker| with(|app| open_capture(picker, app.theme, app.d2d.clone()).is_ok())),
+        Ok(screens) => Picker::new(screens, windows, pointer).and_then(|picker| {
+            with(|app| {
+                open_capture(picker, app.theme, app.d2d.clone())
+                    .inspect_err(|error| fast_log::error("OpenCapture", error.code().0))
+                    .is_ok()
+            })
+        }),
         Err(error) => {
             fast_log::error("Capture", &error);
             None
@@ -782,10 +787,12 @@ impl App {
 
     /// Draws anew and asks to be woken when something is due next.
     fn refresh(&mut self) {
-        let wake = self.hub.next_time(now()).map(|at| at.saturating_sub(now()).clamp(10, 1 << 30) as u32);
         if self.hub.is_open() {
             self.arrange();
         }
+        let now = now();
+        self.hub.notice_shown(now);
+        let wake = self.hub.next_time(now).map(|at| at.saturating_sub(now).clamp(10, 1 << 30) as u32);
         // SAFETY: a window of this thread.
         unsafe {
             match wake {

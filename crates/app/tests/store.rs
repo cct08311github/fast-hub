@@ -81,7 +81,15 @@ fn missing_settings_with_evidence_of_a_previous_use_do_not_record() {
     let folder = folder("gone");
     fs::write(folder.join("profile.lock"), []).unwrap();
     assert!(records(&read(&folder)), "the current process holds the lock even on first use");
-    for name in ["pins.dat", "pins.new", "pins.damaged-2", "SETTINGS.NEW", "settings.damaged-1"] {
+    for name in [
+        "pins.dat",
+        "pins.new",
+        "pins.damaged-2",
+        "SETTINGS.NEW",
+        "settings.damaged-1",
+        "settings.new-1",
+        "PINS.NEW-27",
+    ] {
         let path = folder.join(name);
         fs::write(&path, b"kept").unwrap();
         let loaded = read(&folder);

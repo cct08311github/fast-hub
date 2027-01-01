@@ -122,6 +122,8 @@ fn an_unsaved_unpin_warns_that_the_on_disk_copy_can_return() {
     assert_eq!(hub.pins_not_saved(), []);
     let words = hub.notice().unwrap();
     assert!(words.contains("未儲存") && words.contains("原來的釘選") && !words.contains("消失"), "{words}");
+    hub.notice_shown(10_000);
+    assert_eq!(hub.next_time(10_000), Some(16_000));
     assert!(hub.pins().unwrap().texts().is_empty());
 }
 
@@ -477,9 +479,31 @@ fn programs_not_to_be_recorded() {
     hub.typed("bank.exe", 0);
     assert_eq!(hub.press(Press::Enter, 0), [Act::SetText(String::new()), Act::Save]);
     assert_eq!(hub.settings().never_from, ["bank.exe"]);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::AddNever));
+    hub.press(Press::Enter, 0);
+    hub.typed("BANK.exe", 0);
+    assert!(hub.press(Press::Enter, 0).is_empty());
+    assert_eq!(hub.settings().never_from, ["bank.exe"]);
+    assert!(hub.notice().unwrap().contains("還沒加入"));
+    hub.press(Press::Escape, 0);
     go_to(&mut hub, |entry| matches!(entry, Entry::Setting(Setting::Never(_))));
     hub.press(Press::Delete, 0);
     assert!(hub.settings().never_from.is_empty());
+}
+
+#[test]
+fn a_full_exclusion_list_is_reported_before_asking_for_a_name() {
+    let mut settings = Settings::default();
+    for n in 0..100 {
+        assert!(settings.add_program(&format!("tool{n}.exe")));
+    }
+    let mut hub = Hub::new(settings, Some(Pins::default()), TODAY, |time| time);
+    hub.open(Mode::Settings, 0, TODAY);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::AddNever));
+    assert!(hub.press(Press::Enter, 0).is_empty());
+    assert!(hub.notice().unwrap().contains("上限"));
+    assert!(!hub.takes_text());
+    assert_eq!(hub.settings().never_from.len(), 100);
 }
 
 #[test]
@@ -905,6 +929,7 @@ fn a_pin_is_only_given_up_when_it_is_back_in_the_list() {
     assert!(matches!(hub.press(Press::Enter, 100)[..], [Act::Paste { privacy: Privacy::Secret, .. }]));
     assert!(hub.press(Press::Pin, 100).is_empty());
     assert!(hub.notice().unwrap().contains("再按"));
+    hub.notice_shown(5000);
     assert!(hub.press(Press::Pin, 7000).is_empty(), "no late confirmation");
     hub.press(Press::Move(Key::Down), 7001);
     assert!(hub.press(Press::Pin, 7002).is_empty());
@@ -1310,6 +1335,21 @@ fn portable_settings_reject_invalid_locations_and_keep_the_previous_choice() {
         assert!(hub.notice().is_some());
         assert_eq!(hub.settings().tools["FastNotes"], file);
     }
+}
+
+#[test]
+fn a_notice_gets_six_seconds_after_a_slow_dialog_but_not_after_every_refresh() {
+    let mut hub = open(Mode::Settings);
+    go_to(&mut hub, |entry| *entry == Entry::Setting(Setting::Tool(Program::FastNotes)));
+    assert_eq!(hub.press(Press::Enter, 100), [Act::Locate(Program::FastNotes)]);
+    assert!(hub.located(Program::FastNotes, "not-a-path".into()).is_empty());
+    hub.notice_shown(10_000);
+    assert_eq!(hub.next_time(10_000), Some(16_000));
+    hub.notice_shown(15_000);
+    hub.tick(15_999);
+    assert!(hub.notice().unwrap().contains(".exe"));
+    hub.tick(16_000);
+    assert_eq!(hub.notice(), None);
 }
 
 #[test]

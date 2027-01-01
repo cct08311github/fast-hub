@@ -330,6 +330,20 @@ fn keys_for_all_programs() {
 }
 
 #[test]
+fn a_full_exclusion_list_stays_intact() {
+    let mut settings = Settings::default();
+    for index in 0..100 {
+        assert!(!settings.exclusions_full());
+        assert!(settings.add_program(&format!("example{index}.exe")));
+    }
+    assert!(settings.exclusions_full());
+    let full = settings.to_text();
+    assert!(!settings.add_program("one-more.exe"));
+    assert_eq!(settings.to_text(), full);
+    assert_eq!(Settings::from_text(&full), Some(settings));
+}
+
+#[test]
 fn settings_are_read_whole_or_not_at_all() {
     let mut settings = Settings { clipboard: Hotkey::from_text("Ctrl+Alt+C"), records: false, ..Settings::default() };
     assert!(settings.add_program(" Bank.exe "));

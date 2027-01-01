@@ -1,9 +1,12 @@
 //! The entry of FastHub in the start menu of this user. All but `is_installed` need COM on their thread.
 use std::{
     ffi::OsString,
-    fs::{self, File},
-    io::{self, Read},
-    os::windows::ffi::OsStringExt,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr::null_mut,
 };
@@ -12,10 +15,14 @@ use fast_protocol::Program;
 use windows::{
     core::{w, Interface, Result, HSTRING},
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
-        Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS},
-        System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
-        UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_Programs, IShellLinkW, ShellLink, SLGP_RAWPATH},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, E_FAIL, E_OUTOFMEMORY},
+        Storage::FileSystem::{
+            MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, MOVE_FILE_FLAGS,
+        },
+        System::Com::{CoCreateInstance, IPersistStream, CLSCTX_INPROC_SERVER, STREAM_SEEK_END, STREAM_SEEK_SET},
+        UI::Shell::{
+            FOLDERID_ProgramFiles, FOLDERID_Programs, IShellLinkW, SHCreateMemStream, ShellLink, SLGP_RAWPATH,
+        },
     },
 };
 
@@ -23,6 +30,7 @@ use super::files::known_folder;
 
 /// The most that is read of an entry; a real one has a few KiB.
 const MOST_LINK_BYTES: u64 = 1 << 20;
+const HEADER_BYTES: u32 = 76;
 
 /// What lies where the entry goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,56 +73,108 @@ fn link() -> io::Result<PathBuf> {
 }
 
 fn set_at(link: &Path, program: &Path, is_on: bool) -> io::Result<()> {
-    match (is_on, find_at(link, program)?) {
+    let previous = read_at(link)?;
+    // A prefix is not enough to verify that the file is still the one we inspected.
+    if previous.as_ref().is_some_and(|bytes| bytes.len() as u64 > MOST_LINK_BYTES) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    match (is_on, identify(previous.as_deref(), program)?) {
         // One that is ours stays as it is, with what the user has changed about it.
-        (true, Found::Missing | Found::Other) => Ok(make(link, program)?),
-        (false, Found::Ours) => match fs::remove_file(link) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        },
+        (true, Found::Missing | Found::Other) => create(link, program, previous.as_deref()),
+        (false, Found::Ours) => {
+            unchanged(link, previous.as_deref())?;
+            fs::remove_file(link)
+        }
         _ => Ok(()),
     }
 }
 
 fn add_at(link: &Path, program: &Path) -> io::Result<()> {
     if find_at(link, program)? == Found::Missing {
-        create(link, program)?;
+        match create(link, program, None) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            result => return result,
+        }
     }
     Ok(())
 }
 
-/// Makes the entry without ever writing over one, also one that has appeared since the look for it: written under
-/// another name beside it first, and then renamed, which Windows refuses when the name is taken.
-fn create(link: &Path, program: &Path) -> io::Result<()> {
-    // Always the same name, so that one that a crash has left is written over the next time.
-    let new = link.with_extension("lnk.new");
-    let made = make(&new, program).and_then(|()| {
+/// Recheck the previous entry before replacing it. Only an explicit change allows replacement.
+fn create(link: &Path, program: &Path, previous: Option<&[u8]>) -> io::Result<()> {
+    let bytes = make(program)?;
+    let (new, mut file) = temporary(link)?;
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let made = written.and_then(|()| {
+        if previous.is_some() {
+            unchanged(link, previous)?;
+            return fs::rename(&new, link);
+        }
+        // A link that appeared in the meantime must stay.
         let (from, to) = (HSTRING::from(new.as_os_str()), HSTRING::from(link.as_os_str()));
+        let taken = [ERROR_ALREADY_EXISTS.to_hresult(), ERROR_FILE_EXISTS.to_hresult()];
         // SAFETY: the texts end with zero and live through the call.
-        unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }
+        match unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) } {
+            Err(error) if taken.contains(&error.code()) => Err(io::ErrorKind::AlreadyExists.into()),
+            result => result.map_err(Into::into),
+        }
     });
-    let Err(error) = made else { return Ok(()) };
-    let _ = fs::remove_file(&new);
-    if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS].iter().any(|code| error.code() == code.to_hresult()) {
-        Ok(())
-    } else {
-        Err(error.into())
+    if made.is_err() {
+        _ = fs::remove_file(&new);
     }
+    made
+}
+
+fn temporary(link: &Path) -> io::Result<(PathBuf, File)> {
+    for number in 0..=u32::MAX {
+        let new = link.with_extension(format!("lnk.{}-{number}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).share_mode(0).open(&new) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            file => return Ok((new, file?)),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn unchanged(link: &Path, previous: Option<&[u8]>) -> io::Result<()> {
+    if read_at(link)?.as_deref() != previous {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
 }
 
 fn find_at(link: &Path, program: &Path) -> io::Result<Found> {
-    match fs::symlink_metadata(link) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Found::Missing),
-        about => about?,
+    identify(read_at(link)?.as_deref(), program)
+}
+
+fn read_at(link: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(link)
+    {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
     };
-    // Read here first: what cannot be read now must not be taken for damaged, and then be written over.
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut bytes = Vec::new();
-    File::open(link)?.take(MOST_LINK_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MOST_LINK_BYTES {
+    file.take(MOST_LINK_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn identify(bytes: Option<&[u8]>, program: &Path) -> io::Result<Found> {
+    let Some(bytes) = bytes else { return Ok(Found::Missing) };
+    // A Shell Link starts with a fixed header beginning with its size. Other failures are not proof of damage.
+    if bytes.len() as u64 > MOST_LINK_BYTES
+        || bytes.len() < HEADER_BYTES as usize
+        || !bytes.starts_with(&HEADER_BYTES.to_le_bytes())
+    {
         return Ok(Found::Other);
     }
-    let shortcut = new_link()?;
-    let is_ours = target(&shortcut, link).is_ok_and(|target| target.eq_ignore_ascii_case(program));
+    let is_ours = target(bytes)?.eq_ignore_ascii_case(program);
     Ok(if is_ours { Found::Ours } else { Found::Other })
 }
 
@@ -125,22 +185,24 @@ fn new_link() -> Result<IShellLinkW> {
 
 /// Where an entry leads, as it is written there. It is never resolved: Windows would then search the drives and the
 /// network for a program that has gone.
-fn target(shortcut: &IShellLinkW, link: &Path) -> Result<OsString> {
+fn target(bytes: &[u8]) -> Result<OsString> {
+    let shortcut = new_link()?;
     let mut target = vec![0u16; 1 << 15];
-    // SAFETY: the texts live through the calls, the length goes with the buffer, and nothing is asked about the file.
+    // SAFETY: only the bounded bytes just read, never a second open of the path. The buffer goes with its length.
     unsafe {
-        shortcut.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
+        let stream = SHCreateMemStream(Some(bytes)).ok_or(E_OUTOFMEMORY)?;
+        shortcut.cast::<IPersistStream>()?.Load(&stream)?;
         shortcut.GetPath(&mut target, null_mut(), SLGP_RAWPATH.0 as u32)?;
     }
-    let length = target.iter().position(|unit| *unit == 0).unwrap_or(target.len());
+    let length = target.iter().position(|unit| *unit == 0).filter(|length| *length > 0).ok_or(E_FAIL)?;
     Ok(OsString::from_wide(&target[..length]))
 }
 
-/// Writes the entry anew, over whatever is there.
-fn make(link: &Path, program: &Path) -> Result<()> {
+/// Let the shell finish the whole link in memory before touching the folder.
+fn make(program: &Path) -> Result<Vec<u8>> {
     let shortcut = new_link()?;
     let file = HSTRING::from(program.as_os_str());
-    // SAFETY: the texts end with zero and live through the calls.
+    // SAFETY: the texts outlive the calls, and the bounded read is exactly the size of the buffer.
     unsafe {
         shortcut.SetPath(&file)?;
         if let Some(folder) = program.parent() {
@@ -148,16 +210,27 @@ fn make(link: &Path, program: &Path) -> Result<()> {
         }
         shortcut.SetDescription(w!("搜尋、剪貼簿與截圖"))?;
         shortcut.SetIconLocation(&file, 0)?;
-        // Not remembered by the object, which may have been written under a name that is soon gone.
-        shortcut.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), false)
+        let stream = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
+        shortcut.cast::<IPersistStream>()?.Save(&stream, false)?;
+        let mut size = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+        if !(u64::from(HEADER_BYTES)..=MOST_LINK_BYTES).contains(&size) {
+            return Err(E_FAIL.into());
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0; size as usize];
+        let mut read = 0;
+        stream.Read(bytes.as_mut_ptr().cast(), size as u32, Some(&mut read)).ok()?;
+        if read as u64 != size {
+            return Err(E_FAIL.into());
+        }
+        Ok(bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Com::{CoInitializeEx, IPersistFile, COINIT_APARTMENTTHREADED, STGM_READ};
 
     use super::*;
 
@@ -235,22 +308,66 @@ mod tests {
         let new = folder.join("FastHub.lnk.new");
         let program = std::env::current_exe().unwrap();
 
-        create(&link, &program).unwrap();
+        create(&link, &program, None).unwrap();
         assert!(is_ours_at(&link, &program));
         assert!(!new.exists());
 
         // One that has appeared since the look for it.
         fs::write(&link, "another one").unwrap();
-        create(&link, &program).unwrap();
+        assert_eq!(create(&link, &program, None).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&link).unwrap(), b"another one");
         assert!(!new.exists());
 
-        // What a crash has left is in nobody's way.
+        // Even a file with the name of a temporary entry may belong to someone else.
         fs::remove_file(&link).unwrap();
         fs::write(&new, "left behind").unwrap();
-        create(&link, &program).unwrap();
+        let taken = link.with_extension(format!("lnk.{}-0.tmp", std::process::id()));
+        fs::write(&taken, "keep").unwrap();
+        create(&link, &program, None).unwrap();
         assert!(is_ours_at(&link, &program));
-        assert!(!new.exists());
+        assert_eq!(fs::read(&new).unwrap(), b"left behind");
+        assert_eq!(fs::read(&taken).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_uncertain_target_is_neither_replaced_nor_removed() {
+        let folder = scratch("uncertain");
+        let link = folder.join("FastHub.lnk");
+        let program = std::env::current_exe().unwrap();
+        // A header with the right size but no link class cannot be loaded as a Shell Link.
+        let mut unreadable = [0; HEADER_BYTES as usize];
+        unreadable[..4].copy_from_slice(&HEADER_BYTES.to_le_bytes());
+        fs::write(&link, unreadable).unwrap();
+        assert!(find_at(&link, &program).is_err());
+        for bytes in [unreadable.to_vec(), vec![0; MOST_LINK_BYTES as usize + 1]] {
+            fs::write(&link, &bytes).unwrap();
+            assert!(set_at(&link, &program, true).is_err());
+            assert!(set_at(&link, &program, false).is_err());
+            assert_eq!(fs::read(&link).unwrap(), bytes);
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_previous_entry_and_cleans_up() {
+        let folder = scratch("replace");
+        let link = folder.join("FastHub.lnk");
+        let program = std::env::current_exe().unwrap();
+        fs::write(&link, "previous").unwrap();
+        // Allow inspection but deny replacement.
+        let held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&link).unwrap();
+        assert_eq!(find_at(&link, &program).unwrap(), Found::Other);
+        assert!(set_at(&link, &program, true).is_err());
+        drop(held);
+        assert_eq!(fs::read(&link).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        // Do not replace a different entry that appeared while the new one was being prepared.
+        fs::write(&link, "changed").unwrap();
+        assert!(create(&link, &program, Some(b"previous")).is_err());
+        assert_eq!(fs::read(&link).unwrap(), b"changed");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
 

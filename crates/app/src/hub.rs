@@ -343,6 +343,7 @@ enum StartMenu {
 struct Notice {
     words: String,
     until: Millis,
+    awaiting_display: bool,
     unpin: Option<usize>,
 }
 
@@ -1054,10 +1055,19 @@ impl Hub {
     /// Says something in the window, or where it is seen while the window is closed.
     pub fn say(&mut self, words: &str) -> Vec<Act> {
         if self.is_open {
-            self.notice = Some(Notice { words: words.into(), until: self.now + NOTICE, unpin: None });
+            self.notice =
+                Some(Notice { words: words.into(), until: self.now + NOTICE, awaiting_display: true, unpin: None });
             Vec::new()
         } else {
             vec![Act::Tell(words.into())]
+        }
+    }
+
+    /// A dialog or a write can take longer than the notice lasts. Count from the first refresh after it.
+    pub fn notice_shown(&mut self, now: Millis) {
+        if let Some(notice) = self.notice.as_mut().filter(|notice| notice.awaiting_display) {
+            notice.until = now + NOTICE;
+            notice.awaiting_display = false;
         }
     }
 
@@ -1239,6 +1249,8 @@ impl Hub {
                 self.notice = Some(Notice {
                     words: "取消後 30 秒清除。再按 Ctrl P 確認".into(),
                     until: self.now + NOTICE,
+                    // Confirmation always counts from the first key press.
+                    awaiting_display: false,
                     unpin: Some(at),
                 });
                 return Vec::new();
@@ -1355,6 +1367,7 @@ impl Hub {
                 }
                 acts
             }
+            Setting::AddNever if self.settings.exclusions_full() => self.say("不記錄的程式已達上限，請先移除一項"),
             Setting::AddNever => {
                 self.is_adding = true;
                 self.text.clear();

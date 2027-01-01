@@ -177,7 +177,12 @@ impl Release {
         if !keys.iter().any(is_from) {
             return Err(Refusal::Signature);
         }
-        Self::read_own(bytes)
+        let release = Self::read_own(bytes)?;
+        // Only new releases must have the program. A previous incomplete list must still allow a repair.
+        if release.list.program().is_none() {
+            return Err(Refusal::Unreadable);
+        }
+        Ok(release)
     }
 
     /// Reads a list from the folder that only administrators can write. The signature was checked when it was put
@@ -199,8 +204,7 @@ impl Release {
     /// Whether the folder of the program holds what is listed: every file with its size, and the program file also
     /// with its fingerprint. The others are not read, which would take long.
     pub(crate) fn is_in(&self, folder: &Path) -> io::Result<bool> {
-        let name = format!("{}.exe", self.product);
-        let Some(program) = self.list.files.iter().find(|entry| entry.path == name) else { return Ok(false) };
+        let Some(program) = self.list.program() else { return Ok(false) };
         let is_absent =
             |error: &io::Error| matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
         for entry in &self.list.files {
@@ -267,6 +271,11 @@ impl Entry {
 }
 
 impl List {
+    fn program(&self) -> Option<&Entry> {
+        let name = format!("{}.exe", self.product);
+        self.files.iter().find(|entry| entry.path == name)
+    }
+
     /// Rules that hold even for signed lists, so that a mistake while releasing does no harm.
     fn is_sound(&self) -> bool {
         let mut names = HashSet::new();
@@ -286,6 +295,27 @@ impl List {
             // Windows does not tell upper from lower case.
             && self.files.iter().all(|entry| names.insert(entry.path.to_ascii_lowercase()))
             && (self.product != Product::FastSetup || is_single)
+    }
+}
+
+#[test]
+fn only_the_program_of_this_product_at_the_top_level_counts() {
+    for product in Product::ALL {
+        let name = format!("{product}.exe");
+        let entry = Entry { path: name.clone(), size: 1, offset: 0, packed: 1, sha256: Fingerprint(vec![0; 32]) };
+        let mut list = List {
+            product,
+            version: Version(1, 0, 0),
+            archive: Archive { size: 1, sha256: Fingerprint(vec![0; 32]) },
+            files: vec![entry],
+        };
+        assert!(list.is_sound() && list.program().is_some());
+        for path in [format!("bin/{name}"), name.to_ascii_lowercase(), "Other.exe".to_owned()] {
+            list.files[0].path = path;
+            assert!(list.program().is_none());
+            // The existing note is still readable, except for FastSetup's stricter single-file rule.
+            assert_eq!(list.is_sound(), product != Product::FastSetup);
+        }
     }
 }
 
