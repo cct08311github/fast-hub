@@ -336,7 +336,8 @@ fn start(errand: &Errand, file: &Path) -> Outcome {
             answer => return outcome(answer),
         }
     }
-    match Command::new(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    let Some(mut command) = plain_command(file) else { return Outcome::CannotStart };
+    match command.spawn() {
         Ok(_) => Outcome::OnlyOpened,
         Err(error) => {
             fast_log::error("Start", &error);
@@ -345,20 +346,103 @@ fn start(errand: &Errand, file: &Path) -> Outcome {
     }
 }
 
-/// Close the panel through the path that actually received the request, even after rediscovery.
-fn panel_to_hide(shown: &mut Option<PathBuf>, next: Option<&Path>) -> Option<PathBuf> {
-    shown.take_if(|previous| Some(previous.as_path()) != next)
+/// Like start_with, do not leave the tool working in the folder of the caller.
+fn plain_command(file: &Path) -> Option<Command> {
+    if !file.is_absolute() {
+        return None;
+    }
+    let mut command = Command::new(file);
+    command.current_dir(file.parent()?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(command)
+}
+
+#[test]
+fn a_plain_start_uses_the_folder_of_the_program() {
+    let file = Path::new(r"C:\Programs\Tool\Tool.exe");
+    let command = plain_command(file).unwrap();
+    assert_eq!(command.get_program(), file.as_os_str());
+    assert_eq!(command.get_current_dir(), file.parent());
+    assert!(plain_command(Path::new("Tool.exe")).is_none());
+}
+
+/// Keep the last path for later hide requests unless the panel is known to be gone.
+fn ready_for_panel(
+    shown: &mut Option<PathBuf>,
+    next: Option<&Path>,
+    hide: impl FnOnce(&Path) -> Result<Answer, Failed>,
+    running: impl FnOnce(&str) -> Option<bool>,
+) -> bool {
+    let Some(previous) = shown.as_deref().filter(|path| Some(*path) != next) else { return true };
+    match hide(previous) {
+        Ok(Answer { code: Code::TAKEN, .. }) => {}
+        Err(Failed::NotRunning)
+            if previous.file_name().and_then(|name| name.to_str()).and_then(running) == Some(false) => {}
+        // A new copy may already own the pipe. Nothing was sent. The new show request checks its own
+        // destination independently, and replaces the remembered path only if it could have arrived.
+        Err(Failed::NotAllowed(_)) => return next.is_some(),
+        _ => return false,
+    }
+    *shown = None;
+    true
 }
 
 #[test]
 fn rediscovery_cannot_lose_the_previous_panel() {
     let original = Path::new("original");
     let mut shown = Some(original.to_owned());
-    assert_eq!(panel_to_hide(&mut shown, Some(original)), None);
-    assert_eq!(panel_to_hide(&mut shown, Some(Path::new("other"))).as_deref(), Some(original));
-    assert_eq!(panel_to_hide(&mut shown, None), None);
-    shown = Some(original.to_owned());
-    assert_eq!(panel_to_hide(&mut shown, None).as_deref(), Some(original));
+    assert!(ready_for_panel(&mut shown, Some(original), |_| unreachable!(), |_| unreachable!()));
+    let other = Some(Path::new("other"));
+    for result in [Err(Failed::NoAnswer), Ok(Code::ACTION.into()), Ok(Code::NO_ANSWER.into())] {
+        assert!(!ready_for_panel(
+            &mut shown,
+            other,
+            |path| {
+                assert_eq!(path, original);
+                result
+            },
+            |_| unreachable!()
+        ));
+        assert_eq!(shown.as_deref(), Some(original));
+    }
+    assert!(ready_for_panel(
+        &mut shown,
+        None,
+        |path| {
+            assert_eq!(path, original);
+            Ok(Code::TAKEN.into())
+        },
+        |_| unreachable!()
+    ));
+    assert!(shown.is_none());
+    assert!(ready_for_panel(&mut shown, None, |_| unreachable!(), |_| unreachable!()));
+}
+
+#[test]
+fn a_copy_that_has_ended_does_not_block_the_next_one() {
+    let original = Path::new(r"C:\Apps\NotesBackup.exe");
+    let other = Some(Path::new("other"));
+    let mut shown = Some(original.to_owned());
+    for present in [Some(true), None] {
+        assert!(!ready_for_panel(
+            &mut shown,
+            None,
+            |_| Err(Failed::NotRunning),
+            |name| {
+                assert_eq!(name, "NotesBackup.exe");
+                present
+            }
+        ));
+        assert_eq!(shown.as_deref(), Some(original));
+    }
+    // The replacement is already open. Its pipe refuses the old path. Only the new show may proceed.
+    let refused = |_: &Path| Err(Failed::NotAllowed(String::new()));
+    assert!(!ready_for_panel(&mut shown, None, refused, |_| unreachable!()));
+    assert!(ready_for_panel(&mut shown, other, refused, |_| unreachable!()));
+    assert_eq!(shown.as_deref(), Some(original));
+    // We saw the old process exit before the replacement opened.
+    assert!(ready_for_panel(&mut shown, None, |_| Err(Failed::NotRunning), |_| Some(false)));
+    assert!(shown.is_none());
+    assert!(ready_for_panel(&mut shown, other, |_| unreachable!(), |_| unreachable!()));
 }
 
 /// Nothing depends on this, so what does not work stays unsaid. A version that does not know the panel is not asked
@@ -369,11 +453,15 @@ fn show_notes(wishes: &Receiver<Wish>, files: &Files) {
         // Only the latest wish counts. Whoever waits is let go at the end of the round.
         let (wish, _waiting) = newest(first, wishes.try_iter());
         let file = wish.as_ref().and_then(|_| file_of(files, Program::FastNotes));
-        if let Some(previous) = panel_to_hide(&mut shown, file.as_deref()) {
-            _ = ask(Program::FastNotes, &previous, &request(Action::HideResults {}));
-        }
+        // Retry a failed hide on a later wish, never in a loop while the other tool is not answering.
+        let ready = ready_for_panel(
+            &mut shown,
+            file.as_deref(),
+            |previous| ask(Program::FastNotes, previous, &request(Action::HideResults {})),
+            is_running,
+        );
         match wish {
-            Some(at) if is_known => {
+            Some(at) if ready && is_known => {
                 let Some(file) = file else { continue };
                 let results = ShowResults {
                     text: at.text,

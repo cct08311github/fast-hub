@@ -1,6 +1,7 @@
 //! Keeps the pinned texts in a file that is encrypted for the Windows account.
 use std::{
     fs, io,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
@@ -9,10 +10,11 @@ use fasthub_core::pins::Pins;
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
+    Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT},
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::system::write_whole;
+use crate::system::{rename_open, write_whole};
 
 /// More than 100 texts of 64 KB, encrypted.
 const MOST_BYTES: u64 = 8 << 20;
@@ -43,10 +45,12 @@ impl PinFile {
 
 /// Renames a file that cannot be read to one that is not there yet.
 pub fn set_aside(path: &Path) -> io::Result<()> {
-    for number in 1.. {
+    let file = fs::File::options().access_mode(DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    for number in 1u32.. {
         let to = path.with_extension(format!("damaged-{number}"));
-        if !to.try_exists()? {
-            return fs::rename(path, to);
+        match rename_open(&file, &to, false) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => return result,
         }
     }
     unreachable!("there is always another number")

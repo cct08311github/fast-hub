@@ -336,8 +336,13 @@ fn capture() {
     let windows = screen::windows();
     let pointer = fasthub_core::capture::Point { x: at.x, y: at.y };
     let opened = match screen::screens() {
-        Ok(screens) => Picker::new(screens, windows, pointer)
-            .and_then(|picker| with(|app| open_capture(picker, app.theme, app.d2d.clone()).is_ok())),
+        Ok(screens) => Picker::new(screens, windows, pointer).and_then(|picker| {
+            with(|app| {
+                open_capture(picker, app.theme, app.d2d.clone())
+                    .inspect_err(|error| fast_log::error("OpenCapture", error.code().0))
+                    .is_ok()
+            })
+        }),
         Err(error) => {
             fast_log::error("Capture", &error);
             None
@@ -477,15 +482,14 @@ impl App {
 
     fn act(&mut self, act: Act) -> Vec<Act> {
         match act {
-            Act::Ask(ask) => {
+            Act::Ask(ask) => self.tools.ask(ask),
+            Act::ShowNotes => {
                 // FastNotes shows its own findings, so they come to nobody else.
                 let (x, y) = (self.place.right + self.pixels(BESIDE), self.place.top);
                 let width = (self.work.right - x).min(self.pixels(PANEL.1));
-                if width >= self.pixels(PANEL.0) && ask.source == fasthub_core::search::Source::Files {
-                    let height = (self.work.bottom - y).min(self.pixels(480.0));
-                    self.tools.show_notes(Some(Beside { text: ask.text.clone(), x, y, width, height }));
-                }
-                self.tools.ask(ask);
+                let text = self.hub.notes_text().filter(|_| width >= self.pixels(PANEL.0));
+                let height = (self.work.bottom - y).min(self.pixels(480.0));
+                self.tools.show_notes(text.map(|text| Beside { text: text.to_owned(), x, y, width, height }));
             }
             Act::Run(errand) => self.tools.run(errand, None),
             Act::Paste { content, privacy } => {
@@ -553,7 +557,7 @@ impl App {
                 };
                 if let Err(error) = result {
                     fast_log::error("SavePins", &error);
-                    return self.hub.say("釘選存不進磁碟，結束 FastHub 之後就會消失");
+                    return self.hub.pins_not_saved();
                 }
                 if initial.is_err() {
                     return self.hub.say("釘選已儲存。初始設定無法寫入，下次啟動請確認記錄開關");
@@ -783,10 +787,12 @@ impl App {
 
     /// Draws anew and asks to be woken when something is due next.
     fn refresh(&mut self) {
-        let wake = self.hub.next_time(now()).map(|at| at.saturating_sub(now()).clamp(10, 1 << 30) as u32);
         if self.hub.is_open() {
             self.arrange();
         }
+        let now = now();
+        self.hub.notice_shown(now);
+        let wake = self.hub.next_time(now).map(|at| at.saturating_sub(now).clamp(10, 1 << 30) as u32);
         // SAFETY: a window of this thread.
         unsafe {
             match wake {
@@ -911,9 +917,7 @@ fn take_key(message: &MSG) -> bool {
         VIRTUAL_KEY(0x09) => return true,
         _ => return false,
     };
-    if !is_again || matches!(press, Press::Move(_) | Press::Delete) {
-        update(|app| app.hub.press(press, now()));
-    }
+    update(|app| app.hub.key_down(press, is_again, now()));
     true
 }
 

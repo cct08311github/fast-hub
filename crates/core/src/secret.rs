@@ -63,17 +63,31 @@ fn first(text: &str, count: usize) -> &str {
 
 fn is_value(rest: &str) -> bool {
     let blank = |c: char| matches!(c, ' ' | '\t' | '\u{3000}');
-    let rest = rest.trim_start_matches(['"', '\'']).trim_start_matches(blank);
-    let Some(rest) = rest.strip_prefix([':', '=', '：', '＝']) else { return false };
+    let rest = rest.strip_prefix("\\\"").unwrap_or(rest).trim_start_matches(['"', '\'']).trim_start_matches(blank);
+    let Some(rest) = rest
+        .strip_prefix(":=")
+        .or_else(|| rest.strip_prefix("=>"))
+        .or_else(|| rest.strip_prefix("=="))
+        .or_else(|| rest.strip_prefix([':', '=', '：', '＝']))
+    else {
+        return false;
+    };
     let rest = rest.trim_start_matches(blank).split(['\r', '\n']).next().unwrap_or("");
     // An empty or masked quoted field must not absorb the next field. A quoted call is literal text.
+    let escaped = rest.starts_with("\\\"");
+    let rest = if escaped { &rest[1..] } else { rest };
     let value = if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
         let after = &rest[1..];
         after
             .match_indices(quote)
             .find_map(|(at, _)| {
                 let slashes = after[..at].bytes().rev().take_while(|&b| b == b'\\').count();
-                (slashes % 2 == 0).then_some(&after[..at])
+                // A JSON string inside a second string has one slash before its delimiter and three before a quote.
+                if escaped {
+                    (slashes % 4 == 1).then(|| &after[..at - 1])
+                } else {
+                    (slashes % 2 == 0).then_some(&after[..at])
+                }
             })
             .unwrap_or(after)
     } else {
@@ -136,13 +150,17 @@ fn has_digit(word: &str) -> bool {
 fn is_ordinary(word: &str) -> bool {
     let is_address = word.contains("://") || word.starts_with("www.") || word.starts_with("mailto:");
     let is_formula = word.starts_with('=');
-    let is_path = word.contains('\\') || word.starts_with(['/', '.']);
+    let is_path =
+        word.starts_with(['/', '.']) || (word.contains('\\') && !word.contains(['<', '>', '"', '|', '?', '*']));
     is_address || is_formula || is_path || is_mail(word) || is_amount(word) || is_guid(word) || is_file_name(word)
 }
 
 fn is_mail(word: &str) -> bool {
     let Some((name, server)) = word.split_once('@') else { return false };
     !name.is_empty()
+        && server
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         && server
             .rsplit_once('.')
             .is_some_and(|(_, end)| end.len() >= 2 && end.bytes().all(|b| b.is_ascii_alphabetic()))

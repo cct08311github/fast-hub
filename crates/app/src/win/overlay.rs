@@ -580,7 +580,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_ACTIVATE if wparam.0 as u16 == 0 && !SAVING.get() => {
             close();
         }
-        WM_DISPLAYCHANGE | WM_CLOSE => close(),
+        WM_DISPLAYCHANGE => close(),
+        WM_CLOSE => {
+            // The default procedure would destroy the window even when close has to wait for the current operation.
+            close();
+            return LRESULT(0);
+        }
         // The size is that of the desktop, whatever the scaling.
         WM_DPICHANGED => return LRESULT(0),
         _ => {}
@@ -644,6 +649,27 @@ fn only_the_active_output_can_dismiss_a_capture() {
     assert!(!finish(22, None, false));
     assert!(finish(23, None, false));
     assert!(!is_open());
+}
+
+#[test]
+fn a_nested_close_message_waits_until_the_window_is_no_longer_in_use() {
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW};
+
+    let (overlay, _jobs) = test_overlay();
+    let window = overlay.window;
+    OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay));
+    let result = with(|_| {
+        // SAFETY: a synchronous message with no pointers to this thread's hidden window.
+        unsafe {
+            SendMessageW(window, WM_CLOSE, None, None);
+            assert!(IsWindow(Some(window)).as_bool());
+        }
+        assert!(CLOSE_PENDING.get());
+    });
+    assert!(result.is_none());
+    assert!(!is_open() && !CLOSE_PENDING.get());
+    // SAFETY: checked immediately after handling the message on this thread.
+    assert!(!unsafe { IsWindow(Some(window)) }.as_bool());
 }
 
 #[test]

@@ -85,6 +85,16 @@ struct Edit {
     notice: Option<&'static str>,
 }
 
+impl Edit {
+    /// A shortcut can hide the toolbar between a press and its release.
+    fn release_buttons(&mut self) {
+        for (_, button) in &mut self.buttons {
+            button.event(&Event::CaptureLost);
+            button.event(&Event::Leave);
+        }
+    }
+}
+
 pub struct Picker {
     screens: Vec<Screen>,
     windows: Vec<Rect>,
@@ -132,6 +142,7 @@ impl Picker {
         if self.from.is_some() || edit.reading.is_some() || edit.output.is_some() {
             return false;
         }
+        edit.release_buttons();
         edit.output = Some(id);
         edit.notice = Some(notice);
         true
@@ -317,11 +328,7 @@ impl Picker {
             Do::Undo => drop(edit.shot.undo()),
             Do::Copy | Do::Enter => return Some(End::Copy(edit.shot.result())),
             Do::CopyText => {
-                // Ctrl+T can hide the toolbar between a press and its release, even if Esc soon brings it back.
-                for (_, button) in &mut edit.buttons {
-                    button.event(&Event::CaptureLost);
-                    button.event(&Event::Leave);
-                }
+                edit.release_buttons();
                 let started = match &self.jobs {
                     None => Err(Error::Unavailable),
                     Some(jobs) => prepare_text().and_then(|()| Pending::submit(jobs, &edit.shot)),
@@ -333,7 +340,10 @@ impl Picker {
             }
             Do::Note if edit.note_uncertain => edit.notice = Some("可能已送達，請先存檔再到筆記確認"),
             Do::Note => return Some(End::Note(edit.shot.result())),
-            Do::Save => return Some(End::Save(edit.shot.result())),
+            Do::Save => {
+                edit.release_buttons();
+                return Some(End::Save(edit.shot.result()));
+            }
             Do::Back => self.edit = None,
             // What is already drawn belongs to the pixels below it, so the part stays then.
             Do::Nudge { .. } if !edit.shot.marks().is_empty() => {}
@@ -388,6 +398,9 @@ impl Picker {
         let status = self.text_status();
         let words = match status {
             Some(words) => words.to_owned(),
+            None if self.edit.as_ref().is_some_and(|edit| !edit.shot.marks().is_empty()) => {
+                format!("{size}　拖曳可遮蓋或加框，復原所有標記後可微調範圍")
+            }
             None if self.is_editing() => format!("{size}　拖曳可遮蓋或加框，方向鍵微調範圍"),
             None if self.from.is_some() => size,
             None => format!("{size}　拖曳選範圍，按一下選視窗，Esc 離開"),

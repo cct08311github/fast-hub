@@ -1,7 +1,7 @@
 ﻿# Uses the window of FastSetup through UI Automation, as a screen reader would, and with keys, as a user would. Called
 # by try_setup.py, which made the releases and remembered -Releases as the folder. -Newer holds the next version of
-# FastPdf; the one in -Releases is a copy of cmd.exe, so that it can be left running. Files in -Releases are replaced,
-# so it and -Newer must lie in the folder of this run, which is the one that -Shots is in. For PowerShell 7 (pwsh).
+# FastPdf; the one in -Releases is a copy of cmd.exe, so that it can be left running. The two test folders trade
+# places during the update. Use only on the disposable desktop prepared by try_setup.py. For PowerShell 7 (pwsh).
 # The byte order mark of this file is for Windows PowerShell, which would misread the Chinese sentences without it.
 param(
     [Parameter(Mandatory)] [string] $Setup,
@@ -12,26 +12,45 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# Before anything is changed: nothing outside the folder of this run is written into or deleted.
+# The caller prepares two sibling folders with one release each. Do not follow a redirected folder or file.
 function Full-Path([string] $path) {
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($full))
 }
-function Is-In([string] $path, [string] $folder) {
-    $path.StartsWith($folder + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+function Assert-PlainPath([string] $path) {
+    while ($path) {
+        if ([System.IO.File]::GetAttributes($path) -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "unexpected reparse point: $path"
+        }
+        $path = [System.IO.Path]::GetDirectoryName($path)
+    }
+}
+function Assert-TrialRelease([string] $folder, [string] $version) {
+    if ([System.IO.Path]::GetDirectoryName($folder) -ne $work -or
+        -not (Test-Path -LiteralPath $folder -PathType Container)) {
+        throw "expected a folder directly under $work for version $version"
+    }
+    Assert-PlainPath $folder
+    $items = @(Get-ChildItem -LiteralPath $folder -Force)
+    $names = "FastPdf-$version.zip", "FastPdf-$version.fastsig"
+    if ($items.Count -ne 2) { throw "expected only a FastPdf $version release in $folder" }
+    foreach ($item in $items) {
+        if ($item.PSIsContainer -or $item.Name -cnotin $names) { throw "unexpected entry in $folder" }
+        Assert-PlainPath $item.FullName
+    }
 }
 $shotsPath = Full-Path $Shots
 $work = [System.IO.Path]::GetDirectoryName($shotsPath)
 $releasesPath = Full-Path $Releases
 $newerPath = Full-Path $Newer
-if (-not (Test-Path -LiteralPath $releasesPath -PathType Container)) { throw "-Releases is no folder: $Releases" }
-if (-not (Test-Path -LiteralPath $newerPath -PathType Container)) { throw "-Newer is no folder: $Newer" }
-if (-not (Get-ChildItem -LiteralPath $newerPath -Filter 'FastPdf-*.fastsig')) { throw "-Newer has no FastPdf-*.fastsig" }
-if ($releasesPath -eq $newerPath -or (Is-In $releasesPath $newerPath) -or (Is-In $newerPath $releasesPath)) {
-    throw '-Releases and -Newer must be two folders, neither in the other'
+if (-not $work -or $work -eq [System.IO.Path]::GetPathRoot($work) -or $releasesPath -eq $newerPath) {
+    throw 'expected distinct test folders in a dedicated work folder'
 }
-if (-not $work -or -not (Is-In $releasesPath $work) -or -not (Is-In $newerPath $work)) {
-    throw "-Releases and -Newer must lie in the folder of this run, which is the one that -Shots is in: $work"
+Assert-TrialRelease $releasesPath '1.16.0'
+Assert-TrialRelease $newerPath '1.17.0'
+$aside = Join-Path $work 'releases.before-update'
+if ($shotsPath -eq $aside -or (Test-Path -LiteralPath $shotsPath) -or (Test-Path -LiteralPath $aside)) {
+    throw 'the screenshot and backup folders must be new and separate'
 }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms, System.IO.Compression.FileSystem
@@ -77,6 +96,7 @@ $MainId = 106
 
 $programs = Join-Path $env:ProgramFiles 'Fast'
 $pdf = Join-Path $programs 'FastPdf\FastPdf.exe'
+$pdfFolder = [System.IO.Path]::GetDirectoryName($pdf)
 $setting = Join-Path $env:LOCALAPPDATA 'FastSetup\folder.txt'
 $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 
@@ -322,7 +342,16 @@ function Save-Screenshot([string] $name) {
         }
         $brightness = $sum / $count
         $file = Join-Path $shotsPath "$name.png"
-        $picture.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+        Assert-PlainPath $shotsPath
+        $output = [System.IO.File]::Open($file, [System.IO.FileMode]::CreateNew)
+        try {
+            $picture.Save($output, [System.Drawing.Imaging.ImageFormat]::Png)
+            $output.Position = 0
+            $reader = [System.IO.BinaryReader]::new($output)
+            try { $text = [Convert]::ToBase64String($reader.ReadBytes($output.Length)) }
+            finally { $reader.Dispose() }
+        }
+        finally { $output.Dispose() }
     }
     catch {
         Write-Host "no screenshot '$name': $_"
@@ -334,7 +363,6 @@ function Save-Screenshot([string] $name) {
     }
     Write-Host ("screenshot '{0}' has the brightness {1:N2}" -f $name, $brightness)
     # Also into the log, for whoever can read that but not download the files.
-    $text = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file))
     Write-Host "::group::screenshot $name"
     Write-Host "picture $name"
     for ($at = 0; $at -lt $text.Length; $at += 4000) {
@@ -368,13 +396,33 @@ function Assert([bool] $holds, [string] $what) {
     if (-not $holds) { throw "expected: $what" }
 }
 
-# Puts back the remembered folder of the user.
+# try_setup.py writes exactly this path before starting us. Never replace another setting.
+function Assert-TrialSetting {
+    Assert-PlainPath $setting
+    if ([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($setting)) -cne $Releases -or
+        (Test-Path -LiteralPath ([System.IO.Path]::ChangeExtension($setting, 'new')))) {
+        throw 'the remembered folder does not belong to this run or a save is pending'
+    }
+}
+
 function Restore-Folder {
+    if (-not $forgotten) { return }
     try {
-        if ($null -eq $folderBefore) { Remove-Item -LiteralPath $setting -ErrorAction SilentlyContinue }
-        else { [System.IO.File]::WriteAllBytes($setting, $folderBefore) }
+        if (Test-Path -LiteralPath $setting) { Assert-TrialSetting; return }
+        Assert-PlainPath ([System.IO.Path]::GetDirectoryName($setting))
+        $file = [System.IO.File]::Open($setting, [System.IO.FileMode]::CreateNew)
+        try { $file.Write($folderBefore, 0, $folderBefore.Length) }
+        finally { $file.Dispose() }
     }
     catch { Write-Host "the remembered folder cannot be put back: $_"; $script:code = 1 }
+}
+
+function Assert-TrialInstallation {
+    Assert-PlainPath $pdf
+    if (@(Get-ChildItem -LiteralPath $pdfFolder -Force).Count -ne 1 -or
+        (Get-FileHash -LiteralPath $pdf).Hash -notin @($cmd.Hash, $newerHash)) {
+        throw 'the installed folder no longer matches this window test'
+    }
 }
 
 function Set-Theme($light) {
@@ -382,13 +430,19 @@ function Set-Theme($light) {
 }
 
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
-[void][System.IO.Directory]::CreateDirectory($shotsPath)
+Assert-PlainPath $programs
+if (Test-Path -LiteralPath $pdfFolder) { throw "already present: $pdfFolder" }
+Assert-TrialSetting
+$folderBefore = [System.Text.Encoding]::UTF8.GetBytes($Releases)
+$cmd = Get-FileHash -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe')
+[void](New-Item -ItemType Directory -Path $shotsPath)
 # Opens the key where it is there already, and changes nothing in it then.
 [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($themes.Substring('HKCU:\'.Length)).Dispose()
 $lightBefore = (Get-ItemProperty -LiteralPath $themes).AppsUseLightTheme
-$folderBefore = if (Test-Path -LiteralPath $setting) { , [System.IO.File]::ReadAllBytes($setting) }
-# Only what was not there before is removed afterwards.
-$pdfWasThere = Test-Path -LiteralPath $pdf
+$forgotten = $false
+$savedOriginal = $false
+$movedNewer = $false
+$newerHash = $null
 $isInstalledHere = $false
 $blocker = $null
 $code = 0
@@ -414,12 +468,14 @@ try {
     $lightShot = Save-Screenshot 'light'
 
     # Forgotten here, to see that the installation remembers the folder again.
-    Remove-Item -LiteralPath $setting
-    $isInstalledHere = $true
+    if (Test-Path -LiteralPath $pdfFolder) { throw "already present: $pdfFolder" }
+    Assert-TrialSetting
+    [System.IO.File]::Delete($setting)
+    $forgotten = $true
     Press $MainId '安裝 1 項'
     Wait-Sentence '已安裝 FastPdf。' 30
-    $cmd = Get-FileHash -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe')
     Assert ((Get-FileHash -LiteralPath $pdf).Hash -eq $cmd.Hash) "$pdf is the released file"
+    $isInstalledHere = $true
     Assert ([System.IO.File]::ReadAllText($setting) -eq $Releases) "$setting names $Releases"
     Wait-Row 'FastPdf' '已是最新 1.16.0'
     [void](Save-Screenshot 'installed')
@@ -427,11 +483,22 @@ try {
     # A program that runs is not replaced.
     $blocker = Start-Process -FilePath $pdf -ArgumentList '/d', '/k' -WindowStyle Hidden -PassThru
     [void]$started.Add($blocker)
-    Get-ChildItem -LiteralPath $newerPath |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $releasesPath -Force }
-    Get-ChildItem -LiteralPath $releasesPath |
-        Where-Object { -not (Test-Path -LiteralPath (Join-Path $newerPath $_.Name)) } |
-        ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+    # Rename only the two checked test folders. Each move fails if its destination is already taken.
+    Assert-TrialRelease $releasesPath '1.16.0'
+    Assert-TrialRelease $newerPath '1.17.0'
+    $zip = Join-Path $newerPath 'FastPdf-1.17.0.zip'
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $stream = $archive.GetEntry('FastPdf.exe').Open()
+        try { $newerHash = (Get-FileHash -InputStream $stream).Hash }
+        finally { $stream.Dispose() }
+    }
+    finally { $archive.Dispose() }
+    Assert ($newerHash -ne $cmd.Hash) 'the two versions differ'
+    [System.IO.Directory]::Move($releasesPath, $aside)
+    $savedOriginal = $true
+    [System.IO.Directory]::Move($newerPath, $releasesPath)
+    $movedNewer = $true
     Press $AgainId
     Wait-Row 'FastPdf' '1.16.0 → 1.17.0'
     Press $MainId '安裝 1 項'
@@ -443,11 +510,13 @@ try {
     Assert ($blocker.WaitForExit(10000)) 'the program that was run has ended'
 
     # F5 looks again, which shows when the release is put aside and back.
-    $signed = Get-ChildItem -LiteralPath $releasesPath -Filter 'FastPdf-*.fastsig'
-    $signed | ForEach-Object { Rename-Item -LiteralPath $_.FullName -NewName "$($_.Name).aside" }
-    Send-Keys '{F5}'
-    Wait-Row 'FastPdf' '已安裝 1.16.0'
-    $signed | ForEach-Object { Rename-Item -LiteralPath "$($_.FullName).aside" -NewName $_.Name }
+    $signed = Join-Path $releasesPath 'FastPdf-1.17.0.fastsig'
+    [System.IO.File]::Move($signed, "$signed.aside")
+    try {
+        Send-Keys '{F5}'
+        Wait-Row 'FastPdf' '已安裝 1.16.0'
+    }
+    finally { [System.IO.File]::Move("$signed.aside", $signed) }
     Send-Keys '{F5}'
     Wait-Row 'FastPdf' '1.16.0 → 1.17.0'
 
@@ -461,15 +530,7 @@ try {
     [void](Wait-Button $MainId '安裝 1 項')
 
     # Now that it is closed, the newer version replaces it.
-    $zip = Get-ChildItem -LiteralPath $newerPath -Filter 'FastPdf-*.zip'
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
-    try {
-        $stream = $archive.GetEntry('FastPdf.exe').Open()
-        $newerHash = (Get-FileHash -InputStream $stream).Hash
-        $stream.Dispose()
-    }
-    finally { $archive.Dispose() }
-    Assert ($newerHash -ne $cmd.Hash) 'the two versions differ'
+    Assert-TrialInstallation
     Press $MainId '安裝 1 項'
     Wait-Sentence '已安裝 FastPdf。' 30
     Assert ((Get-FileHash -LiteralPath $pdf).Hash -eq $newerHash) "$pdf is the newer released file"
@@ -494,9 +555,11 @@ try {
     Start-Sleep -Milliseconds 500
     Assert (Test-Path -LiteralPath $pdf) "$pdf is still there before the second press"
     [void](Save-Screenshot 'asking-to-remove')
+    Assert-TrialInstallation
     Press $MainId '移除 FastPdf'
     Wait-Sentence '已移除 FastPdf。' 30
     Assert (-not (Test-Path -LiteralPath $pdf)) "$pdf is gone"
+    $isInstalledHere = $false
     Close-Window
 
     Set-Theme 0
@@ -542,14 +605,27 @@ finally {
         catch { Write-Host "a program cannot be ended: $_"; $code = 1 }
     }
     # Left only after a failure: a run that went well has removed it.
-    if ($isInstalledHere -and -not $pdfWasThere -and (Test-Path -LiteralPath $pdf)) {
+    if ($isInstalledHere -and (Test-Path -LiteralPath $pdf)) {
         try {
+            Assert-TrialInstallation
             $removal = [System.Diagnostics.Process]::Start($Setup, 'remove FastPdf')
             if (-not $removal.WaitForExit(60000)) { throw 'the removal does not end' }
             if (Test-Path -LiteralPath $pdf) { throw "$pdf is still there" }
         }
         catch { Write-Host "what was installed cannot be removed: $_"; $code = 1 }
     }
+    # Reverse only moves that succeeded. Never merge or remove folders if another entry has appeared.
+    try {
+        if ($movedNewer) {
+            Assert-TrialRelease $releasesPath '1.17.0'
+            [System.IO.Directory]::Move($releasesPath, $newerPath)
+        }
+        if ($savedOriginal) {
+            Assert-TrialRelease $aside '1.16.0'
+            [System.IO.Directory]::Move($aside, $releasesPath)
+        }
+    }
+    catch { Write-Host "the release folders cannot be put back: $_"; $code = 1 }
     # Once more: a FastSetup that still ran may have written it after the first time.
     Restore-Folder
 }

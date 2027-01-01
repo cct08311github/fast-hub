@@ -2,7 +2,7 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    os::windows::ffi::OsStrExt,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Path, Prefix},
     ptr::{null, null_mut},
 };
@@ -11,22 +11,23 @@ use fasthub_core::{is_above, when::Time};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_SUCCESS,
-        HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME,
+        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME,
     },
     Security::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, TokenElevationType,
         TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     },
     Storage::FileSystem::{
-        GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+        FileDispositionInfo, FileRenameInfo, GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW,
+        SetFileInformationByHandle, VerQueryValueW, DELETE, FILE_DISPOSITION_INFO, FILE_RENAME_INFO, VS_FIXEDFILEINFO,
     },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
         },
         Registry::{
-            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
-            RRF_RT_REG_SZ,
+            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND,
+            RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
         },
         RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemTime,
@@ -120,14 +121,40 @@ pub fn is_dark() -> bool {
 
 /// Whether this copy is registered in Run. Windows can still disable the entry in Task Manager.
 pub fn is_autostart(file: &Path) -> bool {
+    owns_autostart(&command(file)).unwrap_or(false)
+}
+
+fn owns_autostart(expected: &[u16]) -> io::Result<bool> {
     let mut value = vec![0u16; 1024];
     let mut size = 2 * value.len() as u32;
+    let flags = RRF_RT_REG_SZ | RRF_NOEXPAND;
     // SAFETY: the texts end with zero, and the size is that of the buffer.
     let result = unsafe {
         let (key, name, to) = (wide(RUN), wide(NAME), value.as_mut_ptr().cast());
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), to, &mut size)
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), flags, null_mut(), to, &mut size)
     };
-    result == ERROR_SUCCESS && value.starts_with(&command(file))
+    match result {
+        ERROR_SUCCESS => Ok(matches_command(&value, size, expected)),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+fn matches_command(value: &[u16], size: u32, expected: &[u16]) -> bool {
+    size as usize == size_of_val(expected) && value.starts_with(expected)
+}
+
+#[test]
+fn only_the_complete_run_command_for_this_copy_matches() {
+    let ours = command(Path::new(r"C:\Fast\FastHub.exe"));
+    let other = command(Path::new(r"D:\Fast\FastHub.exe"));
+    let size = size_of_val(ours.as_slice()) as u32;
+    let mut buffer = ours.clone();
+    buffer.extend([42, 0]);
+    assert!(matches_command(&buffer, size, &ours));
+    assert!(!matches_command(&other, size, &ours));
+    assert!(!matches_command(&buffer, size + 4, &ours));
+    assert!(!matches_command(&buffer, size - 1, &ours));
 }
 
 pub fn set_autostart(file: &Path, is_on: bool) -> io::Result<()> {
@@ -135,6 +162,9 @@ pub fn set_autostart(file: &Path, is_on: bool) -> io::Result<()> {
     // The Run command line is limited to 260 UTF-16 units, excluding the terminating zero.
     if is_on {
         check_length(&value)?;
+    } else if !owns_autostart(&value)? {
+        // A different copy may have registered since this window opened.
+        return Ok(());
     }
     // SAFETY: the texts end with zero, and the size is that of the value.
     let result = unsafe {
@@ -323,12 +353,61 @@ fn is_remote(path: &Path) -> bool {
 
 /// Writes a file so that after a crash or a power failure either the old or the new one is there, whole.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let new = path.with_extension("new");
-    let mut file = File::create(&new)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&new, path)
+    let mut file = create_staging_file(path)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| rename_open(&file, path, true));
+    if result.is_err() {
+        // Mark only our open file for deletion on close. Keep the original write or rename error.
+        let remove = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle has DELETE access and the structure lives through the call.
+        unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const remove).cast(),
+                size_of_val(&remove) as u32,
+            );
+        }
+    }
+    result
+}
+
+fn create_staging_file(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create_new(true).access_mode(GENERIC_WRITE | DELETE).share_mode(0);
+    for number in 0u32.. {
+        let new = if number == 0 { path.with_extension("new") } else { path.with_extension(format!("new-{number}")) };
+        // Leave earlier saves intact. An unexpected directory or link is an error.
+        match options.open(&new) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&new)?.is_file() => {
+                continue;
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+/// Rename the very file we opened, without closing it or looking up its name again.
+pub(crate) fn rename_open(file: &File, path: &Path, replace: bool) -> io::Result<()> {
+    let name: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
+    if name.len() > 32767 || name.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bytes = size_of_val(name.as_slice());
+    let size = size_of::<FILE_RENAME_INFO>() + bytes;
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: word alignment covers the pointer and DWORD fields. The zeroed buffer includes the whole
+    // variable-length UTF-16 name and a trailing zero. The byte counts fit in u32 by the bound above.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).FileNameLength = bytes as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (&raw mut (*info).FileName).cast::<u16>(), name.len());
+        if SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Whether no other FastHub of this user session runs. To be asked once: from then on this one counts as running.

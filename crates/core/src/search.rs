@@ -240,6 +240,11 @@ impl Search {
         &self.text
     }
 
+    /// The current query number and its deadline for a panel with its own delivery queue.
+    pub fn next_query(&self, last: u64) -> Option<(u64, Millis)> {
+        (!self.text.is_empty() && self.number != last).then_some((self.number, self.typed_at + PAUSE))
+    }
+
     /// The questions to send now. Each has to be ended with `answer`, also when it fails.
     pub fn asks(&mut self, now: Millis) -> Vec<Ask> {
         if self.text.is_empty() || now < self.typed_at + PAUSE {

@@ -28,8 +28,8 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{
                 SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-                MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE,
-                VK_F1, VK_F2, VK_F3, VK_MENU, VK_NEXT, VK_RETURN, VK_SPACE, VK_UP,
+                MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN,
+                VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_HOME, VK_MENU, VK_NEXT, VK_RETURN, VK_SPACE, VK_UP,
             },
             Shell::{FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
             WindowsAndMessaging::{
@@ -495,6 +495,14 @@ fn portable(folder: &Folder, link: &Path) {
     soon("the hotkey", || is_in_front(HUB));
     println!("hotkey to window: at most {} ms", start.elapsed().as_millis());
     press(&[VK_F1]);
+    // The first Delete clears the one-letter filter. A repeat must not delete the history entry we pin below.
+    press(&[letter(b'f')]);
+    // SAFETY: the class name is static and the parent is the test program's window.
+    let filter = unsafe { FindWindowExW(Some(window(HUB).unwrap()), None, w!("Edit"), None) }.unwrap();
+    soon("clipboard filter", || text_of(filter).eq_ignore_ascii_case("f"));
+    press(&[VK_HOME]);
+    press(&[VK_DELETE, VK_DELETE]);
+    soon("Delete clears the filter", || text_of(filter).is_empty());
     // Pinning is the first persistent change, before visiting settings. A clean restart must still record.
     let home = known_folder(&FOLDERID_LocalAppData).join("FastHub");
     let pins = home.join("pins.dat");

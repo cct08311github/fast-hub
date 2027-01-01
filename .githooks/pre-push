@@ -12,14 +12,22 @@ case $# in
   *) echo "public-check: expected a remote name and URL, or a check such as tree" >&2; exit 2 ;;
 esac
 python=$(command -v python3 || command -v python) || { echo "public-check: needs Python 3" >&2; exit 1; }
+"$python" -I -c 'import sys; sys.exit(sys.version_info.major != 3)' ||
+  { echo "public-check: needs Python 3 with isolated mode" >&2; exit 1; }
 check="$(git rev-parse --git-common-dir)/public-check-$commit.py"
 matches() {
-  "$python" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$check" "$sha256" 2>/dev/null
+  test -f "$1" && "$python" -I -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$1" "$sha256"
 }
-if ! matches; then
-  curl -fsSL --retry 2 --max-time 60 -o "$check" \
+if ! matches "$check"; then
+  # Concurrent pushes may share the cache. Only publish a complete, verified copy.
+  download=$(mktemp "$check.XXXXXX")
+  trap 'rm -f "$download"' EXIT
+  trap 'exit 1' HUP INT TERM
+  curl -fsSL --retry 2 --max-time 60 -o "$download" \
     "https://raw.githubusercontent.com/cct08311github/fast-common/$commit/public-check/check.py" ||
     { echo "public-check: cannot download the check, nothing was pushed" >&2; exit 1; }
-  matches || { rm -f "$check"; echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  matches "$download" || { echo "public-check: the check is not the expected file, nothing was pushed" >&2; exit 1; }
+  "$python" -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$download" "$check"
+  trap - EXIT HUP INT TERM
 fi
-exec "$python" "$check" "$@"
+exec "$python" -I "$check" "$@"

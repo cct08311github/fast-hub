@@ -76,6 +76,8 @@ pub enum Press {
 pub enum Act {
     /// Ask a tool. Has to be ended with `answered`.
     Ask(Ask),
+    /// Refresh FastNotes beside the search box. Do not put search terms in diagnostics.
+    ShowNotes,
     /// Hand something to a tool. Has to be ended with `ended`.
     Run(Errand),
     /// Close the window, put this on the clipboard and press Ctrl+V in the program that was in front.
@@ -341,6 +343,7 @@ enum StartMenu {
 struct Notice {
     words: String,
     until: Millis,
+    awaiting_display: bool,
     unpin: Option<usize>,
 }
 
@@ -349,6 +352,8 @@ pub struct Hub {
     is_open: bool,
     text: String,
     search: Search,
+    /// Last search offered to the notes panel, independently of the file and host replies.
+    notes_number: u64,
     history: History,
     /// None when the file cannot be read. Nothing may be written then.
     pins: Option<Pins>,
@@ -404,6 +409,7 @@ impl Hub {
             is_open: false,
             text: String::new(),
             search: Search::new(MOST_LINES, Vec::new()),
+            notes_number: 0,
             history: History::default(),
             pins,
             settings,
@@ -725,6 +731,14 @@ impl Hub {
         self.refresh();
     }
 
+    /// A held key can be repeated by Windows while the highlighted row changes.
+    pub fn key_down(&mut self, press: Press, repeated: bool, now: Millis) -> Vec<Act> {
+        if repeated && !matches!(press, Press::Move(_)) {
+            return Vec::new();
+        }
+        self.press(press, now)
+    }
+
     pub fn press(&mut self, press: Press, now: Millis) -> Vec<Act> {
         if press != Press::Pin {
             self.cancel_unpin();
@@ -1041,14 +1055,32 @@ impl Hub {
     /// Says something in the window, or where it is seen while the window is closed.
     pub fn say(&mut self, words: &str) -> Vec<Act> {
         if self.is_open {
-            self.notice = Some(Notice { words: words.into(), until: self.now + NOTICE, unpin: None });
+            self.notice =
+                Some(Notice { words: words.into(), until: self.now + NOTICE, awaiting_display: true, unpin: None });
             Vec::new()
         } else {
             vec![Act::Tell(words.into())]
         }
     }
 
+    /// A dialog or a write can take longer than the notice lasts. Count from the first refresh after it.
+    pub fn notice_shown(&mut self, now: Millis) {
+        if let Some(notice) = self.notice.as_mut().filter(|notice| notice.awaiting_display) {
+            notice.until = now + NOTICE;
+            notice.awaiting_display = false;
+        }
+    }
+
+    pub fn pins_not_saved(&mut self) -> Vec<Act> {
+        self.say("釘選變更未儲存，重新啟動後可能恢復原來的釘選")
+    }
+
     // The search.
+
+    pub fn notes_text(&self) -> Option<&str> {
+        let text = self.search.text();
+        (self.is_open && self.mode == Mode::Search && !text.is_empty()).then_some(text)
+    }
 
     pub fn answered(&mut self, source: Source, number: u64, reply: Reply, now: Millis) {
         self.unasked(now, |hub| {
@@ -1072,7 +1104,15 @@ impl Hub {
             return Vec::new();
         }
         let forget = is_gone.then_some(Act::Forget);
-        forget.into_iter().chain(self.search.asks(now).into_iter().map(Act::Ask)).collect()
+        let asks = self.search.asks(now);
+        let notes = self.search.next_query(self.notes_number).and_then(|(number, due)| {
+            if self.mode != Mode::Search || now < due {
+                return None;
+            }
+            self.notes_number = number;
+            Some(Act::ShowNotes)
+        });
+        forget.into_iter().chain(asks.into_iter().map(Act::Ask)).chain(notes).collect()
     }
 
     pub fn next_time(&self, now: Millis) -> Option<Millis> {
@@ -1080,6 +1120,7 @@ impl Hub {
         let mut times = vec![self.history.next_expiry(), notice];
         if self.is_open && self.mode == Mode::Search {
             times.push(self.search.next_time(now));
+            times.push(self.search.next_query(self.notes_number).map(|(_, due)| due));
         }
         if self.is_open && self.mode == Mode::Clipboard {
             // The seconds that are left of a secret, and otherwise the minutes that have passed.
@@ -1208,6 +1249,8 @@ impl Hub {
                 self.notice = Some(Notice {
                     words: "取消後 30 秒清除。再按 Ctrl P 確認".into(),
                     until: self.now + NOTICE,
+                    // Confirmation always counts from the first key press.
+                    awaiting_display: false,
                     unpin: Some(at),
                 });
                 return Vec::new();
@@ -1324,6 +1367,7 @@ impl Hub {
                 }
                 acts
             }
+            Setting::AddNever if self.settings.exclusions_full() => self.say("不記錄的程式已達上限，請先移除一項"),
             Setting::AddNever => {
                 self.is_adding = true;
                 self.text.clear();

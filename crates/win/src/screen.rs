@@ -12,7 +12,7 @@ use fasthub_core::{
 use windows_sys::{
     core::BOOL,
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, INVALID_HANDLE_VALUE, LPARAM, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
             Gdi::{
@@ -67,27 +67,40 @@ fn take(area: &Rect) -> io::Result<Image> {
     // is deleted; there are four bytes for each of them.
     unsafe {
         let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return Err(io::Error::other("cannot obtain the screen DC"));
+        }
         let memory = CreateCompatibleDC(screen);
+        if memory.is_null() {
+            ReleaseDC(null_mut(), screen);
+            return Err(io::Error::other("cannot create a capture DC"));
+        }
         let mut pixels = null_mut();
         let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
-        let mut result = Err(io::Error::other("the screen cannot be captured"));
+        let mut result = None;
         if !bitmap.is_null() && !pixels.is_null() {
             let before = SelectObject(memory, bitmap);
-            let (w, h) = (width as i32, height as i32);
-            if BitBlt(memory, 0, 0, w, h, screen, area.left(), area.top(), SRCCOPY | CAPTUREBLT) != 0 {
-                GdiFlush();
-                let bytes = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), width * height * 4);
-                if let Some(image) = Image::from_screen(width, height, bytes) {
-                    result = Ok(image);
+            if !before.is_null() && before != INVALID_HANDLE_VALUE {
+                let (w, h) = (width as i32, height as i32);
+                let copied = BitBlt(memory, 0, 0, w, h, screen, area.left(), area.top(), SRCCOPY | CAPTUREBLT) != 0;
+                let flushed = GdiFlush() != 0;
+                let restored = SelectObject(memory, before) == bitmap;
+                if copied && flushed {
+                    let bytes = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), width * height * 4);
+                    if restored {
+                        result = Image::from_screen(width, height, bytes);
+                    }
+                    zeroize::Zeroize::zeroize(bytes);
                 }
-                zeroize::Zeroize::zeroize(bytes);
             }
-            SelectObject(memory, before);
         }
-        DeleteObject(bitmap);
+        // Release the DC first even if restoring its previous bitmap failed.
         DeleteDC(memory);
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
         ReleaseDC(null_mut(), screen);
-        result
+        result.ok_or_else(|| io::Error::other("the screen cannot be captured"))
     }
 }
 

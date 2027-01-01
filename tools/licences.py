@@ -4,15 +4,25 @@ Needs the crates fetched (`cargo fetch --locked`). Covers what ends up in FastHu
   * normal dependencies for x86_64-pc-windows-msvc. Development and build dependencies are left out.
   * procedural macros: the code a macro writes is compiled into the program, so the macro crate
     itself is listed; what the macro only runs with while compiling (syn, quote, ...) is not.
-  * the Rust standard library, from the notices that come with the toolchain.
+  * the Rust standard library, including the separate notices for compiler_builtins and its bundled libm.
 """
-import html, json, re, subprocess, sys, tomllib
+import hashlib, html, json, re, subprocess, sys, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "THIRD-PARTY-LICENSES.txt"
 TARGET = "x86_64-pc-windows-msvc"
 PROGRAM = "fasthub"
+# These two in-tree notices are not listed separately in COPYRIGHT-library.html.
+# Recheck the upstream originals when changing the toolchain. This is not a grant for Cargo dependencies.
+RUST_RELEASE = "1.97.0"
+RUST_COMMIT = "2d8144b7880597b6e6d3dfd63a9a9efae3f533d3"
+RUST_NOTICES = (
+    ("compiler_builtins 0.1.160", "compiler-builtins-LICENSE.txt", "LICENSE.txt",
+     "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b"),
+    ("libm", "libm-LICENSE.txt", "libm/LICENSE.txt",
+     "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"),
+)
 # The first-party crates that are used out of one shared repository, whose licence file lies at its root.
 SHARED = {"fast-log", "fast-look", "fast-ocr", "fast-protocol", "fast-ui"}
 SHARED_SOURCE = "git+https://github.com/cct08311github/fast-common"
@@ -240,10 +250,35 @@ def standard_library(allowed):
     return entries
 
 
+def standard_library_supplement():
+    """Append the two upstream notices verbatim, outside licence selection and text normalization."""
+    try:
+        pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Problem("cannot read the Rust toolchain pin") from error
+    reported = run("rustc", "-vV").splitlines()
+    if (pin != RUST_RELEASE or f"release: {RUST_RELEASE}" not in reported
+            or f"commit-hash: {RUST_COMMIT}" not in reported):
+        raise Problem(f"standard library notices require Rust {RUST_RELEASE} at {RUST_COMMIT}")
+
+    source = f"https://github.com/rust-lang/rust/blob/{RUST_COMMIT}/library/compiler-builtins"
+    parts = [f"\n## Rust {RUST_RELEASE} 標準函式庫補充通知\n".encode("utf-8")]
+    for name, filename, upstream, expected in RUST_NOTICES:
+        try:
+            original = (ROOT / "tools" / "licenses" / filename).read_bytes()
+        except OSError as error:
+            raise Problem(f"cannot read {filename}") from error
+        if hashlib.sha256(original).hexdigest() != expected:
+            raise Problem(f"unexpected SHA-256 for {filename}")
+        parts.extend([f"\n### {name}\n{source}/{upstream}\n\n".encode("utf-8"), original])
+    return b"".join(parts)
+
+
 def generate():
+    supplement = standard_library_supplement()
     allowed = tomllib.loads((ROOT / "deny.toml").read_text(encoding="utf-8"))["licenses"]["allow"]
     sections = [("Rust 套件", crates(allowed)), ("Rust 標準函式庫", standard_library(allowed))]
-    return render(sections).encode("utf-8")
+    return render(sections).encode("utf-8") + supplement
 
 
 def main(argv):
