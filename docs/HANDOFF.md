@@ -1,6 +1,6 @@
 # FastHub 與 FastSetup 交接
 
-**接力棒**　可接手，2026-12-31。`codex/13-fasthub-portable` 的內容已由 [PR #16](https://github.com/cct08311github/fast-hub/pull/16) 併入 `main`，從最新的 `main` 開新分支接續，不要再從舊分支提交。
+**接力棒**　進行中，Codex，2027-01-01 10:46 +08:00。[#17 登記](https://github.com/cct08311github/fast-hub/issues/17#issuecomment-8271420001)。從主線 `3293750` 開出 `codex/17-release-fixes`，接續免安裝版驗收與既有問題修正。待審，暫停項目不開發新功能。
 
 **1.0.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#17 到 #21](https://github.com/cct08311github/fast-hub/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「發佈前」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
